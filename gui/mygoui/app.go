@@ -197,19 +197,20 @@ type App struct {
 	terminalShutdownDone bool
 	fileDialog           fileDialogState
 
-	changesOpen bool
-	changesView appsession.ChangeView
-	changes     appsession.Changes
-	changesErr  string
-	fileDiff    appsession.FileDiff
-	diffLoading bool
-	diffRequest uint64
+	changesOpen    bool
+	changesView    appsession.ChangeView
+	changes        appsession.Changes
+	changesErr     string
+	changesLoading bool
+	fileDiff       appsession.FileDiff
+	diffLoading    bool
+	diffRequest    uint64
 	// changesRequest discards a status load that a session switch made stale.
 	changesRequest uint64
-	diffCancel  context.CancelFunc
-	diffSel     int
-	diff        *editor.DiffState
-	gitStates   map[string]*gitPanelState
+	diffCancel     context.CancelFunc
+	diffSel        int
+	diff           *editor.DiffState
+	gitStates      map[string]*gitPanelState
 
 	filesOpen        bool
 	fileEntries      map[string][]appsession.ProjectFileEntry
@@ -737,6 +738,7 @@ func (a *App) refreshChanges() {
 	a.diffLoading = false
 	a.fileDiff = appsession.FileDiff{}
 	a.diff = nil
+	a.changesLoading = true
 	view := a.changesView
 	if view != appsession.ChangesStaged {
 		view = appsession.ChangesUnstaged
@@ -770,6 +772,7 @@ func (a *App) applyChanges(ctrl *appsession.Controller, request uint64, ch appse
 	if request != a.changesRequest || a.ctrl != ctrl {
 		return
 	}
+	a.changesLoading = false
 	if err != nil {
 		a.changesErr = err.Error()
 		return
