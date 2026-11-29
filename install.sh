@@ -9,6 +9,8 @@
 # Linux 依赖说明：默认沙箱强依赖 bubblewrap（bwrap）。可先自行用发行版包管理器
 # 安装（如 sudo apt-get install bubblewrap），再运行本脚本；检测到已有 bwrap
 # 时直接复用，不需要 sudo。缺少时本脚本尝试用 root/sudo 安装。
+# 搜索依赖 ripgrep（rg）：缺少时本脚本同样尝试安装；装不上只提示，不中断安装，
+# 只是 golder 的搜索能力会降级。
 # 安装系统依赖通常需要管理员权限；golder 可安装到 ~/.local/bin，日常运行不需要 sudo。
 #
 # 可用环境变量覆盖默认行为：
@@ -28,6 +30,9 @@ info() { printf '%s\n' "golder-install: $*" >&2; }
 err()  { printf '%s\n' "golder-install: error: $*" >&2; exit 1; }
 
 need() { command -v "$1" >/dev/null 2>&1 || err "缺少依赖命令: $1"; }
+
+# 本脚本可能连续安装 bubblewrap 与 ripgrep；apt 的索引刷新只做一次。
+APT_UPDATED=0
 
 # Linux 沙箱的强依赖。只使用发行版包管理器，不下载第三方 bwrap 二进制，
 # 也不修改 user namespace / AppArmor 等宿主安全设置。
@@ -70,12 +75,64 @@ ensure_bubblewrap() {
 		err "Linux 必须安装 bubblewrap（bwrap）；请让管理员执行: $*，然后重试"
 	fi
 	info "Linux 缺少 bubblewrap，将使用 root/sudo 安装: $*"
-	if [ "$1" = "apt-get" ]; then
+	if [ "$1" = "apt-get" ] && [ "$APT_UPDATED" = "0" ]; then
 		as_root apt-get update || err "apt-get update 失败；请手动安装 bubblewrap 后重试"
+		APT_UPDATED=1
 	fi
 	as_root "$@" || err "bubblewrap 安装失败；请检查软件源/权限，手动执行 $* 后重试"
 	command -v bwrap >/dev/null 2>&1 || err "安装后仍找不到 bwrap，请检查 PATH"
 	bwrap --version || err "安装后的 bwrap 无法执行，请检查 bubblewrap 安装"
+}
+
+# ripgrep 是软依赖：缺少时 Agent 的搜索会降级，但 golder 本身仍可使用。
+# 因此安装失败只提示，绝不中断安装。
+ensure_ripgrep() {
+	info "搜索依赖 ripgrep（rg）；缺少时搜索能力会降级，不影响 golder 启动。"
+	if command -v rg >/dev/null 2>&1; then
+		info "已检测到 rg，复用已有安装。"
+		return 0
+	fi
+	if [ "$OS" = "Darwin" ]; then
+		if command -v brew >/dev/null 2>&1; then
+			info "缺少 ripgrep，将使用 Homebrew 安装: brew install ripgrep"
+			brew install ripgrep || info "ripgrep 安装失败；之后可手动执行 brew install ripgrep"
+		else
+			info "缺少 ripgrep；装好 Homebrew 后执行 brew install ripgrep，或从 https://github.com/BurntSushi/ripgrep/releases 下载"
+		fi
+		return 0
+	fi
+
+	if command -v apt-get >/dev/null 2>&1; then
+		set -- apt-get install -y --no-install-recommends ripgrep
+	elif command -v dnf >/dev/null 2>&1; then
+		set -- dnf install -y ripgrep
+	elif command -v yum >/dev/null 2>&1; then
+		set -- yum install -y ripgrep
+	elif command -v pacman >/dev/null 2>&1; then
+		set -- pacman -S --needed --noconfirm ripgrep
+	elif command -v zypper >/dev/null 2>&1; then
+		set -- zypper --non-interactive install ripgrep
+	elif command -v apk >/dev/null 2>&1; then
+		set -- apk add ripgrep
+	else
+		info "未识别包管理器；请手动安装 ripgrep（rg）后再使用搜索功能"
+		return 0
+	fi
+	info "缺少 ripgrep，将安装: $*"
+	if [ "$1" = "apt-get" ] && [ "$APT_UPDATED" = "0" ]; then
+		as_root apt-get update || info "apt-get update 失败；跳过 ripgrep 的自动安装"
+		APT_UPDATED=1
+	fi
+	if ! as_root "$@"; then
+		info "ripgrep 安装失败；golder 仍可使用，搜索能力降级。可手动执行: $*"
+		return 0
+	fi
+	if command -v rg >/dev/null 2>&1; then
+		info "ripgrep 已安装。"
+	else
+		info "安装后仍找不到 rg，请检查 PATH。"
+	fi
+	return 0
 }
 
 # 1. 检测下载器（curl 或 wget）。$DLO 负责带超时防护的单次取文件：连接超时 5s，
@@ -255,6 +312,7 @@ esac
 
 # 在下载或替换 golder 前确认 Linux 的沙箱依赖，失败时保留已有安装。
 ensure_bubblewrap
+ensure_ripgrep
 
 # 4. 解析目标版本：优先 GOLDER_VERSION，否则查询最新 release 的 tag。
 VERSION="${GOLDER_VERSION:-}"
