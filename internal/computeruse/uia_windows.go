@@ -273,6 +273,47 @@ type windowsUIARequest struct {
 	DX       int      `json:"dx,omitempty"`
 	DY       int      `json:"dy,omitempty"`
 	Key      string   `json:"key,omitempty"`
+	Submit   bool     `json:"submit,omitempty"`
+}
+
+// windowsHelperError is a refusal from the PowerShell host that carries the
+// reason it gave: whether the target moved, the point was unsafe, or the window
+// exposes no Automation element at all. Reporting them all as "request failed"
+// left no way to tell an unresponsive window from a Chromium page.
+type windowsHelperError struct {
+	Detail string
+}
+
+func (e *windowsHelperError) Error() string {
+	if e.Detail == "" {
+		return "Windows computer use refused the request"
+	}
+	return "Windows computer use refused the request: " + e.Detail
+}
+
+// windowsHelperFailure keeps the reason the host wrote on stderr. The first
+// line says whether any input was dispatched; the rest is the refusal.
+func windowsHelperFailure(stderr string) error {
+	stderr = strings.TrimSpace(stderr)
+	if stderr == "" {
+		return errors.New("Windows computer use helper exited without a reason")
+	}
+	head, rest, _ := strings.Cut(stderr, "\n")
+	switch head {
+	case "GOLDER_CAPTURE_UNAVAILABLE":
+		return errors.New("Windows window capture is unavailable or blocked; Windows Graphics Capture and PrintWindow could not capture this window")
+	case "GOLDER_INPUT_PARTIAL":
+		return errors.New("Windows input may have been partially dispatched; observe the target before trying again")
+	case "GOLDER_UIA_UNAVAILABLE":
+	default:
+		// A host that predates the token wrote only the reason.
+		rest = stderr
+	}
+	detail := strings.TrimSpace(rest)
+	if detail == "target lost" {
+		return ErrTargetLost
+	}
+	return &windowsHelperError{Detail: detail}
 }
 
 type windowsUIANode struct {
@@ -337,13 +378,7 @@ func (b *windowsBackend) run(ctx context.Context, request windowsUIARequest) (wi
 		if ctx.Err() != nil {
 			return windowsUIAResult{}, ctx.Err()
 		}
-		if diagnostic.buffer.String() == "GOLDER_CAPTURE_UNAVAILABLE" {
-			return windowsUIAResult{}, errors.New("Windows window capture is unavailable or blocked; Windows Graphics Capture and PrintWindow could not capture this window")
-		}
-		if diagnostic.buffer.String() == "GOLDER_INPUT_PARTIAL" {
-			return windowsUIAResult{}, errors.New("Windows input may have been partially dispatched; observe the target before trying again")
-		}
-		return windowsUIAResult{}, errors.New("Windows UI Automation request failed")
+		return windowsUIAResult{}, windowsHelperFailure(diagnostic.buffer.String())
 	}
 	var result windowsUIAResult
 	if err := json.Unmarshal(output.buffer.Bytes(), &result); err != nil {
@@ -415,6 +450,10 @@ func (b *windowsBackend) Act(ctx context.Context, target Target, snapshotID, ref
 	b.refs, b.snapshotID, b.targetID, b.rootID = nil, "", "", ""
 	result, err := b.run(ctx, windowsUIARequest{Op: action, HWND: uint64(w.hwnd), PID: w.pid, Start: w.start, Root: root, Ref: id, Text: text})
 	if err != nil {
+		var refusal *windowsHelperError
+		if errors.As(err, &refusal) && refusal.Detail == "action unavailable" {
+			return fmt.Errorf("%w: this window exposes no Automation action for that element; click or type at a frame point instead", err)
+		}
 		return err
 	}
 	if !result.OK {
@@ -533,4 +572,44 @@ func (b *windowsBackend) PressFrame(ctx context.Context, target Target, token, k
 		return ErrNotAllowed
 	}
 	return b.dispatchFrame(ctx, target, token, windowsUIARequest{Op: "key", Key: key})
+}
+
+// ClickHIDFrame clicks through real input after briefly fronting the window. It
+// is the explicit path for pages that expose no Automation element at a point.
+func (b *windowsBackend) ClickHIDFrame(ctx context.Context, target Target, token string, x, y float64) error {
+	if math.IsNaN(x) || math.IsNaN(y) || x < 0 || x >= 1 || y < 0 || y >= 1 {
+		return ErrNotAllowed
+	}
+	return b.dispatchFrame(ctx, target, token, windowsUIARequest{Op: "point-hid", X: x, Y: y})
+}
+
+// TypeTextFrame types at the focused control through real input. A Chromium
+// page exposes no text pattern, so this is its only typing path.
+func (b *windowsBackend) TypeTextFrame(ctx context.Context, target Target, token, text string) error {
+	if !validFrameText(text) {
+		return noInputError(ErrNotAllowed)
+	}
+	return b.dispatchFrame(ctx, target, token, windowsUIARequest{Op: "type-text", Text: text})
+}
+
+// TypeAtFrame clicks a captured point and types there: the path for web
+// contenteditable surfaces with no Automation text control. The caller passes
+// pixels in the captured frame, which the host receives normalized.
+func (b *windowsBackend) TypeAtFrame(ctx context.Context, target Target, token string, x, y float64, text string, submit bool) error {
+	if text != "" && !validFrameText(text) {
+		return noInputError(ErrNotAllowed)
+	}
+	if text == "" && !submit {
+		return noInputError(ErrNotAllowed)
+	}
+	var binding windowsFrameBinding
+	if json.Unmarshal([]byte(token), &binding) != nil || binding.Target != target.ID {
+		return noInputError(ErrStaleObservation)
+	}
+	width := float64(binding.Rect[2] - binding.Rect[0])
+	height := float64(binding.Rect[3] - binding.Rect[1])
+	if width <= 0 || height <= 0 || math.IsNaN(x) || math.IsNaN(y) || x < 0 || y < 0 || x > width || y > height {
+		return noInputError(ErrNotAllowed)
+	}
+	return b.dispatchFrame(ctx, target, token, windowsUIARequest{Op: "type-at", X: x / width, Y: y / height, Text: text, Submit: submit})
 }

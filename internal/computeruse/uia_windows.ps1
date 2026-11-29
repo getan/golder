@@ -34,6 +34,11 @@ public static class GolderWindowCheck {
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint count, Input[] input, int size);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool doAttach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int x, y; }
     [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
@@ -138,6 +143,46 @@ public static class GolderWindowCheck {
         if (!NoHeldInput() || !SafeInputState(target, pid, true) || !SameProcess(target, pid, start) || GetForegroundWindow() != target || !SameRect(target, rect, extendedRect)) return false;
         return SendPair(inputs);
     }
+    // BringToFront returns the window that was in front before this call and
+    // makes target the foreground window. Windows refuses SetForegroundWindow
+    // from a process that does not own the foreground, so the input of the
+    // foreground thread is attached for the duration of the call.
+    public static IntPtr BringToFront(IntPtr target) {
+        IntPtr previous = GetForegroundWindow();
+        if (previous == target) return target;
+        if (IsIconic(target)) ShowWindow(target, 9);
+        if (SetForegroundWindow(target)) return previous;
+        uint ownerPid;
+        uint current = GetCurrentThreadId();
+        uint owner = GetWindowThreadProcessId(previous, out ownerPid);
+        if (owner != 0 && owner != current && AttachThreadInput(current, owner, true)) {
+            try { SetForegroundWindow(target); }
+            finally { AttachThreadInput(current, owner, false); }
+        }
+        return previous;
+    }
+    // RestoreForeground puts the window that had the foreground back.
+    public static bool RestoreForeground(IntPtr previous) {
+        if (previous == IntPtr.Zero || GetForegroundWindow() == previous) return true;
+        return SetForegroundWindow(previous);
+    }
+    // TypeUnicode types text as Unicode key events, which reaches a window that
+    // exposes no automation text pattern at all: every Chromium page.
+    public static bool TypeUnicode(string text) {
+        if (string.IsNullOrEmpty(text)) return true;
+        const int chunk = 200;
+        for (int start = 0; start < text.Length; start += chunk) {
+            int count = Math.Min(chunk, text.Length - start);
+            Input[] inputs = new Input[count * 2];
+            for (int i = 0; i < count; i++) {
+                ushort unit = text[start + i];
+                inputs[i * 2] = new Input { type = 1, data = new InputUnion { keyboard = new KeyInput { scan = unit, flags = 0x0004 } } };
+                inputs[i * 2 + 1] = new Input { type = 1, data = new InputUnion { keyboard = new KeyInput { scan = unit, flags = 0x0006 } } };
+            }
+            if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) != (uint)inputs.Length) return false;
+        }
+        return true;
+    }
     public static byte[] Capture(IntPtr window) {
         Rect rect;
         uint affinity;
@@ -234,6 +279,99 @@ public static class GolderWindowCheck {
         }
         return $false
     }
+    $script:keyCodes = @{ enter=13; tab=9; escape=27; backspace=8; delete=46; up=38; down=40; left=37; right=39; page_up=33; page_down=34; home=36; end=35; space=32 }
+    $script:extendedKeys = @('delete','up','down','left','right','page_up','page_down','home','end')
+    function Invoke-HIDFront([IntPtr]$hwnd) {
+        $previous = [GolderWindowCheck]::BringToFront($hwnd)
+        if ([GolderWindowCheck]::GetForegroundWindow() -ne $hwnd) {
+            [void][GolderWindowCheck]::RestoreForeground($previous)
+            throw 'foreground refused'
+        }
+        return $previous
+    }
+    function Invoke-HIDPoint([IntPtr]$hwnd, [uint64]$start, [int[]]$rect, [bool]$extendedRect, [int]$x, [int]$y, [bool]$click, [int]$dx, [int]$dy) {
+        $previous = Invoke-HIDFront $hwnd
+        try {
+            if (-not [GolderWindowCheck]::SafePoint($hwnd, [uint32]$request.pid, $x, $y)) { throw 'unsafe point' }
+            if (-not [GolderWindowCheck]::PreparePoint($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, $x, $y)) { throw 'input refused' }
+            $script:inputAttempted = $true
+            if (-not [GolderWindowCheck]::PointInput($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, $x, $y, $click, $dx, $dy)) { throw 'input refused' }
+        } finally {
+            [void][GolderWindowCheck]::RestoreForeground($previous)
+        }
+    }
+    function Invoke-HIDText([IntPtr]$hwnd, [string]$text) {
+        $previous = Invoke-HIDFront $hwnd
+        try {
+            if (-not [GolderWindowCheck]::SafeInputState($hwnd, [uint32]$request.pid, $true)) { throw 'focus changed' }
+            $script:inputAttempted = $true
+            if (-not [GolderWindowCheck]::TypeUnicode($text)) { throw 'input refused' }
+        } finally {
+            [void][GolderWindowCheck]::RestoreForeground($previous)
+        }
+    }
+    function Invoke-HIDKey([IntPtr]$hwnd, [uint64]$start, [int[]]$rect, [bool]$extendedRect, [string]$key) {
+        if (-not $script:keyCodes.ContainsKey($key)) { throw 'unsupported key' }
+        $previous = Invoke-HIDFront $hwnd
+        try {
+            if (-not [GolderWindowCheck]::SafeInputState($hwnd, [uint32]$request.pid, $true)) { throw 'focus changed' }
+            $script:inputAttempted = $true
+            $vk = [uint16]$script:keyCodes[$key]
+            $extended = $script:extendedKeys -contains $key
+            if (-not [GolderWindowCheck]::Key($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, $vk, $extended)) { throw 'input refused' }
+        } finally {
+            [void][GolderWindowCheck]::RestoreForeground($previous)
+        }
+    }
+    function Invoke-HIDTypeAt([IntPtr]$hwnd, [uint64]$start, [int[]]$rect, [bool]$extendedRect, [int]$x, [int]$y, [string]$text, [bool]$submit) {
+        $previous = Invoke-HIDFront $hwnd
+        try {
+            if (-not [GolderWindowCheck]::SafePoint($hwnd, [uint32]$request.pid, $x, $y)) { throw 'unsafe point' }
+            if (-not [GolderWindowCheck]::PreparePoint($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, $x, $y)) { throw 'input refused' }
+            $script:inputAttempted = $true
+            if (-not [GolderWindowCheck]::PointInput($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, $x, $y, $true, 0, 0)) { throw 'input refused' }
+            Start-Sleep -Milliseconds 150
+            if ([GolderWindowCheck]::GetForegroundWindow() -ne $hwnd) { throw 'foreground changed' }
+            if ($text -ne '') {
+                if (-not [GolderWindowCheck]::SafeInputState($hwnd, [uint32]$request.pid, $true)) { throw 'focus changed' }
+                if (-not [GolderWindowCheck]::TypeUnicode($text)) { throw 'input refused' }
+                # Chromium receives Unicode events as composition text: let the
+                # page commit it before Enter, or the key only ends composition.
+                Start-Sleep -Milliseconds 250
+            }
+            if ($submit) {
+                if (-not [GolderWindowCheck]::Key($hwnd, [uint32]$request.pid, $start, $rect, $extendedRect, 13, $false)) { throw 'input refused' }
+            }
+        } finally {
+            [void][GolderWindowCheck]::RestoreForeground($previous)
+        }
+    }
+    $hidOps = @('point-hid','point-scroll-hid','key-hid','type-text','type-at')
+    if ($hidOps -contains [string]$request.op) {
+        if ($request.geometry -ne 'window' -and $request.geometry -ne 'extended') { throw 'invalid geometry' }
+        $extendedRect = $request.geometry -eq 'extended'
+        if (-not [GolderWindowCheck]::DpiAware() -or -not [GolderWindowCheck]::SameRect($hwnd, [int[]]$request.rect, $extendedRect)) { throw 'target lost' }
+        if ($request.op -ne 'key-hid' -and $request.op -ne 'type-text') {
+            if ([double]$request.x -lt 0 -or [double]$request.x -ge 1 -or [double]$request.y -lt 0 -or [double]$request.y -ge 1) { throw 'invalid point' }
+            $x = [int]([math]::Floor($request.rect[0] + [double]$request.x * ($request.rect[2] - $request.rect[0])))
+            $y = [int]([math]::Floor($request.rect[1] + [double]$request.y * ($request.rect[3] - $request.rect[1])))
+        }
+        if ($request.op -eq 'key-hid') {
+            Invoke-HIDKey $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect ([string]$request.key)
+        } elseif ($request.op -eq 'type-text') {
+            if ([string]::IsNullOrEmpty([string]$request.text)) { throw 'invalid text' }
+            Invoke-HIDText $hwnd ([string]$request.text)
+        } elseif ($request.op -eq 'type-at') {
+            Invoke-HIDTypeAt $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect $x $y ([string]$request.text) ([bool]$request.submit)
+        } elseif ($request.op -eq 'point-hid') {
+            Invoke-HIDPoint $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect $x $y $true 0 0
+        } else {
+            if ([int]$request.dx -lt -5 -or [int]$request.dx -gt 5 -or [int]$request.dy -lt -5 -or [int]$request.dy -gt 5 -or ([int]$request.dx -eq 0 -and [int]$request.dy -eq 0)) { throw 'invalid scroll' }
+            Invoke-HIDPoint $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect $x $y $false ([int]$request.dx) ([int]$request.dy)
+        }
+        [Console]::Out.Write('{"ok":true}')
+        exit 0
+    }
     if ($request.op -eq 'point-click' -or $request.op -eq 'point-scroll' -or $request.op -eq 'key') {
         if ($request.geometry -ne 'window' -and $request.geometry -ne 'extended') { throw 'invalid geometry' }
         $extendedRect = $request.geometry -eq 'extended'
@@ -247,9 +385,23 @@ public static class GolderWindowCheck {
             if (-not [GolderWindowCheck]::SafePoint($hwnd, [uint32]$request.pid, $x, $y)) { throw 'unsafe point' }
             $element = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x, $y))
         }
-        if ($null -eq $element) { throw 'target lost' }
-        $elementID = Get-RuntimeID $element
-        if ($elementID -eq '' -or -not (Test-InputElement $element $elementID) -or -not (Test-Target)) { throw 'target lost' }
+        $elementID = ''
+        if ($null -ne $element) { $elementID = Get-RuntimeID $element }
+        if ($elementID -eq '' -or -not (Test-InputElement $element $elementID) -or -not (Test-Target)) {
+            # A Chromium window exposes one element for its whole page, so a point
+            # in it has no injectable Automation element. The window, its process
+            # and its rectangle were all verified above: click or key the same
+            # target through real input instead of reporting the window as lost.
+            if ($request.op -eq 'key') {
+                Invoke-HIDKey $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect ([string]$request.key)
+            } elseif ($request.op -eq 'point-click') {
+                Invoke-HIDPoint $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect $x $y $true 0 0
+            } else {
+                Invoke-HIDPoint $hwnd ([uint64]$request.start) ([int[]]$request.rect) $extendedRect $x $y $false ([int]$request.dx) ([int]$request.dy)
+            }
+            [Console]::Out.Write('{"ok":true}')
+            exit 0
+        }
         if ($request.op -eq 'key') {
             $keys = @{ enter=13; tab=9; escape=27; backspace=8; delete=46; up=38; down=40; left=37; right=39; page_up=33; page_down=34; home=36; end=35; space=32 }
             if (-not $keys.ContainsKey([string]$request.key)) { throw 'unsupported key' }
@@ -347,6 +499,9 @@ public static class GolderWindowCheck {
         [Console]::Out.Write('{"ok":true}')
     } else { throw 'unsupported operation' }
 } catch {
+    $detail = [string]$_.Exception.Message
+    $detail = $detail.Replace("`r", ' ').Replace("`n", ' ')
+    if ($detail.Length -gt 200) { $detail = $detail.Substring(0, 200) }
     if ($request.op -eq 'capture') {
         [Console]::Error.Write('GOLDER_CAPTURE_UNAVAILABLE')
     } elseif ($script:inputAttempted) {
@@ -354,5 +509,6 @@ public static class GolderWindowCheck {
     } else {
         [Console]::Error.Write('GOLDER_UIA_UNAVAILABLE')
     }
+    if ($detail -ne '') { [Console]::Error.Write("`n" + $detail) }
     exit 1
 }

@@ -8,7 +8,57 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
+
+// Every refusal used to read "request failed", which hid whether the target had
+// moved, the point was unsafe, or the window exposes no Automation element.
+func TestWindowsHelperFailureMapping(t *testing.T) {
+	cases := []struct {
+		name   string
+		stderr string
+		want   string
+		target bool
+	}{
+		{name: "target moved", stderr: "GOLDER_UIA_UNAVAILABLE\ntarget lost", target: true},
+		{name: "legacy reason only", stderr: "target lost", target: true},
+		{name: "unsafe point", stderr: "GOLDER_UIA_UNAVAILABLE\nunsafe point", want: "unsafe point"},
+		{name: "focus moved", stderr: "GOLDER_UIA_UNAVAILABLE\nfocus changed", want: "focus changed"},
+		{name: "no automation action", stderr: "GOLDER_UIA_UNAVAILABLE\naction unavailable", want: "action unavailable"},
+		{name: "input partially sent", stderr: "GOLDER_INPUT_PARTIAL", want: "partially dispatched"},
+		{name: "capture unavailable", stderr: "GOLDER_CAPTURE_UNAVAILABLE", want: "capture is unavailable"},
+		{name: "silent host", stderr: "", want: "without a reason"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := windowsHelperFailure(tc.stderr)
+			if err == nil {
+				t.Fatal("kept no error")
+			}
+			if tc.target != errors.Is(err, ErrTargetLost) {
+				t.Fatalf("errors.Is(ErrTargetLost) = %v, want %v (%v)", errors.Is(err, ErrTargetLost), tc.target, err)
+			}
+			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The host compiles its C# helper at run time, so nothing but running it proves
+// the script and the helper still build. A snapshot of a window that does not
+// exist must come back as a lost target, never as a script or compile failure.
+func TestWindowsHelperReportsItsRefusal(t *testing.T) {
+	backend, err := newWindowsBackend()
+	if err != nil {
+		t.Skipf("no PowerShell host: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := backend.run(ctx, windowsUIARequest{Op: "snapshot", HWND: 0, PID: 1}); !errors.Is(err, ErrTargetLost) {
+		t.Fatalf("refusal = %v, want ErrTargetLost; an Add-Type or script error surfaces here", err)
+	}
+}
 
 func TestWindowsProtectedExecutables(t *testing.T) {
 	for _, path := range []string{`C:\golder.exe`, `C:\Windows\System32\cmd.exe`, `C:\Windows\System32\consent.exe`} {
