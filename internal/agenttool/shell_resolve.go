@@ -65,6 +65,26 @@ func resolveShell(explicit, goos string, lookPath func(string) (string, error)) 
 	return candidates[len(candidates)-1]
 }
 
+// UserTerminalShell returns the argv a human-facing terminal should start on
+// Windows: the same Git Bash the bash tool runs, started as an interactive
+// login shell, then PowerShell, then cmd. Sharing this discovery keeps the GUI
+// terminal and the Agent's bash on one PATH, one MSYS translation and one set
+// of available commands.
+func UserTerminalShell(goos string, lookPath func(string) (string, error)) []string {
+	if goos != "windows" {
+		return nil
+	}
+	spec := resolveShell("", goos, lookPath)
+	switch spec.kind {
+	case "bash":
+		return []string{spec.path, "--login", "-i"}
+	case "powershell":
+		return []string{spec.path, "-NoLogo"}
+	default:
+		return []string{spec.path}
+	}
+}
+
 // shellCandidates returns the ordered fallback chain. The final cmd entry is
 // always present so Start can report a concrete executable instead of a
 // "no shell" error.

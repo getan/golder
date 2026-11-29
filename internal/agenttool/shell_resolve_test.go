@@ -2,6 +2,7 @@ package agenttool
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -243,4 +244,50 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// UserTerminalShell is the GUI terminal's shell: one argv, with the arguments
+// an interactive session needs rather than a single command.
+func TestUserTerminalShellWindows(t *testing.T) {
+	gitBash := `C:\Program Files\Git\bin\bash.exe`
+	cases := []struct {
+		name  string
+		files map[string]string
+		probe func(shellSpec) bool
+		want  []string
+	}{
+		{
+			name:  "git bash becomes an interactive login shell",
+			files: map[string]string{"bash": gitBash, "powershell": testPowerShell},
+			probe: func(shellSpec) bool { return true },
+			want:  []string{gitBash, "--login", "-i"},
+		},
+		{
+			name:  "a broken git bash falls back to powershell",
+			files: map[string]string{"bash": gitBash, "powershell": testPowerShell},
+			probe: func(shellSpec) bool { return false },
+			want:  []string{testPowerShell, "-NoLogo"},
+		},
+		{
+			name:  "cmd is the last resort",
+			files: map[string]string{"cmd": testCmd},
+			want:  []string{testCmd},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearWindowsShellEnv(t)
+			probe := tc.probe
+			if probe == nil {
+				probe = func(shellSpec) bool { return false }
+			}
+			stubShellProbe(t, probe)
+			if got := UserTerminalShell("windows", stubLookPath(tc.files)); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("UserTerminalShell = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := UserTerminalShell("linux", stubLookPath(nil)); got != nil {
+		t.Fatalf("UserTerminalShell on POSIX = %q, want nil", got)
+	}
 }

@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/x/xpty"
+
+	"github.com/getan/golder/internal/agenttool"
 )
 
 // Process owns a cross-platform PTY and its child. It is intentionally separate
@@ -89,8 +91,8 @@ func terminalEnvironment(base []string) []string {
 // UserShell returns the login shell chosen by the person, as terminal apps do.
 func UserShell() []string {
 	if runtime.GOOS == "windows" {
-		if _, err := exec.LookPath("powershell.exe"); err == nil {
-			return []string{"powershell.exe"}
+		if argv := agenttool.UserTerminalShell(runtime.GOOS, exec.LookPath); len(argv) > 0 {
+			return argv
 		}
 		return []string{"cmd.exe"}
 	}
