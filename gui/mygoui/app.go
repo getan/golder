@@ -204,6 +204,8 @@ type App struct {
 	fileDiff    appsession.FileDiff
 	diffLoading bool
 	diffRequest uint64
+	// changesRequest discards a status load that a session switch made stale.
+	changesRequest uint64
 	diffCancel  context.CancelFunc
 	diffSel     int
 	diff        *editor.DiffState
@@ -726,13 +728,39 @@ func (a *App) refreshChanges() {
 	a.diffLoading = false
 	a.fileDiff = appsession.FileDiff{}
 	a.diff = nil
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	view := a.changesView
 	if view != appsession.ChangesStaged {
 		view = appsession.ChangesUnstaged
 	}
-	ch, err := a.ctrl.ChangesFor(ctx, view)
+	// Switching sessions must not wait for Git: the status list is a side panel,
+	// and the six sequential Git processes behind it held the UI thread for
+	// seconds on a repository of any size on Windows.
+	ctrl := a.ctrl
+	a.changesRequest++
+	request := a.changesRequest
+	load := func(ctx context.Context) (appsession.Changes, error) { return ctrl.ChangesFor(ctx, view) }
+	if win := a.win; win != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			loaded, err := load(ctx)
+			win.Update(func() { a.applyChanges(ctrl, request, loaded, err) })
+		}()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	loaded, err := load(ctx)
+	a.applyChanges(ctrl, request, loaded, err)
+}
+
+// applyChanges publishes the one status load that is still current: a later
+// switch or refresh bumps changesRequest, and a load that finished after the
+// controller changed is dropped rather than shown under the wrong session.
+func (a *App) applyChanges(ctrl *appsession.Controller, request uint64, ch appsession.Changes, err error) {
+	if request != a.changesRequest || a.ctrl != ctrl {
+		return
+	}
 	if err != nil {
 		a.changesErr = err.Error()
 		return
