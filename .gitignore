@@ -94,3 +94,8 @@ graph.html
 /mobile/android/build/
 /mobile/android/app/build/
 /mobile/android/app/src/main/jniLibs/
+
+# Local ComfyUI video-generation helpers: machine-specific absolute paths
+# (D:\AI\...), model download scripts and playback servers. Scratch tooling
+# for one workstation, never built or shipped; keep the repo clean.
+/scripts/comfyui/
