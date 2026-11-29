@@ -326,7 +326,11 @@ func (s *transcriptWindow) plan(viewport float32, parts []ui.SelectedText) []tra
 		// observed move away from the end represents scrolling up.
 		s.follow, s.followSelection = false, false
 	} else if !s.follow && (s.scroll.MaxY <= 0 || s.followRearm && !s.upScrollPending && s.scroll.Y >= s.scroll.MaxY-1) {
-		s.follow, s.unseen = true, 0
+		// Scrolling back to the tail is the same act as Ctrl+E: resume following.
+		// followSelection must be granted in the same breath, otherwise the
+		// selection guard below revokes the follow this branch just restored and
+		// the transcript stays frozen until an explicit jump.
+		s.follow, s.followSelection, s.unseen = true, true, 0
 		s.followRearm = false
 	}
 	selection := transcriptSelection(parts)

@@ -299,6 +299,38 @@ func TestTranscriptJumpCancelsWheelMotion(t *testing.T) {
 	}
 }
 
+// Wheeling back to the tail must resume following exactly like Ctrl+E. The
+// re-arm grant has to survive the selection guard in the same frame, otherwise
+// the transcript stays frozen with no hint that a wheel cannot undo it.
+func TestTranscriptWheelBackToTailResumesFollowing(t *testing.T) {
+	a := followTestApp()
+	tt := ui.NewTester(a.view, 1200, 500)
+	tt.Frame()
+	tt.Wheel(700, 200, 0, -400)
+	for range 20 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		if !a.list.follow {
+			break
+		}
+	}
+	if a.list.follow {
+		t.Fatalf("wheel up did not pause follow: scroll=%+v", a.list.scroll)
+	}
+	tt.Wheel(700, 200, 0, 1200)
+	for range 20 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		if a.list.follow {
+			if a.list.unseen != 0 {
+				t.Fatalf("unseen counter survived the return to the tail: %d", a.list.unseen)
+			}
+			return
+		}
+	}
+	t.Fatalf("wheel back to the tail did not resume follow: scroll=%+v", a.list.scroll)
+}
+
 func TestTranscriptCtrlEDoesNotOverrideSettingsInput(t *testing.T) {
 	a := followTestApp()
 	tt := ui.NewTester(a.view, 1200, 500)
