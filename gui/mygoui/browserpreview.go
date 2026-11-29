@@ -65,6 +65,7 @@ func (a *App) openBrowserPreview(browser appsession.BrowserPreview) {
 		state.title = browser.URL
 	}
 	a.browserState, a.browserCancel, a.browserPanelOpen = state, cancel, true
+	a.browserCloseConfirm = false
 	if a.win != nil {
 		state.win = a.win
 		go attachBrowserSurface(ctx, a.win, state, browser)
@@ -85,6 +86,7 @@ func (a *App) closeBrowserPanel() {
 	}
 	a.browserState = nil
 	a.browserPanelOpen = false
+	a.browserCloseConfirm = false
 }
 
 func (a *App) browserPanel(c *ui.Context) {
@@ -98,14 +100,55 @@ func (a *App) browserPanel(c *ui.Context) {
 			} else {
 				ui.Text(c, "Browser").FontSize(12).Grow(1)
 			}
-			if subtleButton(c, "×").Tooltip("Close browser panel").Clicked() {
-				a.hideBrowserPanel()
+			if subtleButton(c, "×").Tooltip("Close browser").Clicked() {
+				a.browserCloseConfirm = true
 			}
 		})
+		if a.browserCloseConfirm && a.browserState != nil {
+			ui.Row(c).Height(38).Padding(5, 10).Gap(8).AlignItems(ui.Center).
+				BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+				ui.Text(c, "Close this browser? The agent's session ends with it.").
+					FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine().Ellipsis("…")
+				if subtleButton(c, "Cancel").Clicked() {
+					a.browserCloseConfirm = false
+				}
+				if subtleButton(c, "Close").Clicked() {
+					a.closeBrowserSession()
+				}
+			})
+		}
 		if a.browserState != nil {
 			browserSurfaceView(c, a.browserState)
 		}
 	})
+}
+
+// closeBrowserSession quits the browser behind the panel and only then drops the
+// local surface. Releasing the panel first would hide which browser was asked to
+// quit, and a failure would leave nothing on screen to retry against.
+func (a *App) closeBrowserSession() {
+	state := a.browserState
+	a.browserCloseConfirm = false
+	if state == nil || state.surface == nil {
+		a.hideBrowserPanel()
+		return
+	}
+	surface := state.surface
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := surface.CloseBrowser(ctx)
+		if a.win == nil {
+			return
+		}
+		a.win.Update(func() {
+			if err != nil {
+				a.banner, a.bannerErr = err.Error(), true
+				return
+			}
+			a.closeBrowserPanel()
+		})
+	}()
 }
 
 func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserWindowState, preview appsession.BrowserPreview) {

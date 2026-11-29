@@ -232,12 +232,13 @@ type App struct {
 	fileSaving       bool
 	filesErr         string
 
-	browsers         []appsession.BrowserPreview
-	browserOpen      bool
-	browserPanelOpen bool
-	browserSession   *browserSessionView
-	browserState     *browserWindowState
-	browserCancel    context.CancelFunc
+	browsers            []appsession.BrowserPreview
+	browserOpen         bool
+	browserPanelOpen    bool
+	browserCloseConfirm bool
+	browserSession      *browserSessionView
+	browserState        *browserWindowState
+	browserCancel       context.CancelFunc
 
 	computerOpen             bool
 	computerPickerOpen       bool

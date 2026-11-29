@@ -274,6 +274,21 @@ func (s *BrowserSurface) CloseTab(ctx context.Context, id string) error {
 	return err
 }
 
+// CloseBrowser quits the browser this surface is attached to: the pane, its
+// tabs and every automation running against them end here. The surface is bound
+// to exactly one browser, so the target is never guessed (see browserctl's quit
+// warning); callers still owe the person a confirmation, because this cannot be
+// undone by reopening the panel.
+func (s *BrowserSurface) CloseBrowser(ctx context.Context) error {
+	s.mu.Lock()
+	attached := !s.closed && s.target.BrowserID != ""
+	s.mu.Unlock()
+	if !attached {
+		return fmt.Errorf("browser is not attached")
+	}
+	return s.client.Quit(ctx)
+}
+
 func (s *BrowserSurface) simple(ctx context.Context, action string) error {
 	_, _, err := s.action(ctx, action, map[string]any{}, 30*time.Second)
 	return err
