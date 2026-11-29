@@ -72,8 +72,8 @@ func TestTerminalMenuGrantsAreExplicitAndSessionBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, write, _ := registry.Access(pane.id, agent.id)
-	if read || !write {
-		t.Fatalf("control grant = read %t write %t", read, write)
+	if !read || !write {
+		t.Fatalf("control grant = read %t write %t, want both: control must not type blind", read, write)
 	}
 	if err := tt.RightClick("Terminal pane test pane"); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestTerminalAgentsCannotCrossConversationBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt := ui.NewTester(a.view, 1200, 800)
-	if !tt.HasText("Agent: " + terminalAgentLabel(first)) {
+	if !tt.HasText("● control · " + terminalAgentLabel(first)) {
 		t.Fatalf("terminal header does not distinguish owner: %q", tt.Texts())
 	}
 	if agents := a.activeTerminalAgents(pane.scope()); len(agents) != 1 || agents[0] != first {

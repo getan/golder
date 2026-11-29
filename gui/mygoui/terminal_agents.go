@@ -212,7 +212,10 @@ func (a *App) finishTerminalGrant(pane *terminalPane, agent *terminalAgent, seq 
 	}
 	if err == nil {
 		pane.conn.SetViewLocked(true)
-		err = a.terminalRegistry().Grant(pane.id, agent.id, false, true, false)
+		// Control implies view: an Agent that may type into a terminal but not
+		// read it types blind, which is neither useful nor what the operator
+		// means by handing over the pane.
+		err = a.terminalRegistry().Grant(pane.id, agent.id, true, true, false)
 	}
 	if err != nil {
 		pane.conn.SetViewLocked(false)

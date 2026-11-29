@@ -266,6 +266,12 @@ func (a *App) terminalLayoutView(c *ui.Context, node *terminalLayout) {
 func (a *App) terminalPaneView(c *ui.Context, pane *terminalPane) {
 	t := c.Theme()
 	owner := a.terminalRegistry().Owner(pane.id)
+	viewing, controlling := false, false
+	for _, agent := range a.activeTerminalAgents(pane.scope()) {
+		read, write, _ := a.terminalRegistry().Access(pane.id, agent.id)
+		viewing = viewing || read
+		controlling = controlling || write
+	}
 	if owner == "" && !pane.grantPending && pane.conn != nil && pane.conn.ViewLocked() {
 		pane.conn.SetViewLocked(false)
 	}
@@ -275,8 +281,27 @@ func (a *App) terminalPaneView(c *ui.Context, pane *terminalPane) {
 		header.ContextMenu(func(m *ui.Menu) { a.terminalPaneMenu(m, pane) })
 		header.Children(func() {
 			ui.Text(c, pane.name).FontSize(11).FontWeight(600).Grow(1).SingleLine().Ellipsis("…").Label("Terminal pane " + pane.name)
+			if viewing || controlling {
+				badge, tip, color := "● view", "An Agent may read this terminal but not type into it", t.TextMuted
+				switch {
+				case controlling && viewing:
+					badge, tip, color = "● view + control", "An Agent may read this terminal and type into it", t.Accent
+				case controlling:
+					badge, tip, color = "● control", "An Agent may type into this terminal but not read it", t.Warning
+				}
+				label := ""
+				for _, agent := range a.activeTerminalAgents(pane.scope()) {
+					if agent.id == owner {
+						label = terminalAgentLabel(agent)
+					}
+				}
+				if label != "" {
+					badge += " · " + label
+					tip += " · " + label
+				}
+				ui.Text(c, badge).FontSize(10).TextColor(color).SingleLine().Ellipsis("…").MaxWidth(200).Tooltip(tip)
+			}
 			state := "exited"
-			stateTip := ""
 			if pane.starting {
 				state = "starting"
 			} else if pane.running() {
@@ -286,17 +311,8 @@ func (a *App) terminalPaneView(c *ui.Context, pane *terminalPane) {
 				state = "agent TTY · " + state
 			} else if pane.grantPending {
 				state = "assigning Agent…"
-			} else if owner != "" {
-				state = "Agent control"
-				for _, agent := range a.activeTerminalAgents(pane.scope()) {
-					if agent.id == owner {
-						stateTip = terminalAgentLabel(agent)
-						state = "Agent: " + stateTip
-						break
-					}
-				}
 			}
-			ui.Text(c, state).FontSize(10).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(220).Tooltip(stateTip)
+			ui.Text(c, state).FontSize(10).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(220)
 		})
 		if pane.term != nil {
 			view := terminal.View(c, pane.term).Grow(1).FillWidth().MinHeight(0).Disabled(pane.grantPending || owner != "")
