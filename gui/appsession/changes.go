@@ -56,27 +56,26 @@ func (c *Controller) ChangesFor(ctx context.Context, view ChangeView) (Changes, 
 	}
 
 	out := Changes{Project: cwd, RepoRoot: repoRoot, View: view}
-	if branch, branchErr := runGit(ctx, repoRoot, "symbolic-ref", "--quiet", "--short", "HEAD"); branchErr == nil {
-		out.Branch = strings.TrimSpace(branch)
-	} else if commit, commitErr := runGit(ctx, repoRoot, "rev-parse", "--short", "HEAD"); commitErr == nil {
-		out.Branch = strings.TrimSpace(commit)
-	}
-	status, err := runGitBounded(ctx, repoRoot, maxGitStatusBytes, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	// The branch, its upstream and the divergence between them come back with the
+	// status list instead of from three more Git processes: each one is only a
+	// process spawn before it has read anything, and on Windows that spawn alone
+	// costs a sixth of a second.
+	status, err := runGitBounded(ctx, repoRoot, maxGitStatusBytes,
+		"status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all")
 	if err != nil {
 		return out, err
 	}
-	out.TotalFiles = statusFileCount(status)
-	out.StagedFiles = len(parseStatusView(status, ChangesStaged))
-	if upstream, upstreamErr := runGit(ctx, repoRoot, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); upstreamErr == nil {
-		out.Upstream = strings.TrimSpace(upstream)
-		if counts, countErr := runGit(ctx, repoRoot, "rev-list", "--left-right", "--count", "HEAD...@{upstream}"); countErr == nil {
-			fields := strings.Fields(counts)
-			if len(fields) == 2 {
-				out.Ahead, _ = strconv.Atoi(fields[0])
-				out.Behind, _ = strconv.Atoi(fields[1])
-			}
+	header, status := splitStatusHeader(status)
+	out.Branch, out.Upstream, out.Ahead, out.Behind = parseStatusBranch(header)
+	if out.Branch == "" {
+		// A detached HEAD has no branch name in the header; the short commit is
+		// what the drawer shows instead, and only that case pays for it.
+		if commit, commitErr := runGit(ctx, repoRoot, "rev-parse", "--short", "HEAD"); commitErr == nil {
+			out.Branch = strings.TrimSpace(commit)
 		}
 	}
+	out.TotalFiles = statusFileCount(status)
+	out.StagedFiles = len(parseStatusView(status, ChangesStaged))
 	out.Files = parseStatusView(status, view)
 	if len(status) >= maxGitStatusBytes || len(out.Files) > maxChangedFiles {
 		out.Truncated = true
@@ -100,6 +99,55 @@ func (c *Controller) ChangesFor(ctx context.Context, view ChangeView) (Changes, 
 		out.Deleted += out.Files[i].Deleted
 	}
 	return out, nil
+}
+
+// splitStatusHeader separates the branch header that --branch puts first in a
+// NUL-delimited status: "## main...origin/main [ahead 1, behind 2]".
+func splitStatusHeader(status string) (header, rest string) {
+	if !strings.HasPrefix(status, "## ") {
+		return "", status
+	}
+	if i := strings.IndexByte(status, 0); i >= 0 {
+		return strings.TrimPrefix(status[:i], "## "), status[i+1:]
+	}
+	return strings.TrimPrefix(status, "## "), ""
+}
+
+// parseStatusBranch reads the branch header into the branch, its upstream and
+// how far the two have diverged. An unborn or detached HEAD yields no branch, so
+// the caller can fall back to naming the commit.
+func parseStatusBranch(header string) (branch, upstream string, ahead, behind int) {
+	if header == "" || strings.HasPrefix(header, "HEAD (no branch)") {
+		return "", "", 0, 0
+	}
+	header = strings.TrimSpace(strings.TrimPrefix(header, "No commits yet on "))
+	header = strings.TrimSpace(strings.TrimPrefix(header, "Initial commit on "))
+	var counts string
+	if i := strings.Index(header, " ["); i >= 0 {
+		counts = strings.TrimSuffix(header[i+2:], "]")
+		header = header[:i]
+	}
+	branch = header
+	if i := strings.Index(header, "..."); i >= 0 {
+		branch, upstream = header[:i], header[i+3:]
+	}
+	for _, part := range strings.Split(counts, ",") {
+		fields := strings.Fields(part)
+		if len(fields) != 2 {
+			continue
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil {
+			continue
+		}
+		switch fields[0] {
+		case "ahead":
+			ahead = n
+		case "behind":
+			behind = n
+		}
+	}
+	return branch, upstream, ahead, behind
 }
 
 // FileDiff lazily loads one file only. It never builds a repository-wide patch,
