@@ -21,6 +21,7 @@ import (
 	"github.com/getan/golder/gui/terminalaccess"
 	"github.com/getan/golder/internal/computersetup"
 	"github.com/getan/golder/internal/computeruse"
+	"github.com/getan/golder/internal/hostdeps"
 	"github.com/getan/golder/internal/remotecontrol"
 )
 
@@ -129,6 +130,8 @@ type App struct {
 	settingsModels []string
 	settingsErr    string
 	settingsNote   string
+	deps           []hostdeps.Status
+	depsAt         time.Time
 	settingsBusy   bool
 	proxySettings  appsession.ProxySettings
 	proxyErr       string

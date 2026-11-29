@@ -377,6 +377,8 @@ func (a *App) aboutSettingsView(c *ui.Context) {
 			FontSize(12).TextColor(t.TextMuted).MaxWidth(620)
 		ui.Text(c, "Version "+a.ctrl.Version()).FontSize(12)
 		ui.Text(c, fmt.Sprintf("Current session: %s / %s", a.status.Provider, a.status.Model)).FontSize(12)
+		ui.Box(c).Height(1).Background(t.Border)
+		a.dependencySettingsView(c)
 	})
 }
 
