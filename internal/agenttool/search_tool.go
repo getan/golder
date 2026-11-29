@@ -213,9 +213,9 @@ func resolveReadable(ctx context.Context, roots []string, p string) (string, err
 // enough to hold searchMaxResults match lines in the common case.
 const rgMaxOutputBytes = 4 << 20
 
-// rgLookPath resolves the ripgrep binary on PATH. It is a package var so tests
-// can simulate a machine without rg.
-var rgLookPath = exec.LookPath
+// rgLookPath resolves ripgrep: the copy shipped with the desktop package first,
+// then PATH. It is a package var so tests can simulate a machine without rg.
+var rgLookPath = lookupRG
 
 // cappedBuffer accepts writes up to max bytes and silently discards the rest.
 // Discarding (rather than blocking) matters: ripgrep writes into this buffer
