@@ -301,11 +301,20 @@ func New(ctrl *appsession.Controller) *App {
 
 // Run opens the window and runs the app until the last window closes.
 func (a *App) Run() error {
-	mygo.App.SetMenu(mygo.NewMenu(desktopMenuItems(runtime.GOOS, func() {
-		if a.win != nil {
-			a.win.Close()
-		}
-	})))
+	// Windows shows no menu bar: File › Exit was the only item that did anything
+	// there, and it duplicates the close button, which already runs the guarded
+	// shutdown. Text editing does not depend on it — the editor keymap and the
+	// rich text input handle their own editing keys. macOS keeps its menu bar,
+	// where the app menu is the only way to quit.
+	if runtime.GOOS == "windows" {
+		mygo.App.SetMenu(nil)
+	} else {
+		mygo.App.SetMenu(mygo.NewMenu(desktopMenuItems(runtime.GOOS, func() {
+			if a.win != nil {
+				a.win.Close()
+			}
+		})))
+	}
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Golder",
