@@ -125,7 +125,9 @@ func (a *App) changesPanel(c *ui.Context) {
 			ui.Column(c).Padding(6).Gap(1).Children(func() {
 				if len(a.changes.Files) == 0 {
 					empty := "No unstaged changes."
-					if a.currentChangesView() == appsession.ChangesStaged {
+					if a.changesLoading {
+						empty = "Loading changes…"
+					} else if a.currentChangesView() == appsession.ChangesStaged {
 						empty = "No staged changes."
 					}
 					ui.Text(c, empty).FontSize(12).TextColor(t.TextMuted).Padding(8)
