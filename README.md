@@ -73,6 +73,22 @@ curl -fsSL https://golder-cli.pages.dev/install.sh | sh
 
 One command on macOS / Linux, no Node or Python. On Windows, download the `.zip` from [Releases](https://github.com/getan/golder/releases); mirrors, sha256 verification and building from source are in [Install details](#install-details).
 
+### Dependencies
+
+golder itself is a single binary, but a few external tools make individual features work. The installer installs only the ones it can do safely, and prints what it is installing and why:
+
+| Dependency | What golder needs it for | macOS | Linux | Windows |
+|---|---|---|---|---|
+| [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) | the `grep` tool, code search and file search | installed by `install.sh` when missing (otherwise `brew install ripgrep`) | installed by `install.sh` through the distribution's package manager | **bundled with the GUI package**; CLI `.zip` users install it (`winget install BurntSushi.ripgrep.MSVC`) |
+| [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) | the sandbox every approved `bash` call runs in — a hard requirement | not used (the built-in `sandbox-exec` instead) | installed by `install.sh`; without privileges or a supported package manager the install stops with manual instructions | not used |
+| [Git](https://git-scm.com/) | the Changes panel, diffs, and project status | install it yourself (`xcode-select --install`, or `brew install git`) | install it yourself (`sudo apt install git`, or your package manager) | install it yourself ([Git for Windows](https://git-scm.com/download/win)) |
+| Git Bash | the GUI terminal and the Agent's `bash`; the preferred Windows shell | — | — | comes with Git for Windows; without it the terminal falls back to PowerShell, then `cmd` |
+| Chromium / Chrome | the browser tool drives a browser that is already running; none is packaged | optional | optional | optional |
+
+Only the two automatic rows can be installed by the script, and only when the tool is missing: an existing `bwrap` or `rg` is always reused. **ripgrep is a soft dependency** — golder still runs without it, with search degraded — so a failed ripgrep install only warns. **bubblewrap is a hard dependency on Linux**, so a failed install stops there rather than leaving a sandbox that does not work. A missing Git or Git Bash costs the Changes panel or the preferred terminal shell, never the app.
+
+To see what this machine actually has, open **Settings → About → Dependencies**: it lists each tool with the path found or the command that installs it, using the same lookup the features use.
+
 **Linux requires bubblewrap (`bwrap`) for the default sandbox**; macOS uses the built-in `sandbox-exec`. If `bwrap` is missing on Linux, the installer uses root or `sudo` with the system package manager: Debian/Ubuntu (apt), Fedora/RHEL/Rocky/AlmaLinux (dnf/yum, with a repository providing the package), Arch/Manjaro (pacman), openSUSE (zypper), or Alpine (apk). An existing `bwrap` is reused. Missing privileges, unavailable packages, or unsupported package managers stop installation with manual instructions rather than silently skipping the dependency. Binary downloads and source builds also require installing it yourself, e.g. `sudo apt-get install bubblewrap`.
 
 The package alone is not enough: Linux must permit the required namespaces. Container restrictions or host policies such as AppArmor can block them. golder probes sandbox availability at runtime; the installer never relaxes host security policies.

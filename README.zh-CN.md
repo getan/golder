@@ -73,6 +73,22 @@ curl -fsSL https://golder-cli.pages.dev/install.sh | sh
 
 macOS / Linux 一条命令装好，不需要 Node/Python。Windows 从 [Releases](https://github.com/getan/golder/releases) 下载 `.zip`；镜像、sha256 校验、从源码构建等细节见[安装细节](#安装细节)。
 
+### 依赖
+
+golder 本身是单二进制，但有几种外部工具支撑具体功能。安装脚本只安装它能安全处理的那两个，并且会打印「装什么、为什么装」：
+
+| 依赖 | golder 用它做什么 | macOS | Linux | Windows |
+|---|---|---|---|---|
+| [ripgrep](https://github.com/BurntSushi/ripgrep)（`rg`） | `grep` 工具、代码搜索与文件搜索 | 缺失时由 `install.sh` 安装（或 `brew install ripgrep`） | 缺失时由 `install.sh` 调用发行版包管理器安装 | **GUI 安装包已内置**；CLI `.zip` 用户自行安装（`winget install BurntSushi.ripgrep.MSVC`） |
+| [bubblewrap](https://github.com/containers/bubblewrap)（`bwrap`） | 每次获准执行的 `bash` 所在的沙箱——硬依赖 | 不需要（用系统自带的 `sandbox-exec`） | 由 `install.sh` 安装；没有权限或没有受支持的包管理器时会中止并提示手动安装 | 不需要 |
+| [Git](https://git-scm.com/) | 改动面板、diff 与项目状态 | 自行安装（`xcode-select --install`，或 `brew install git`） | 自行安装（`sudo apt install git`，或你的包管理器） | 自行安装（[Git for Windows](https://git-scm.com/download/win)） |
+| Git Bash | GUI 终端与 Agent 的 `bash`；Windows 上的首选 shell | — | — | 随 Git for Windows 提供；没有时终端回落到 PowerShell，再到 `cmd` |
+| Chromium / Chrome | 浏览器工具驱动的是**已在运行**的浏览器，不会打包 | 可选 | 可选 | 可选 |
+
+只有表中「自动」的两行会由脚本安装，且只在工具缺失时安装：已有的 `bwrap` / `rg` 一律复用。**ripgrep 是软依赖**——缺了 golder 仍能运行，只是搜索降级，所以安装失败只提示；**bubblewrap 在 Linux 上是硬依赖**，装不上就中止，避免留下一个用不了的沙箱。缺 Git 或 Git Bash 只影响改动面板或首选 shell，不影响应用本身。
+
+想知道本机到底有什么，打开 **Settings → About → Dependencies**：每一项会给出找到的路径，或缺失时的安装命令，用的是功能本身那套查找逻辑。
+
 **Linux 强依赖 bubblewrap（`bwrap`）来提供默认沙箱**；macOS 使用系统自带的 `sandbox-exec`。安装脚本发现 Linux 缺少 `bwrap` 时，会用 root 或 `sudo` 调用系统包管理器安装，支持 Debian/Ubuntu（apt）、Fedora/RHEL/Rocky/AlmaLinux（dnf/yum，需软件源提供该包）、Arch/Manjaro（pacman）、openSUSE（zypper）和 Alpine（apk）。已有 `bwrap` 则直接复用；没有权限、包不可用或发行版不支持时，会中止并提示手动安装，不会静默跳过依赖。直接下载二进制或从源码构建也需自行安装，例如 `sudo apt-get install bubblewrap`。
 
 安装了包不等于沙箱可用：Linux 还需允许创建相应的 namespace；容器或 AppArmor 等宿主策略可能阻止它。golder 会在运行时探测，安装脚本不会替你放宽宿主安全策略。
