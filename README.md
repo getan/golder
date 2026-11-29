@@ -66,12 +66,12 @@ Download the **Golder GUI** package for your system from [Releases](https://gith
 ### CLI
 
 ```bash
-brew install getan/tap/golder
-# or
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh
+# or
+brew install getan/tap/golder
 ```
 
-One command on macOS / Linux, no Node or Python. On Windows, download the `.zip` from [Releases](https://github.com/getan/golder/releases); mirrors, sha256 verification and building from source are in [Install details](#install-details).
+**The one-line script is the recommended install on macOS and Linux:** one command, no Node or Python, and it installs ripgrep (plus bubblewrap on Linux) when they are missing. Homebrew is the alternative. **On Windows the script cannot run** (it is a POSIX `sh` script): download the CLI `.zip` from [Releases](https://github.com/getan/golder/releases), unpack it, and put `golder.exe` on your `PATH` — or use the desktop installer, whose package already bundles ripgrep. Mirrors, sha256 verification and building from source are in [Install details](#install-details).
 
 ### Dependencies
 
@@ -194,12 +194,6 @@ workspace daemon (persistent, owns the panes)
 
 ## Install details
 
-### Homebrew (macOS / Linux)
-
-```bash
-brew install getan/tap/golder
-```
-
 ### One-liner (Linux / macOS)
 
 ```bash
@@ -215,6 +209,12 @@ Both fetch the same script (the site mirrors it from the main repo at deploy tim
 The script verifies the archive's sha256; downloads try GitHub directly first and then fall back to community mirrors (`ghfast.top`, `ghproxy.net`, `gh-proxy.com`, `gh.zwy.one`); an attempt that connects but delivers no data for 15s, or that keeps averaging below 50 KB/s across a 15s window, is abandoned for the next source. `checksums.txt` follows a trust ladder: GitHub direct first, and when only mirrors answer, every responding source must agree on the digest for this archive — a disagreement aborts as possible tampering, so a single mirror cannot vouch for an archive it poisoned (a lone reachable mirror still installs, with an explicit warning). `GOLDER_MIRROR` overrides the list (whitespace-separated URL prefixes, prepended to the original URL) or disables mirroring with `off`.
 
 `GOLDER_VERSION` picks a version and `GOLDER_INSTALL_DIR` sets the install directory (default `/usr/local/bin`, falling back to `~/.local/bin` when not writable). On Windows, download the `.zip` from [Releases](https://github.com/getan/golder/releases).
+
+### Homebrew (macOS / Linux)
+
+```bash
+brew install getan/tap/golder
+```
 
 Interactive CLI startup offers a newer release with **Update now**, **Skip this
 time**, and **Skip this version**. A skipped version stays skipped until a newer

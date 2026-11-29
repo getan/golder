@@ -66,12 +66,12 @@ CI 在 push 和 PR 上构建名为 `golder-android.apk` 的 debug APK，并在�
 ### CLI
 
 ```bash
-brew install getan/tap/golder
-# 或
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh
+# 或
+brew install getan/tap/golder
 ```
 
-macOS / Linux 一条命令装好，不需要 Node/Python。Windows 从 [Releases](https://github.com/getan/golder/releases) 下载 `.zip`；镜像、sha256 校验、从源码构建等细节见[安装细节](#安装细节)。
+**macOS / Linux 推荐用一键脚本**：一条命令装好，不需要 Node/Python，缺失时会顺带安装 ripgrep（Linux 还会检查 bubblewrap）。Homebrew 是替代方式。**Windows 不能运行这个脚本**（它是 POSIX `sh` 脚本）：从 [Releases](https://github.com/getan/golder/releases) 下载 CLI 的 `.zip`，解压后把 `golder.exe` 放进 `PATH`；或者直接用桌面版安装包，它已内置 ripgrep。镜像、sha256 校验、从源码构建等细节见[安装细节](#安装细节)。
 
 ### 依赖
 
@@ -202,12 +202,6 @@ workspace daemon（后台常驻，拥有 pane）
 
 ## 安装细节
 
-### Homebrew（macOS / Linux）
-
-```bash
-brew install getan/tap/golder
-```
-
 ### 一键安装（Linux / macOS）
 
 ```bash
@@ -223,6 +217,12 @@ curl -fsSL https://raw.githubusercontent.com/getan/golder/master/install.sh | sh
 脚本会校验下载包的 sha256；下载归档时先直连 GitHub，失败后自动回退到公益镜像（`ghfast.top`、`ghproxy.net`、`gh-proxy.com`、`gh.zwy.one`）。连上后 15 秒无数据、或平均速度低于 50KB/s 持续 15 秒（龟速滴流），都会判死并切换下一个源。校验文件（`checksums.txt`）走信任阶梯：优先直连 GitHub；直连不可用时改用镜像副本，但要求各应答来源对同一归档给出一致的 sha256，不一致立即中止（单个镜像无法同时伪造归档和校验文件）；受限网络下只有一个镜像可用时继续安装但会明确告警。`GOLDER_MIRROR` 可覆盖镜像列表（空格分隔的 URL 前缀，前缀拼在原 URL 前），设为 `off` 只用直连。
 
 可用 `GOLDER_VERSION` 指定版本、`GOLDER_INSTALL_DIR` 指定安装目录（默认 `/usr/local/bin`，无写权限时回退 `~/.local/bin`）。Windows 请从 [Releases](https://github.com/getan/golder/releases) 下载 `.zip` 解压。
+
+### Homebrew（macOS / Linux）
+
+```bash
+brew install getan/tap/golder
+```
 
 ### 从源码构建
 
