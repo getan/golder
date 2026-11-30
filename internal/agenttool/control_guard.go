@@ -38,19 +38,20 @@ type ControlGuard struct {
 	continuations  *browsercontinuation.Coordinator
 	// BrowserProxy resolves the person's explicit browser route at launch time.
 	// It is wired by the CLI assembly layer; nil keeps library/tests direct.
-	BrowserProxy    func() (string, error)
-	mu              sync.Mutex
-	launchMu        sync.Mutex
-	panes           map[string]controlledPane
-	externalPanes   map[string]externalPaneLease
-	browsers        map[string]controlledBrowser
-	browserProfiles map[string]bool // explicit operator consent, this agent only
-	id              string
-	leaseStore      *panecontrol.Store
-	agentIdentity   panecontrol.Agent
-	leaseStop       chan struct{}
-	leaseDone       chan struct{}
-	extensionState  *seatbelt.ExtensionState // operator-only offline auth viewer
+	BrowserProxy     func() (string, error)
+	mu               sync.Mutex
+	launchMu         sync.Mutex
+	panes            map[string]controlledPane
+	externalPanes    map[string]externalPaneLease
+	browsers         map[string]controlledBrowser
+	browserTakeovers map[string]browserTakeover
+	browserProfiles  map[string]bool // explicit operator consent, this agent only
+	id               string
+	leaseStore       *panecontrol.Store
+	agentIdentity    panecontrol.Agent
+	leaseStop        chan struct{}
+	leaseDone        chan struct{}
+	extensionState   *seatbelt.ExtensionState // operator-only offline auth viewer
 }
 
 type controlledPane struct {
@@ -81,7 +82,8 @@ func NewControlGuard(root string) *ControlGuard {
 	}
 	return &ControlGuard{Root: root, Mode: permissions.New(permissions.Auto), Runner: seatbelt.New(root),
 		panes: map[string]controlledPane{}, externalPanes: map[string]externalPaneLease{},
-		browsers: map[string]controlledBrowser{}, id: hex.EncodeToString(id[:])}
+		browsers: map[string]controlledBrowser{}, browserTakeovers: map[string]browserTakeover{},
+		id: hex.EncodeToString(id[:])}
 }
 
 func (g *ControlGuard) full() bool {
@@ -259,6 +261,7 @@ func (g *ControlGuard) release(id string) {
 	p, ok := g.panes[id]
 	delete(g.panes, id)
 	delete(g.externalPanes, id)
+	delete(g.browserTakeovers, id)
 	for bid, browser := range g.browsers {
 		if browser.window == id {
 			delete(g.browsers, bid)

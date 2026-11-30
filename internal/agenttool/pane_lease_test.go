@@ -137,7 +137,7 @@ func TestPaneClaimRejectsProtectedTargetsBeforeReview(t *testing.T) {
 		return map[string]any{"type": "ok"}
 	}
 	tool := NewTuiosTool(t.TempDir(), true)
-	for _, id := range []string{"w1", "agent", "browser", "approval", "computer"} {
+	for _, id := range []string{"w1", "agent", "approval", "computer"} {
 		raw := json.RawMessage(`{"action":"claim","window":"` + id + `","scope":"session","host_control":true}`)
 		if _, err := tool.PrepareCall(context.Background(), raw); err == nil {
 			t.Errorf("protected target %q reached review", id)

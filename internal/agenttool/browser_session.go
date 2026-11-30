@@ -44,6 +44,7 @@ func ConfigureBrowserSession(tools []agentcore.AgentTool, id string) *browserbin
 			g.browserSession = id
 			g.browserBinding = nil
 			g.browsers = map[string]controlledBrowser{}
+			g.browserTakeovers = map[string]browserTakeover{}
 			g.browserProfiles = nil
 		}
 		if binding == nil {

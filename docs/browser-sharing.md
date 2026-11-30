@@ -140,10 +140,30 @@ The bottom line distinguishes:
 - `[Resume automation] [Keep paused] · Automation paused: ...`: a verification,
   rate limit or explicit pause requires the person to finish handling the page.
 
-There is no new takeover/lease/priority system. A pause stops **future** automatic
-mutations; an action already in flight may finish. Its busy indicator remains
-visible until it does. Manual page input does not implicitly resume automation.
-The footer includes action names only, never the text being typed or credentials.
+The Golder TUI shared pane labels its idle state
+`Automation idle · manual page input available` and supports `Ctrl+O` to hand
+the current http(s) URL to the system browser; `Ctrl+L` edits the address and
+`Ctrl+Q` closes only that view.
+
+The footer's manual-input wording describes browser automation state; it does
+not by itself grant agent terminal input. Golder adds one explicit operator
+takeover for an agent-created browser pane (below). A pause stops **future**
+automatic mutations; an action already in flight may finish. Its busy indicator
+remains visible until it does. Manual page input does not implicitly resume
+automation. The footer includes action names only, never the text being typed or
+credentials.
+
+### Operator takeover in a browser pane
+
+An operator-approved `tuios claim` (`scope=session`, `host_control:true`) on an
+agent-created browser pane pauses browser automation and records the pane as
+`operator-claimed`. Manual page input stays on the pane's existing operator
+surface; page mutations from the agent return the existing non-retryable
+`browser_paused` result. `tuios revoke` releases the takeover. Revoke leaves
+automation paused, so the local **Resume automation** control remains the
+explicit handback; manual input never implicitly resumes automation. The local
+footer and `tuios list` then agree: `input_allowed=true` means the operator has
+the pane, not that the agent may bypass the browser tool.
 
 ## Pause and explicit continuation
 

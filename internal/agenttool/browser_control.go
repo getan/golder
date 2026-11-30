@@ -98,6 +98,9 @@ func (t *BrowserTool) PrepareCall(ctx context.Context, raw json.RawMessage) (jso
 		return nil, errors.New("selected browser does not match requested browser")
 	}
 	a.Browser = info.BrowserID
+	if err := t.browserTakeoverRefusal(info.BrowserID, a.Action); err != nil {
+		return nil, err
+	}
 	if a.Action == "resume" {
 		return t.prepareContinuation(ctx, c, a)
 	}

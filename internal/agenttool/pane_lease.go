@@ -314,10 +314,8 @@ func (g *ControlGuard) claimRefusal(win tuiosctl.Window, own string) error {
 		return errors.New("the pane running this agent cannot be claimed")
 	case paneIsAgent(win):
 		return errors.New("another agent pane cannot be claimed or receive agent input")
-	case g.paneIsBrowser(win):
-		return errors.New("browser panes cannot be claimed through tuios; use the browser tool")
 	}
-	if _, managed := g.pane(win.WindowID); managed {
+	if _, managed := g.pane(win.WindowID); managed && !g.paneIsBrowser(win) {
 		return errors.New("pane is already an agent-created controlled helper and does not need a claim")
 	}
 	return nil
@@ -522,6 +520,19 @@ func (g *ControlGuard) checkExternalLease(win tuiosctl.Window, session, socket s
 }
 
 func (g *ControlGuard) controlState(win tuiosctl.Window, own, session, socket string) paneControlState {
+	if takeover, ok := g.browserTakeoverForWindow(win.WindowID); ok {
+		ownerID, ownerLabel := takeover.OwnerID, takeover.OwnerLabel
+		if ownerID == "" {
+			ownerID = "operator"
+		}
+		if ownerLabel == "" {
+			ownerLabel = "operator"
+		}
+		return paneControlState{
+			controlled: true, origin: "operator-claimed", scope: "session",
+			inputAllowed: true, ownerID: ownerID, ownerLabel: ownerLabel,
+		}
+	}
 	if p, ok := g.pane(win.WindowID); ok {
 		state := paneControlState{controlled: true, origin: "agent-created", scope: "session", inputAllowed: true}
 		switch {
@@ -585,6 +596,11 @@ func (g *ControlGuard) reapExternal(windows []tuiosctl.Window) {
 			delete(g.externalPanes, id)
 		}
 	}
+	for id := range g.browserTakeovers {
+		if !live[id] {
+			delete(g.browserTakeovers, id)
+		}
+	}
 	g.mu.Unlock()
 }
 
@@ -606,6 +622,9 @@ func (t *TuiosTool) claimPane(ctx context.Context, callID string, raw json.RawMe
 	win, err := exactWindow(ctx, c, a.Window)
 	if err != nil {
 		return tuiosError(err), nil
+	}
+	if t.Control.paneIsBrowser(win) {
+		return t.claimBrowserPane(ctx, win, a)
 	}
 	lease, err := t.Control.claimExternalWith(c, win, c.PaneID(), a.TargetIdentity, a.Scope, a.Transfer)
 	if err != nil {
@@ -632,6 +651,15 @@ func (t *TuiosTool) revokePane(ctx context.Context, a tuiosArgs) (agentcore.Agen
 	win, err := exactWindow(ctx, c, a.Window)
 	if err != nil {
 		return tuiosError(err), nil
+	}
+	if takeover, ok := t.Control.clearBrowserTakeover(win.WindowID); ok {
+		out := map[string]any{
+			"revoked": true, "window": win.WindowID, "browser": takeover.BrowserID,
+			"control_origin": "agent-created", "control_scope": "session", "input_allowed": false,
+			"automation": "paused",
+			"note":       "Operator takeover released. Browser automation remains paused until the local Resume automation control is used.",
+		}
+		return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(tuiosJSON(out))}, Details: out}, nil
 	}
 	revoked := t.Control.revokeExternal(win.WindowID)
 	out := map[string]any{"revoked": revoked, "window": win.WindowID, "control_scope": "session"}

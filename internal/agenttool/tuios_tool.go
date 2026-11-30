@@ -69,6 +69,7 @@ func (t *TuiosTool) Description() string {
 		return "Manage panes in the current tuios session: list, capture, wait for output/events, " +
 			"with control limited to this agent's helpers and operator-claimed panes by default. list reports own, control origin/scope, and whether input is currently allowed. " +
 			"For an external pane, host_control:true authorizes only that call; use claim with scope=session and host_control:true in /permissions ask for reusable control, and revoke to remove it. " +
+			"For a browser pane, claim with scope=session pauses automation and gives the operator manual page input; agent page mutations are refused until revoke and the local Resume automation control. " +
 			"run or send input, create/focus/move/resize/rename/minimize/close a pane. Waits use " +
 			"daemon events, not polling. A new pane with argv defaults to keep_open, preserving startup failures for capture; " +
 			"set close_on_exit:true for disposable panes. Close needs a full window id and refuses golder's own pane. " +
@@ -114,7 +115,7 @@ const tuiosControlSchema = `{
   "type":"object","additionalProperties":false,"required":["action"],
   "properties":{
 	    "action":{"type":"string","enum":["list","capture","wait","claim","revoke","run","send","press","screenshot","new","focus","move","resize","rename","minimize","close"]},
-	    "host_control":{"type":"boolean","description":"Request one-call control of an external pane, or the exact operator-confirmed capability needed by claim. It never permits agent/approval/browser pane input."},
+	    "host_control":{"type":"boolean","description":"Request one-call control of an external pane, or the exact operator-confirmed capability needed by claim. It never permits agent input into an approval or browser pane; a browser claim is an operator takeover, not agent page input."},
 	    "scope":{"type":"string","enum":["one-call","session"],"description":"For claim: required write-control lifetime. one-call is consumed by the next run/send/press; session lasts until this conversation ends or is revoked/transferred."},
 	    "transfer":{"type":"boolean","description":"For claim: explicitly transfer an existing exclusive lease from another agent after operator confirmation."},
 	    "target_identity":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Prepared internal identity binding for claim; callers must not invent or reuse it."},

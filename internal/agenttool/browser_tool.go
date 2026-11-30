@@ -492,6 +492,9 @@ func (t *BrowserTool) Execute(ctx context.Context, callID string, raw json.RawMe
 	if a.Action == "quit" && t.socketPath() != selectedSocket {
 		return browserError(errors.New("selected browser socket changed after review; nothing was sent")), nil
 	}
+	if err := t.browserTakeoverRefusal(info.BrowserID, a.Action); err != nil {
+		return browserError(err), nil
+	}
 	if !browserReadOnly(a.Action) || agentcore.SandboxRequestedFromContext(ctx) {
 		if err := t.Control.checkBrowser(ctx, info.BrowserID, selectedSocket, a.HostControl); err != nil {
 			return browserError(err), nil

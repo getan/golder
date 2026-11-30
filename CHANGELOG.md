@@ -101,6 +101,13 @@ interactive REPL/TUI.
   bundled-helper fallback, shows phase/byte progress, then writes a disabled
   `mcp:docx` source and requires the normal explicit approval before enabling.
 
+### Browser
+- Add an operator-approved browser takeover: `tuios claim` on a browser pane
+  pauses automation, records operator-claimed manual input, and refuses agent
+  page mutations with non-retryable `browser_paused` until `tuios revoke` plus
+  the local **Resume automation** control. Update kitty-browse to v0.2.18 for
+  the explicit idle footer and Ctrl+O external open.
+
 ### GUI
 - Apply precise trackpad scroll as constant-speed pending travel so fast
   flicks never move more than a line per frame, and a small event never drops
