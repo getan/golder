@@ -167,6 +167,8 @@ type cliOptions struct {
 	forceAltScreen bool
 	// mouse enables mouse tracking in an SSH session.
 	mouse bool
+	// sshCompat selects the SSH output compatibility layer.
+	sshCompat string
 	// debug enables diagnostic renderings that are hidden by default (currently
 	// allow verdicts). It sets GOLDER_DEBUG for the render layers, so the same
 	// switch also works for scripts that cannot pass a flag.
@@ -368,6 +370,7 @@ func main() {
 	flag.BoolVar(&opts.noAltScreen, "no-alt-screen", false, "use inline rendering instead of the alternate screen")
 	flag.BoolVar(&opts.forceAltScreen, "alt-screen", false, "explicitly request the alternate screen (default; compatibility)")
 	flag.BoolVar(&opts.mouse, "mouse", false, "enable mouse tracking in SSH sessions")
+	flag.StringVar(&opts.sshCompat, "ssh-compat", "", "SSH output compatibility: off, coalesce, or noscroll (default: coalesce over SSH)")
 	flag.BoolVar(&opts.noUpdateCheck, "no-update-check", false, "disable automatic startup and hourly TUI update checks")
 	flag.BoolVar(&opts.debug, "debug", false, "render diagnostic approval lines that are hidden by default")
 	flag.StringVarP(&opts.cwd, "cwd", "C", "", "run as if golder was started in this directory (matches the Claude Agent SDK's cwd; like git -C): tool file access, trust, hooks, and project config all resolve against it")
@@ -392,6 +395,12 @@ func main() {
 	diagtrace.Event("main", "flags parsed changed=%d", flag.CommandLine.NFlag())
 	if opts.noAltScreen && opts.forceAltScreen {
 		fmt.Fprintln(os.Stderr, "golder: --no-alt-screen and --alt-screen are mutually exclusive")
+		exit(2)
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.sshCompat)) {
+	case "", "off", "coalesce", "noscroll":
+	default:
+		fmt.Fprintf(os.Stderr, "golder: --ssh-compat: unknown mode %q (want off, coalesce, or noscroll)\n", opts.sshCompat)
 		exit(2)
 	}
 
@@ -759,6 +768,7 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 				NoAltScreen:       opts.noAltScreen,
 				ForceAltScreen:    opts.forceAltScreen,
 				ForceMouse:        opts.mouse,
+				SSHCompat:         opts.sshCompat,
 			}); err != nil {
 				fmt.Fprintf(errOut, "golder: %v\n", err)
 				if errors.Is(err, tui.ErrInputClosed) {

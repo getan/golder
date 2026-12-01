@@ -47,6 +47,9 @@ type Options struct {
 	// mouse tracking so a hard pty disconnect cannot leave SGR mouse reports
 	// flowing into the local shell.
 	ForceMouse bool
+	// SSHCompat selects the SSH output compatibility layer: "", "off",
+	// "coalesce", or "noscroll". Empty means coalesce over SSH and off locally.
+	SSHCompat string
 	// ThinkingLevel is the resolved reasoning-effort level (US-023): it seeds the
 	// live run config so every turn requests it, until a control command changes
 	// it.

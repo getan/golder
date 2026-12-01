@@ -50,6 +50,11 @@ interactive REPL/TUI.
   into inline mode; `--alt-screen` remains accepted for compatibility. SSH now
   disables mouse tracking by default so a hard disconnect cannot leave SGR
   mouse reports in the local shell; `--mouse` restores it.
+- Add `--ssh-compat=off|coalesce|noscroll` for SSH output compatibility
+  (default `coalesce` over SSH): combine writes into 33 ms frames, split writes
+  above 8 KiB, and optionally normalize DECSTBM scroll regions to the full
+  terminal. This targets bastion screen emulators that drop sessions under
+  continuous output.
 
 ### Runtime permissions
 - Treat sandbox, network and risk-reviewer refusals as one-shot decisions,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -77,15 +78,38 @@ func Run(opts Options) (runErr error) {
 	if shouldWrapTUIInput(trace, os.Stdin) {
 		programOpts = append(programOpts, tea.WithInput(in))
 	}
+	compatMode, err := parseSSHCompatMode(opts.SSHCompat)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opts.SSHCompat) == "" && m.remoteTerminal {
+		compatMode = sshCompatCoalesce
+	}
+	var output io.Writer = os.Stdout
+	if trace != nil {
+		output = timingOutput{File: os.Stdout, trace: trace}
+	}
 	if m.noTerminalQueries {
-		var sink io.Writer = os.Stdout
-		if trace != nil {
-			sink = timingOutput{File: os.Stdout, trace: trace}
-		}
-		filtered := &queryOutput{File: os.Stdout, sink: sink}
-		programOpts = append(programOpts, tea.WithOutput(filtered))
+		filtered := &queryOutput{File: os.Stdout, sink: output}
+		output = filtered
 		defer func() { trace.event("query output flush failed=%t", filtered.Flush() != nil) }()
 	}
+	if compatMode != sshCompatOff {
+		rows := 0
+		if _, height, err := term.GetSize(os.Stdout.Fd()); err == nil {
+			rows = height
+		}
+		compat := newSSHCompatWriter(os.Stdout, output, rows, compatMode, m.remoteTerminal)
+		output = compat
+		defer func() {
+			if err := compat.Flush(); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("flush TUI output: %w", err))
+			}
+		}()
+	}
+	// This option is appended last so it owns the final sink even when
+	// trace.program already supplied a timing output option.
+	programOpts = append(programOpts, tea.WithOutput(output))
 	p := tea.NewProgram(model, programOpts...)
 	trace.event("program constructed")
 	trace.event("program begin")
