@@ -26,7 +26,7 @@ func (timingTestModel) View() tea.View { return tea.NewView("private assistant o
 func TestTimingTraceDisabled(t *testing.T) {
 	trace := newTimingTrace(nil)
 	base := timingTestModel{}
-	m, opts := trace.program(base)
+	m, opts := trace.program(base, nil)
 	if m != base || len(opts) != 0 {
 		t.Fatal("disabled tracing must not wrap the model or change program options")
 	}

@@ -42,6 +42,12 @@ interactive REPL/TUI.
   `rg --files` (honoring `.gitignore`) and falls back to a bounded Go walk;
   plugins, skills and connectors are intentionally excluded, and `@image:`
   references are left alone.
+- Report a dropped terminal input stream instead of exiting 0: stdin EOF now
+  returns `ErrInputClosed`, prints a reconnect/resume hint, and exits nonzero.
+  Ctrl+D and the non-TTY `/dev/tty` fallback remain unaffected.
+- SSH sessions now use inline rendering by default instead of the alternate
+  screen; `--alt-screen` restores the alternate screen and `--no-alt-screen`
+  forces inline rendering locally.
 
 ### Runtime permissions
 - Treat sandbox, network and risk-reviewer refusals as one-shot decisions,

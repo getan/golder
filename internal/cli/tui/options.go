@@ -36,6 +36,13 @@ type Options struct {
 	// and keeps the working indicator static (elapsed stats still refresh).
 	// GOLDER_NO_ANIMATIONS and SSH detection also enable this in NewModel.
 	NoAnimations bool
+	// NoAltScreen uses inline rendering instead of the alternate screen. SSH
+	// sessions default to this in NewModel because some bastion terminal
+	// emulators mishandle alt-screen scroll-region updates.
+	NoAltScreen bool
+	// ForceAltScreen keeps the alternate screen in an SSH session. NoAltScreen
+	// wins if both are set.
+	ForceAltScreen bool
 	// ThinkingLevel is the resolved reasoning-effort level (US-023): it seeds the
 	// live run config so every turn requests it, until a control command changes
 	// it.

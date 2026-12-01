@@ -268,6 +268,7 @@ func TestModelCtrlCWhileRunningClearsDraftFirst(t *testing.T) {
 // + status bar + input line), with the real status bar (#386) painting its
 // fields.
 func TestModelViewShell(t *testing.T) {
+	clearSSHEnv(t)
 	m := NewModel(Options{Model: "test-model"})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
 	view := next.View()

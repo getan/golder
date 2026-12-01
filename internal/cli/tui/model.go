@@ -380,7 +380,11 @@ type Model struct {
 // derived from Options; withSession rebinds it to the session's live config so a
 // /model switch reaches the run loop.
 func NewModel(opts Options) Model {
+	remote := isSSHSession()
 	opts.NoAnimations = opts.NoAnimations || noAnimationsFromEnv()
+	if remote && !opts.ForceAltScreen {
+		opts.NoAltScreen = true
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = ""
@@ -395,7 +399,6 @@ func NewModel(opts Options) Model {
 		ThinkingLevel: opts.ThinkingLevel,
 		ContextWindow: cli.ResolveContextWindow(opts.ProviderName, opts.Model),
 	}
-	remote := isSSHSession()
 	bar := newStatusBar(theme, opts, cwd)
 	if remote {
 		bar.ascii, bar.plain = true, true
@@ -1040,7 +1043,7 @@ func (m Model) resumeSession(arg string) (tea.Model, tea.Cmd) {
 }
 
 // Init implements tea.Model. It kicks off the async git probe so the status bar
-// can show the branch/dirty state as soon as it resolves; the alt-screen is
+// can show the branch/dirty state as soon as it resolves; the screen mode is
 // requested declaratively via the AltScreen field on the View returned by View.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{func() tea.Msg { return gitRefreshStartMsg{} }, m.input.Focus(), browserContinuationTickCmd()}
@@ -4304,12 +4307,13 @@ func (m Model) pumpNext() tea.Cmd {
 	return nil
 }
 
-// View implements tea.Model. It renders the shell on the alt-screen: the
-// scrolling transcript filling the top rows, then the autocomplete popup (when
-// open) and the multi-line input editor, and finally the persistent status bar
-// (#386) on the very bottom row — below the input, per the layout fix. Setting
-// AltScreen on the returned View is how Bubble Tea v2 enters/leaves the alternate
-// screen buffer, so the user's scrollback is restored on quit.
+// View implements tea.Model. It renders the shell: the scrolling transcript
+// filling the top rows, then the autocomplete popup (when open) and the
+// multi-line input editor, and finally the persistent status bar (#386) on the
+// very bottom row — below the input, per the layout fix. The returned View
+// requests the alternate screen only when this session should use it (local
+// sessions by default, SSH sessions with --alt-screen), so Bubble Tea can
+// restore the user's scrollback on quit.
 func (m Model) View() tea.View {
 	v := m.view()
 	// A standalone terminal can report its own focus; in workspace, tuios-mini
@@ -4318,24 +4322,28 @@ func (m Model) View() tea.View {
 	return v
 }
 
+// altScreen reports whether this View should request the alternate screen.
+// SSH sessions default to inline rendering; --alt-screen restores it.
+func (m Model) altScreen() bool { return !m.opts.NoAltScreen }
+
 func (m Model) view() tea.View {
 	if m.quitting {
-		return tea.View{AltScreen: true}
+		return tea.View{AltScreen: m.altScreen()}
 	}
 	if m.extensionSetupText != "" {
-		return tea.View{Content: "Extension authorization · operator-only\n\n" + m.extensionSetupText + "\n\nCtrl+C cancels. Authorization content is not sent to the model or session history.", AltScreen: true}
+		return tea.View{Content: "Extension authorization · operator-only\n\n" + m.extensionSetupText + "\n\nCtrl+C cancels. Authorization content is not sent to the model or session history.", AltScreen: m.altScreen()}
 	}
 	if m.mcpOAuth != nil {
-		return tea.View{Content: m.mcpOAuth.view(), AltScreen: true}
+		return tea.View{Content: m.mcpOAuth.view(), AltScreen: m.altScreen()}
 	}
 	if m.mcpWizard != nil {
-		return tea.View{Content: m.mcpWizard.view(m.width, m.height), AltScreen: true}
+		return tea.View{Content: m.mcpWizard.view(m.width, m.height), AltScreen: m.altScreen()}
 	}
 	if m.larkWizard != nil {
-		return tea.View{Content: m.larkWizard.view(), AltScreen: true}
+		return tea.View{Content: m.larkWizard.view(), AltScreen: m.altScreen()}
 	}
 	if m.docxWizard != nil {
-		return tea.View{Content: m.docxWizard.view(), AltScreen: true}
+		return tea.View{Content: m.docxWizard.view(), AltScreen: m.altScreen()}
 	}
 
 	content, inputRow := m.renderContent()
@@ -4351,7 +4359,7 @@ func (m Model) view() tea.View {
 	// motion with no button held, only to expand a status segment on hover; that
 	// cost is not worth the event volume, especially over SSH, so a click pins the
 	// segment open instead.
-	v := tea.View{Content: content, AltScreen: true, MouseMode: tea.MouseModeCellMotion}
+	v := tea.View{Content: content, AltScreen: m.altScreen(), MouseMode: tea.MouseModeCellMotion}
 	// Park the REAL terminal cursor on the input caret: this is the anchor the
 	// IME candidate window follows (the old virtual cursor hid the real one, so
 	// the candidate popup landed in the wrong place). inputRow counts the frame

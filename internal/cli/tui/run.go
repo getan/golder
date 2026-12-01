@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli/run"
@@ -16,11 +17,11 @@ import (
 )
 
 // Run starts the full-screen TUI and blocks until the user quits (Ctrl+C /
-// Ctrl+D) or the program errors. It is the alt-screen counterpart to repl.Run:
+// Ctrl+D) or the program errors. It is the full-screen counterpart to repl.Run:
 // cmd/golder's dispatch calls it on the (no prompt + TTY + no --no-tui) path and
-// maps its error to the process exit code. The alt-screen is entered/left via
-// the View returned by the root Model, so a clean return here restores the
-// terminal to the user's prior scrollback.
+// maps its error to the process exit code. The requested screen mode (alternate
+// or inline) is applied via the View returned by the root Model, so a clean
+// return here restores the terminal to the user's prior scrollback.
 func Run(opts Options) (runErr error) {
 	// main initializes this before any startup work. Calling it again here is
 	// idempotent and keeps direct tui.Run callers (tests, embedders) working.
@@ -29,6 +30,7 @@ func Run(opts Options) (runErr error) {
 	}
 	trace := newTimingTrace(diagtrace.Process())
 	defer trace.close()
+	in := newDisconnectInput(os.Stdin)
 	terminal, err := terminalstate.Capture(os.Stdin, os.Stdout)
 	if err != nil {
 		return err
@@ -71,7 +73,10 @@ func Run(opts Options) (runErr error) {
 	stopUpdates := m.startUpdateMonitor()
 	defer stopUpdates()
 	trace.event("model end trust_pending=%t logo_running=%t", m.pendingTrust, m.logoRunning)
-	model, programOpts := trace.program(m)
+	model, programOpts := trace.program(m, in)
+	if shouldWrapTUIInput(trace, os.Stdin) {
+		programOpts = append(programOpts, tea.WithInput(in))
+	}
 	if m.noTerminalQueries {
 		var sink io.Writer = os.Stdout
 		if trace != nil {
@@ -85,6 +90,14 @@ func Run(opts Options) (runErr error) {
 	trace.event("program constructed")
 	trace.event("program begin")
 	_, err = p.Run()
+	err = inputCloseError(err, in)
 	trace.event("program end failed=%t error_class=%s", err != nil, programErrorClass(err))
 	return err
+}
+
+// shouldWrapTUIInput is the non-trace input decision. A redirected stdin is
+// deliberately left to Bubble Tea's /dev/tty fallback; wrapping it there would
+// observe the pipe's EOF and falsely report a disconnected terminal.
+func shouldWrapTUIInput(trace *timingTrace, file *os.File) bool {
+	return trace == nil && file != nil && term.IsTerminal(file.Fd())
 }

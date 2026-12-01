@@ -160,6 +160,10 @@ type cliOptions struct {
 	noTUI bool
 	// noAnimations disables cosmetic motion in the ordinary agent TUI.
 	noAnimations bool
+	// noAltScreen forces inline rendering instead of the alternate screen.
+	noAltScreen bool
+	// forceAltScreen keeps the alternate screen in an SSH session.
+	forceAltScreen bool
 	// debug enables diagnostic renderings that are hidden by default (currently
 	// allow verdicts). It sets GOLDER_DEBUG for the render layers, so the same
 	// switch also works for scripts that cannot pass a flag.
@@ -358,6 +362,8 @@ func main() {
 	flag.BoolVar(&opts.dreamDryRun, "dream-dry-run", false, "internal: with --dream, analyze and report without writing files or updating dream state (SPEC §5.5)")
 	flag.BoolVar(&opts.noTUI, "no-tui", false, "use the line-based REPL instead of the full-screen TUI")
 	flag.BoolVar(&opts.noAnimations, "no-animations", false, "disable TUI animations (also GOLDER_NO_ANIMATIONS=1; automatic over SSH)")
+	flag.BoolVar(&opts.noAltScreen, "no-alt-screen", false, "use inline rendering instead of the alternate screen (default over SSH)")
+	flag.BoolVar(&opts.forceAltScreen, "alt-screen", false, "keep the alternate screen even in an SSH session")
 	flag.BoolVar(&opts.noUpdateCheck, "no-update-check", false, "disable automatic startup and hourly TUI update checks")
 	flag.BoolVar(&opts.debug, "debug", false, "render diagnostic approval lines that are hidden by default")
 	flag.StringVarP(&opts.cwd, "cwd", "C", "", "run as if golder was started in this directory (matches the Claude Agent SDK's cwd; like git -C): tool file access, trust, hooks, and project config all resolve against it")
@@ -380,6 +386,10 @@ func main() {
 	flag.Parse()
 	opts.printProvided = flag.CommandLine.Changed("print")
 	diagtrace.Event("main", "flags parsed changed=%d", flag.CommandLine.NFlag())
+	if opts.noAltScreen && opts.forceAltScreen {
+		fmt.Fprintln(os.Stderr, "golder: --no-alt-screen and --alt-screen are mutually exclusive")
+		exit(2)
+	}
 
 	if opts.debug {
 		_ = os.Setenv("GOLDER_DEBUG", "1")
@@ -742,8 +752,13 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 				MaxContext:        opts.memory.MaxContext,
 				HistoryPath:       promptHistoryPath(),
 				NoAnimations:      opts.noAnimations,
+				NoAltScreen:       opts.noAltScreen,
+				ForceAltScreen:    opts.forceAltScreen,
 			}); err != nil {
 				fmt.Fprintf(errOut, "golder: %v\n", err)
+				if errors.Is(err, tui.ErrInputClosed) {
+					fmt.Fprintln(errOut, "golder: the terminal is gone; reconnect and resume with `golder --continue`")
+				}
 				return 1
 			}
 			return 0

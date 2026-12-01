@@ -8,8 +8,11 @@ package tui
 // run assembly, extensions and hooks so startup and TUI share one timeline.
 
 import (
+	"errors"
+	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -53,18 +56,26 @@ func (t *timingTrace) close() {
 	}
 }
 
-func (t *timingTrace) program(m tea.Model) (tea.Model, []tea.ProgramOption) {
+func (t *timingTrace) program(m tea.Model, in *disconnectInput) (tea.Model, []tea.ProgramOption) {
 	if t == nil {
 		return m, nil
 	}
-	inputTTY := term.IsTerminal(os.Stdin.Fd())
+	inputFile := os.Stdin
+	var eof *atomic.Bool
+	if in != nil {
+		if in.File != nil {
+			inputFile = in.File
+		}
+		eof = &in.eof
+	}
+	inputTTY := term.IsTerminal(inputFile.Fd())
 	t.event("io stdin_tty=%t stdout_tty=%t input_wrapped=%t", inputTTY, term.IsTerminal(os.Stdout.Fd()), inputTTY)
 	opts := []tea.ProgramOption{tea.WithOutput(timingOutput{File: os.Stdout, trace: t})}
 	// Preserve Bubble Tea's /dev/tty fallback when stdin is redirected. The
 	// wrapper embeds the file so Fd/Name still reach the raw-mode and epoll
 	// paths; replacing it with an io.Reader-only wrapper changes that behavior.
 	if inputTTY {
-		opts = append(opts, tea.WithInput(timingInput{File: os.Stdin, trace: t}))
+		opts = append(opts, tea.WithInput(timingInput{File: inputFile, trace: t, eof: eof}))
 	}
 	return timingModel{Model: m, trace: t}, opts
 }
@@ -72,12 +83,16 @@ func (t *timingTrace) program(m tea.Model) (tea.Model, []tea.ProgramOption) {
 type timingInput struct {
 	*os.File
 	trace *timingTrace
+	eof   *atomic.Bool
 }
 
 func (r timingInput) Read(p []byte) (int, error) {
 	r.trace.event("input begin")
 	start := time.Now()
 	n, err := r.File.Read(p)
+	if n == 0 && errors.Is(err, io.EOF) && r.eof != nil {
+		r.eof.Store(true)
+	}
 	if n > 0 {
 		r.trace.once("input read")
 	}
