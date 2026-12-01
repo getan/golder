@@ -59,6 +59,17 @@ var automaticTerminalQueries = [][]byte{
 	[]byte(ansi.RequestPrimaryDeviceAttributes), []byte("\x1b[0c"),
 }
 
+// Bastion terminal emulators may treat these capability switches as unknown
+// CSI modes and drop the session. They are not queries; suppress them on the
+// same SSH output boundary as the automatic queries above.
+var automaticTerminalSwitches = [][]byte{
+	[]byte("\x1b[>4;0m"), []byte("\x1b[>4;1m"), []byte("\x1b[>4;2m"), []byte("\x1b[>4m"),
+	[]byte("\x1b[=0u"), []byte("\x1b[=0;1u"), []byte("\x1b[=1;1u"),
+	[]byte("\x1b[?1004h"), []byte("\x1b[?1004l"),
+}
+
+var suppressedTerminalSequences = append(append([][]byte(nil), automaticTerminalQueries...), automaticTerminalSwitches...)
+
 // queryOutput is a narrow compatibility shim for Bubble Tea v2.0.8, whose
 // renderer has no public option to omit its unconditional Kitty query. Keep
 // this at the OUTPUT boundary rather than dropping replies or timing out input
@@ -96,7 +107,7 @@ func (w *queryOutput) Write(p []byte) (int, error) {
 		out.Write(data[:i])
 		data = data[i:]
 		matched, partial := 0, false
-		for _, query := range automaticTerminalQueries {
+		for _, query := range suppressedTerminalSequences {
 			if bytes.HasPrefix(data, query) {
 				matched = len(query)
 				break

@@ -83,7 +83,7 @@ func Run(opts Options) (runErr error) {
 		return err
 	}
 	if strings.TrimSpace(opts.SSHCompat) == "" && m.remoteTerminal {
-		compatMode = sshCompatVT
+		compatMode = sshCompatCoalesce
 	}
 	var output io.Writer = os.Stdout
 	if trace != nil {

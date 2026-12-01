@@ -43,12 +43,15 @@ type Options struct {
 	// ForceAltScreen explicitly requests the alternate screen. It is retained
 	// as a compatibility override; alt-screen is already the default.
 	ForceAltScreen bool
-	// ForceMouse enables mouse tracking in an SSH session. SSH defaults to no
-	// mouse tracking so a hard pty disconnect cannot leave SGR mouse reports
-	// flowing into the local shell.
+	// ForceMouse is retained for compatibility; mouse tracking is now on by
+	// default. Use NoMouse to opt out.
 	ForceMouse bool
+	// NoMouse disables mouse tracking. On a hard SSH disconnect the local
+	// terminal can keep sending SGR mouse reports into the dead shell until the
+	// terminal is reset; this is the explicit opt-out for that case.
+	NoMouse bool
 	// SSHCompat selects the SSH output compatibility layer: "", "off",
-	// "coalesce", "noscroll", or "vt". Empty means vt over SSH and off
+	// "coalesce", "noscroll", or "vt". Empty means coalesce over SSH and off
 	// locally.
 	SSHCompat string
 	// ThinkingLevel is the resolved reasoning-effort level (US-023): it seeds the

@@ -4313,9 +4313,11 @@ func (m Model) pumpNext() tea.Cmd {
 // user's scrollback on quit.
 func (m Model) View() tea.View {
 	v := m.view()
-	// A standalone terminal can report its own focus; in workspace, tuios-mini
-	// reports pane focus using the same DEC 1004 protocol.
-	v.ReportFocus = !m.quitting
+	// A standalone local terminal can report its own focus; in workspace,
+	// tuios-mini reports pane focus using the same DEC 1004 protocol. SSH
+	// sessions leave focus reporting off: the bastion terminal emulator may not
+	// understand DEC 1004 and the queryOutput layer also suppresses its switch.
+	v.ReportFocus = !m.quitting && !m.remoteTerminal
 	return v
 }
 
@@ -4326,11 +4328,11 @@ func (m Model) altScreen() bool {
 	return m.opts.ForceAltScreen || !m.opts.NoAltScreen
 }
 
-// mouseMode disables mouse tracking by default over SSH. If the pty disappears,
-// the local terminal can keep emitting SGR mouse reports into the dead shell;
-// --mouse opts back in. Local sessions keep the full mouse path.
+// mouseMode enables mouse tracking by default, including over SSH. --no-mouse
+// opts out when a hard-disconnect terminal is known to keep emitting SGR
+// reports into the dead shell.
 func (m Model) mouseMode() tea.MouseMode {
-	if m.remoteTerminal && !m.opts.ForceMouse {
+	if m.opts.NoMouse {
 		return tea.MouseModeNone
 	}
 	return tea.MouseModeCellMotion

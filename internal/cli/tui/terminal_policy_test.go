@@ -99,9 +99,9 @@ func TestWorkspaceSyncOutputOnlyForOwnedPane(t *testing.T) {
 }
 
 func TestQueryOutputEveryWriteBoundaryPreservesEverythingElse(t *testing.T) {
-	const prefix = "hello\x1b[38;2;1;2;3m中文\x1b[0m\x1b[=1;1u\x1b[>4;2m"
+	const prefix = "hello\x1b[38;2;1;2;3m中文\x1b[0m"
 	const suffix = "\x1b]52;c;?\x07\x1b[?25h\x1b[2;3Hworld"
-	for q, query := range automaticTerminalQueries {
+	for q, query := range suppressedTerminalSequences {
 		for split := 0; split <= len(query); split++ {
 			var sink bytes.Buffer
 			w := &queryOutput{sink: &sink}
@@ -115,6 +115,28 @@ func TestQueryOutputEveryWriteBoundaryPreservesEverythingElse(t *testing.T) {
 			}
 			if got := sink.String(); got != prefix+suffix {
 				t.Fatalf("query %d split %d changed modes/clipboard/cursor/text: %q", q, split, got)
+			}
+		}
+	}
+}
+
+func TestQueryOutputSuppressesSSHCapabilitySwitches(t *testing.T) {
+	const prefix = "before\x1b[38;2;1;2;3m中文\x1b[0m"
+	const suffix = "\x1b[2;3Hafter"
+	for q, sequence := range automaticTerminalSwitches {
+		for split := 0; split <= len(sequence); split++ {
+			var sink bytes.Buffer
+			w := &queryOutput{sink: &sink}
+			for _, part := range [][]byte{[]byte(prefix), sequence[:split], sequence[split:], []byte(suffix)} {
+				if n, err := w.Write(part); err != nil || n != len(part) {
+					t.Fatalf("switch %d split %d: write=%d,%v", q, split, n, err)
+				}
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if got := sink.String(); got != prefix+suffix {
+				t.Fatalf("switch %d split %d leaked capability sequence or changed output: %q", q, split, got)
 			}
 		}
 	}

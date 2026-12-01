@@ -46,6 +46,12 @@ Local changes:
   This defends against multiplexers that sample intermediate cursor positions
   while holding cells. `terminal_screen_sync_cursor_test.go` covers visible,
   hidden and nil final cursors. CJK/wide-cell repaint correctness is unchanged.
+- `terminal_screen.go`: append the final cursor position to the frame buffer
+  instead of queueing `TerminalRenderer.MoveTo` after `Render` has already
+  flushed the renderer. The old path lost every final cursor move, leaving the
+  cursor on the last painted cell (for example the status-bar row). The inline
+  hidden-cursor wrap guard uses the same direct buffer write. The cursor
+  regression test is `TestTerminalScreenFlushMovesCursor`.
 
 A lone Esc waits 300ms for a possible report introducer; any following
 non-introducer input releases it at once, so typing after Esc is not delayed.

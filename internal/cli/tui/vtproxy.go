@@ -165,11 +165,13 @@ func (p *vtProxy) syncLocked() error {
 				x++
 				continue
 			}
-			p.screen.SetCell(x, y, cell.Clone())
-			width := cell.Width
+			cc := cell.Clone()
+			width := cc.Width
 			if width < 1 {
+				cc.Width = 1
 				width = 1
 			}
+			p.screen.SetCell(x, y, cc)
 			x += width
 		}
 	}

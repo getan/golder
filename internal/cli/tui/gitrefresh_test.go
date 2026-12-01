@@ -39,6 +39,8 @@ func probeFromBatch(t *testing.T, cmd tea.Cmd) gitInfoMsg {
 
 func gitTestEnv(t *testing.T, workspace bool) {
 	t.Helper()
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("SSH_CONNECTION", "")
 	t.Setenv("GOLDER_WORKSPACE", "")
 	t.Setenv("TUIOS_PANE_ID", "")
 	if workspace {

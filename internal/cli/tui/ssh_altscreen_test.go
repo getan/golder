@@ -49,21 +49,33 @@ func TestLocalSessionKeepsAltScreen(t *testing.T) {
 	}
 }
 
-func TestSSHDisablesMouseByDefault(t *testing.T) {
+func TestSSHKeepsMouseByDefault(t *testing.T) {
 	t.Setenv("SSH_TTY", "/dev/pts/test")
 	t.Setenv("SSH_CONNECTION", "client 123 server 22")
 	m := NewModel(Options{Model: "test-model"})
-	if got := m.View().MouseMode; got != tea.MouseModeNone {
-		t.Fatalf("SSH mouse mode = %v, want MouseModeNone", got)
+	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Fatalf("SSH mouse mode = %v, want MouseModeCellMotion", got)
 	}
 }
 
-func TestSSHCanEnableMouse(t *testing.T) {
+func TestSSHCanDisableMouse(t *testing.T) {
 	t.Setenv("SSH_TTY", "/dev/pts/test")
 	t.Setenv("SSH_CONNECTION", "client 123 server 22")
-	m := NewModel(Options{Model: "test-model", ForceMouse: true})
-	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
-		t.Fatalf("--mouse mode = %v, want MouseModeCellMotion", got)
+	m := NewModel(Options{Model: "test-model", NoMouse: true})
+	if got := m.View().MouseMode; got != tea.MouseModeNone {
+		t.Fatalf("--no-mouse mode = %v, want MouseModeNone", got)
+	}
+}
+
+func TestSSHDisablesFocusReporting(t *testing.T) {
+	t.Setenv("SSH_TTY", "/dev/pts/test")
+	t.Setenv("SSH_CONNECTION", "client 123 server 22")
+	if NewModel(Options{Model: "test-model"}).View().ReportFocus {
+		t.Fatal("SSH session requested focus reporting")
+	}
+	clearSSHEnv(t)
+	if !NewModel(Options{Model: "test-model"}).View().ReportFocus {
+		t.Fatal("local session lost focus reporting")
 	}
 }
 
@@ -72,5 +84,13 @@ func TestLocalSessionKeepsMouse(t *testing.T) {
 	m := NewModel(Options{Model: "test-model"})
 	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
 		t.Fatalf("local mouse mode = %v, want MouseModeCellMotion", got)
+	}
+}
+
+func TestNoMouseDisablesLocally(t *testing.T) {
+	clearSSHEnv(t)
+	m := NewModel(Options{Model: "test-model", NoMouse: true})
+	if got := m.View().MouseMode; got != tea.MouseModeNone {
+		t.Fatalf("local --no-mouse mode = %v, want MouseModeNone", got)
 	}
 }

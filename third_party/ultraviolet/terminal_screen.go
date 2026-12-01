@@ -254,7 +254,10 @@ func (s *TerminalScreen) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cursor != nil && !s.cursor.Hidden && s.cursor.X >= 0 && s.cursor.Y >= 0 {
-		s.rend.MoveTo(s.cursor.X, s.cursor.Y)
+		// Render has already flushed the renderer into s.buf. Queueing a
+		// MoveTo on the renderer here would be lost; append the final cursor
+		// position to the frame buffer instead.
+		s.buf.WriteString(ansi.CursorPosition(s.cursor.X+1, s.cursor.Y+1))
 	} else if !s.altScreen {
 		// We don't want the cursor to be dangling at the end of the line in
 		// inline mode because it can cause unwanted line wraps in some
@@ -264,7 +267,7 @@ func (s *TerminalScreen) Flush() error {
 		// visible, we already set its position above.
 		x, y := s.rend.Position()
 		if x >= s.win.Width()-1 {
-			s.rend.MoveTo(0, y)
+			s.buf.WriteString(ansi.CursorPosition(1, y+1))
 		}
 	}
 

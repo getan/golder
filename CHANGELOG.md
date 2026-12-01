@@ -45,17 +45,22 @@ interactive REPL/TUI.
 - Report a dropped terminal input stream instead of exiting 0: stdin EOF now
   returns `ErrInputClosed`, prints a reconnect/resume hint, and exits nonzero.
   Ctrl+D and the non-TTY `/dev/tty` fallback remain unaffected.
+- Suppress bastion-incompatible focus, modifyOtherKeys and kitty keyboard
+  capability switches in the SSH output gate; SSH focus reporting is also
+  disabled at the source.
 - Keep the alternate screen as the default in SSH sessions: its differential
   repaint writes far fewer bytes than inline rendering. `--no-alt-screen` opts
-  into inline mode; `--alt-screen` remains accepted for compatibility. SSH now
-  disables mouse tracking by default so a hard disconnect cannot leave SGR
-  mouse reports in the local shell; `--mouse` restores it.
+  into inline mode; `--alt-screen` remains accepted for compatibility. SSH
+  sessions keep mouse tracking enabled by default; `--no-mouse` opts out. Mouse
+  tracking is restored because the unsupported terminal capability switches
+  that caused disconnects are filtered; after a hard disconnect SGR mouse
+  reports can still reach the dead shell until the terminal is reset.
 - Add `--ssh-compat=off|coalesce|noscroll|vt` for SSH output compatibility
-  (default `vt` over SSH): combine writes into 33 ms frames, split writes above
-  8 KiB, optionally normalize DECSTBM scroll regions to the full terminal, and
-  optionally render a cell-level VT diff instead of forwarding the raw redraw
-  stream. `coalesce` remains a lower-risk fallback. This targets bastion screen
-  emulators that drop sessions under continuous output.
+  (default `coalesce` over SSH): combine writes into 33 ms frames, split writes
+  above 8 KiB, optionally normalize DECSTBM scroll regions to the full terminal,
+  and optionally render a cell-level VT diff instead of forwarding the raw
+  redraw stream. `vt` remains an experimental opt-in. This targets bastion
+  screen emulators that drop sessions under continuous output.
 - The same VT-diff/coalescing output layer is available to the visible
   `golder workspace` client through `GOLDER_WORKSPACE_VT=1`, using a private
   pty so the workspace still sees a real terminal. Windows keeps the direct

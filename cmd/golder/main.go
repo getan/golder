@@ -165,8 +165,11 @@ type cliOptions struct {
 	// forceAltScreen explicitly requests the alternate screen; retained for
 	// compatibility because alt-screen is already the default.
 	forceAltScreen bool
-	// mouse enables mouse tracking in an SSH session.
+	// mouse is retained as a compatibility no-op; mouse tracking is on by
+	// default.
 	mouse bool
+	// noMouse disables mouse tracking.
+	noMouse bool
 	// sshCompat selects the SSH output compatibility layer.
 	sshCompat string
 	// debug enables diagnostic renderings that are hidden by default (currently
@@ -369,8 +372,9 @@ func main() {
 	flag.BoolVar(&opts.noAnimations, "no-animations", false, "disable TUI animations (also GOLDER_NO_ANIMATIONS=1; automatic over SSH)")
 	flag.BoolVar(&opts.noAltScreen, "no-alt-screen", false, "use inline rendering instead of the alternate screen")
 	flag.BoolVar(&opts.forceAltScreen, "alt-screen", false, "explicitly request the alternate screen (default; compatibility)")
-	flag.BoolVar(&opts.mouse, "mouse", false, "enable mouse tracking in SSH sessions")
-	flag.StringVar(&opts.sshCompat, "ssh-compat", "", "SSH output compatibility: off, coalesce, noscroll, or vt (default: vt over SSH)")
+	flag.BoolVar(&opts.mouse, "mouse", false, "no-op: mouse tracking is on by default (compatibility)")
+	flag.BoolVar(&opts.noMouse, "no-mouse", false, "disable mouse tracking in SSH sessions (avoids SGR mouse reports after a hard disconnect)")
+	flag.StringVar(&opts.sshCompat, "ssh-compat", "", "SSH output compatibility: off, coalesce, noscroll, or vt (default: coalesce over SSH)")
 	flag.BoolVar(&opts.noUpdateCheck, "no-update-check", false, "disable automatic startup and hourly TUI update checks")
 	flag.BoolVar(&opts.debug, "debug", false, "render diagnostic approval lines that are hidden by default")
 	flag.StringVarP(&opts.cwd, "cwd", "C", "", "run as if golder was started in this directory (matches the Claude Agent SDK's cwd; like git -C): tool file access, trust, hooks, and project config all resolve against it")
@@ -768,6 +772,7 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 				NoAltScreen:       opts.noAltScreen,
 				ForceAltScreen:    opts.forceAltScreen,
 				ForceMouse:        opts.mouse,
+				NoMouse:           opts.noMouse,
 				SSHCompat:         opts.sshCompat,
 			}); err != nil {
 				fmt.Fprintf(errOut, "golder: %v\n", err)
