@@ -127,23 +127,30 @@ jobs:
       # installed nothing still gets search. One static binary per platform.
       - name: Bundle ripgrep
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=14.1.1
           fetch() {
             local target=$1 ext=$2 out=$3
-            local url="https://github.com/BurntSushi/ripgrep/releases/download/${version}/ripgrep-${version}-${target}.${ext}"
+            local name="ripgrep-${version}-${target}.${ext}"
             local tmp="$RUNNER_TEMP/rg-$target"
+            local archive="$tmp/$name"
             rm -rf "$tmp" && mkdir -p "$tmp"
-            curl -fsSL --retry 3 --retry-delay 2 -o "$tmp/archive" "$url"
+            # Public release-download URLs intermittently return 618/504.
+            # Use the authenticated API path, the same reason the native-library
+            # fetch below avoids the release redirect.
+            gh release download "$version" --repo BurntSushi/ripgrep \
+              --pattern "$name" --dir "$tmp" --clobber
             if [[ "$ext" == zip ]]; then
               if command -v unzip >/dev/null 2>&1; then
-                unzip -q -o "$tmp/archive" -d "$tmp"
+                unzip -q -o "$archive" -d "$tmp"
               else
-                powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$tmp/archive' -DestinationPath '$tmp'"
+                powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$archive' -DestinationPath '$tmp'"
               fi
             else
-              tar -xzf "$tmp/archive" -C "$tmp"
+              tar -xzf "$archive" -C "$tmp"
             fi
             local bin
             bin=$(find "$tmp" -type f \( -name rg -o -name rg.exe \) | head -n 1)
