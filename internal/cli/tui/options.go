@@ -36,13 +36,17 @@ type Options struct {
 	// and keeps the working indicator static (elapsed stats still refresh).
 	// GOLDER_NO_ANIMATIONS and SSH detection also enable this in NewModel.
 	NoAnimations bool
-	// NoAltScreen uses inline rendering instead of the alternate screen. SSH
-	// sessions default to this in NewModel because some bastion terminal
-	// emulators mishandle alt-screen scroll-region updates.
+	// NoAltScreen forces inline rendering instead of the alternate screen.
+	// Alt-screen remains the default, including over SSH, because its
+	// differential repaint writes far fewer bytes to a latency-sensitive link.
 	NoAltScreen bool
-	// ForceAltScreen keeps the alternate screen in an SSH session. NoAltScreen
-	// wins if both are set.
+	// ForceAltScreen explicitly requests the alternate screen. It is retained
+	// as a compatibility override; alt-screen is already the default.
 	ForceAltScreen bool
+	// ForceMouse enables mouse tracking in an SSH session. SSH defaults to no
+	// mouse tracking so a hard pty disconnect cannot leave SGR mouse reports
+	// flowing into the local shell.
+	ForceMouse bool
 	// ThinkingLevel is the resolved reasoning-effort level (US-023): it seeds the
 	// live run config so every turn requests it, until a control command changes
 	// it.

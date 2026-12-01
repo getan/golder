@@ -45,9 +45,11 @@ interactive REPL/TUI.
 - Report a dropped terminal input stream instead of exiting 0: stdin EOF now
   returns `ErrInputClosed`, prints a reconnect/resume hint, and exits nonzero.
   Ctrl+D and the non-TTY `/dev/tty` fallback remain unaffected.
-- SSH sessions now use inline rendering by default instead of the alternate
-  screen; `--alt-screen` restores the alternate screen and `--no-alt-screen`
-  forces inline rendering locally.
+- Keep the alternate screen as the default in SSH sessions: its differential
+  repaint writes far fewer bytes than inline rendering. `--no-alt-screen` opts
+  into inline mode; `--alt-screen` remains accepted for compatibility. SSH now
+  disables mouse tracking by default so a hard disconnect cannot leave SGR
+  mouse reports in the local shell; `--mouse` restores it.
 
 ### Runtime permissions
 - Treat sandbox, network and risk-reviewer refusals as one-shot decisions,

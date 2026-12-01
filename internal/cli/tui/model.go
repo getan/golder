@@ -382,9 +382,6 @@ type Model struct {
 func NewModel(opts Options) Model {
 	remote := isSSHSession()
 	opts.NoAnimations = opts.NoAnimations || noAnimationsFromEnv()
-	if remote && !opts.ForceAltScreen {
-		opts.NoAltScreen = true
-	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = ""
@@ -4311,9 +4308,9 @@ func (m Model) pumpNext() tea.Cmd {
 // filling the top rows, then the autocomplete popup (when open) and the
 // multi-line input editor, and finally the persistent status bar (#386) on the
 // very bottom row — below the input, per the layout fix. The returned View
-// requests the alternate screen only when this session should use it (local
-// sessions by default, SSH sessions with --alt-screen), so Bubble Tea can
-// restore the user's scrollback on quit.
+// requests the alternate screen by default (including over SSH), while
+// --no-alt-screen opts into inline rendering, so Bubble Tea can restore the
+// user's scrollback on quit.
 func (m Model) View() tea.View {
 	v := m.view()
 	// A standalone terminal can report its own focus; in workspace, tuios-mini
@@ -4323,8 +4320,21 @@ func (m Model) View() tea.View {
 }
 
 // altScreen reports whether this View should request the alternate screen.
-// SSH sessions default to inline rendering; --alt-screen restores it.
-func (m Model) altScreen() bool { return !m.opts.NoAltScreen }
+// Alt-screen is the default, including over SSH; --no-alt-screen opts into
+// inline rendering. --alt-screen remains an explicit compatibility override.
+func (m Model) altScreen() bool {
+	return m.opts.ForceAltScreen || !m.opts.NoAltScreen
+}
+
+// mouseMode disables mouse tracking by default over SSH. If the pty disappears,
+// the local terminal can keep emitting SGR mouse reports into the dead shell;
+// --mouse opts back in. Local sessions keep the full mouse path.
+func (m Model) mouseMode() tea.MouseMode {
+	if m.remoteTerminal && !m.opts.ForceMouse {
+		return tea.MouseModeNone
+	}
+	return tea.MouseModeCellMotion
+}
 
 func (m Model) view() tea.View {
 	if m.quitting {
@@ -4349,17 +4359,18 @@ func (m Model) view() tea.View {
 	content, inputRow := m.renderContent()
 	content = m.applySelection(content)
 
-	// MouseModeCellMotion enables click/release/wheel events. Without it the
-	// alt-screen swallows the wheel (no native scrollback), so history could only
-	// be reached via PgUp/PgDn; enabling it lets the wheel scroll the transcript
-	// and drives both scrollbar drag and mouse text selection.
+	// MouseModeCellMotion enables click/release/wheel events. It is off by
+	// default over SSH: after a hard pty disconnect the local terminal can keep
+	// emitting SGR mouse reports into the dead shell. --mouse opts in; local
+	// sessions keep the full mouse path. Without it the alt-screen swallows the
+	// wheel, so SSH users scroll with PgUp/PgDn.
 	//
 	// CellMotion (xterm 1002) carries click, release, wheel and motion while a
 	// button is held — everything the TUI acts on. AllMotion (1003) would add
 	// motion with no button held, only to expand a status segment on hover; that
 	// cost is not worth the event volume, especially over SSH, so a click pins the
 	// segment open instead.
-	v := tea.View{Content: content, AltScreen: m.altScreen(), MouseMode: tea.MouseModeCellMotion}
+	v := tea.View{Content: content, AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
 	// Park the REAL terminal cursor on the input caret: this is the anchor the
 	// IME candidate window follows (the old virtual cursor hid the real one, so
 	// the candidate popup landed in the wrong place). inputRow counts the frame
