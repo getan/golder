@@ -136,7 +136,7 @@ require (
 	tuios.dev/progstatus v0.1.0 // indirect
 	tuios.dev/shot v0.2.0 // indirect
 	tuios.dev/swatch v0.1.0 // indirect
-	tuios.dev/vt v0.2.0 // indirect
+	tuios.dev/vt v0.2.0
 )
 
 // One input decoder for the workspace client, agent TUI and embedded browser.

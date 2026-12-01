@@ -39,6 +39,12 @@ func (b *Backend) startVisible(ctx context.Context, opts workspacecmd.Options) (
 		return workspacecmd.StartResult{}, err
 	}
 	defer func() { runErr = errors.Join(runErr, terminal.Restore()) }()
+	display, err := newWorkspaceDisplay(out)
+	if err != nil {
+		return workspacecmd.StartResult{}, err
+	}
+	defer func() { runErr = errors.Join(runErr, display.Close()) }()
+	clientOut := display.Output()
 	if name := strings.TrimSpace(os.Getenv("TERM")); name == "" || name == "dumb" {
 		return workspacecmd.StartResult{}, errors.New("workspace: TERM must describe a terminal capable of the visible workspace; use --headless otherwise")
 	}
@@ -125,10 +131,14 @@ func (b *Backend) startVisible(ctx context.Context, opts workspacecmd.Options) (
 	defer observeWorkspaceInput(diagtrace.Process())()
 	defer traceWorkspaceStall(diagtrace.Process())()
 	clientDone := diagtrace.Span("workspace", "client.run")
+	width, height := 100, 30
+	if w, h, sizeErr := term.GetSize(out.Fd()); sizeErr == nil && w > 0 && h > 0 {
+		width, height = w, h
+	}
 	err = workspaceui.Run(runCtx, workspaceui.Options{
 		Socket: opts.Socket, Session: opts.Session, Version: b.version(),
 		ConfigPath: record.ConfigPath, StateDir: filepath.Join(record.StateDir, "client"),
-		Cwd: record.Project, Input: in, Output: out,
+		Cwd: record.Project, Input: in, Output: clientOut, Width: width, Height: height,
 		DisableSignalHandling: true, StartInTerminalMode: true,
 		ASCIIOnly: opts.Appearance.ASCIIOnly, NoAnimations: opts.Appearance.NoAnimations,
 		Theme: opts.Appearance.Theme,

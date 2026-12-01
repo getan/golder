@@ -17,6 +17,7 @@ const (
 	sshCompatOff sshCompatMode = iota
 	sshCompatCoalesce
 	sshCompatNoScroll
+	sshCompatVT
 )
 
 func parseSSHCompatMode(raw string) (sshCompatMode, error) {
@@ -27,8 +28,10 @@ func parseSSHCompatMode(raw string) (sshCompatMode, error) {
 		return sshCompatCoalesce, nil
 	case "noscroll":
 		return sshCompatNoScroll, nil
+	case "vt":
+		return sshCompatVT, nil
 	default:
-		return sshCompatOff, fmt.Errorf("unknown SSH compatibility mode %q (want off, coalesce, or noscroll)", raw)
+		return sshCompatOff, fmt.Errorf("unknown SSH compatibility mode %q (want off, coalesce, noscroll, or vt)", raw)
 	}
 }
 
@@ -52,6 +55,25 @@ type sshCompatWriter struct {
 	buf   bytes.Buffer
 	timer *time.Timer
 	err   error
+}
+
+// SSHCompatOutput is the exported Stage 1 boundary used by the workspace.
+type SSHCompatOutput interface {
+	io.Writer
+	Flush() error
+}
+
+// NewSSHCompatOutput parses mode and wraps sink for callers outside package
+// tui. The vt mode must be composed with NewVTProxy instead.
+func NewSSHCompatOutput(file *os.File, sink io.Writer, rows int, rawMode string, remote bool) (SSHCompatOutput, error) {
+	mode, err := parseSSHCompatMode(rawMode)
+	if err != nil {
+		return nil, err
+	}
+	if mode == sshCompatVT {
+		return nil, fmt.Errorf("vt mode must be composed with NewVTProxy")
+	}
+	return newSSHCompatWriter(file, sink, rows, mode, remote), nil
 }
 
 func newSSHCompatWriter(file *os.File, sink io.Writer, rows int, mode sshCompatMode, remote bool) *sshCompatWriter {

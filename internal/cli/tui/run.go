@@ -83,30 +83,51 @@ func Run(opts Options) (runErr error) {
 		return err
 	}
 	if strings.TrimSpace(opts.SSHCompat) == "" && m.remoteTerminal {
-		compatMode = sshCompatCoalesce
+		compatMode = sshCompatVT
 	}
 	var output io.Writer = os.Stdout
 	if trace != nil {
 		output = timingOutput{File: os.Stdout, trace: trace}
 	}
-	if m.noTerminalQueries {
-		filtered := &queryOutput{File: os.Stdout, sink: output}
-		output = filtered
-		defer func() { trace.event("query output flush failed=%t", filtered.Flush() != nil) }()
-	}
-	if compatMode != sshCompatOff {
+	var flushers []func() error
+	if compatMode == sshCompatVT {
+		cols, rows := 0, 0
+		if w, h, err := term.GetSize(os.Stdout.Fd()); err == nil {
+			cols, rows = w, h
+		}
+		coalescer := newSSHCompatWriter(os.Stdout, output, rows, sshCompatCoalesce, m.remoteTerminal)
+		output = coalescer
+		flushers = append(flushers, coalescer.Flush)
+		proxy := newVTProxy(output, cols, rows, func() (int, int, error) {
+			return term.GetSize(os.Stdout.Fd())
+		})
+		output = proxy
+		flushers = append(flushers, proxy.Close)
+	} else if compatMode != sshCompatOff {
 		rows := 0
 		if _, height, err := term.GetSize(os.Stdout.Fd()); err == nil {
 			rows = height
 		}
 		compat := newSSHCompatWriter(os.Stdout, output, rows, compatMode, m.remoteTerminal)
 		output = compat
-		defer func() {
-			if err := compat.Flush(); err != nil {
+		flushers = append(flushers, compat.Flush)
+	}
+	if m.noTerminalQueries {
+		filtered := &queryOutput{File: os.Stdout, sink: output}
+		output = filtered
+		flushers = append(flushers, func() error {
+			err := filtered.Flush()
+			trace.event("query output flush failed=%t", err != nil)
+			return err
+		})
+	}
+	defer func() {
+		for i := len(flushers) - 1; i >= 0; i-- {
+			if err := flushers[i](); err != nil {
 				runErr = errors.Join(runErr, fmt.Errorf("flush TUI output: %w", err))
 			}
-		}()
-	}
+		}
+	}()
 	// This option is appended last so it owns the final sink even when
 	// trace.program already supplied a timing output option.
 	programOpts = append(programOpts, tea.WithOutput(output))

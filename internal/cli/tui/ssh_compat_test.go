@@ -154,6 +154,7 @@ func TestParseSSHCompatMode(t *testing.T) {
 		{"off", sshCompatOff},
 		{"coalesce", sshCompatCoalesce},
 		{" NOSCROLL ", sshCompatNoScroll},
+		{"vt", sshCompatVT},
 	} {
 		got, err := parseSSHCompatMode(tc.raw)
 		if err != nil || got != tc.want {

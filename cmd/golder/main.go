@@ -370,7 +370,7 @@ func main() {
 	flag.BoolVar(&opts.noAltScreen, "no-alt-screen", false, "use inline rendering instead of the alternate screen")
 	flag.BoolVar(&opts.forceAltScreen, "alt-screen", false, "explicitly request the alternate screen (default; compatibility)")
 	flag.BoolVar(&opts.mouse, "mouse", false, "enable mouse tracking in SSH sessions")
-	flag.StringVar(&opts.sshCompat, "ssh-compat", "", "SSH output compatibility: off, coalesce, or noscroll (default: coalesce over SSH)")
+	flag.StringVar(&opts.sshCompat, "ssh-compat", "", "SSH output compatibility: off, coalesce, noscroll, or vt (default: vt over SSH)")
 	flag.BoolVar(&opts.noUpdateCheck, "no-update-check", false, "disable automatic startup and hourly TUI update checks")
 	flag.BoolVar(&opts.debug, "debug", false, "render diagnostic approval lines that are hidden by default")
 	flag.StringVarP(&opts.cwd, "cwd", "C", "", "run as if golder was started in this directory (matches the Claude Agent SDK's cwd; like git -C): tool file access, trust, hooks, and project config all resolve against it")
@@ -398,9 +398,9 @@ func main() {
 		exit(2)
 	}
 	switch strings.ToLower(strings.TrimSpace(opts.sshCompat)) {
-	case "", "off", "coalesce", "noscroll":
+	case "", "off", "coalesce", "noscroll", "vt":
 	default:
-		fmt.Fprintf(os.Stderr, "golder: --ssh-compat: unknown mode %q (want off, coalesce, or noscroll)\n", opts.sshCompat)
+		fmt.Fprintf(os.Stderr, "golder: --ssh-compat: unknown mode %q (want off, coalesce, noscroll, or vt)\n", opts.sshCompat)
 		exit(2)
 	}
 

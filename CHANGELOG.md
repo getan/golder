@@ -50,11 +50,16 @@ interactive REPL/TUI.
   into inline mode; `--alt-screen` remains accepted for compatibility. SSH now
   disables mouse tracking by default so a hard disconnect cannot leave SGR
   mouse reports in the local shell; `--mouse` restores it.
-- Add `--ssh-compat=off|coalesce|noscroll` for SSH output compatibility
-  (default `coalesce` over SSH): combine writes into 33 ms frames, split writes
-  above 8 KiB, and optionally normalize DECSTBM scroll regions to the full
-  terminal. This targets bastion screen emulators that drop sessions under
-  continuous output.
+- Add `--ssh-compat=off|coalesce|noscroll|vt` for SSH output compatibility
+  (default `vt` over SSH): combine writes into 33 ms frames, split writes above
+  8 KiB, optionally normalize DECSTBM scroll regions to the full terminal, and
+  optionally render a cell-level VT diff instead of forwarding the raw redraw
+  stream. `coalesce` remains a lower-risk fallback. This targets bastion screen
+  emulators that drop sessions under continuous output.
+- The same VT-diff/coalescing output layer is available to the visible
+  `golder workspace` client through `GOLDER_WORKSPACE_VT=1`, using a private
+  pty so the workspace still sees a real terminal. Windows keeps the direct
+  output path.
 
 ### Runtime permissions
 - Treat sandbox, network and risk-reviewer refusals as one-shot decisions,
