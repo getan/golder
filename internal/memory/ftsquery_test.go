@@ -1,6 +1,9 @@
 package memory
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBuildFtsQueryMultiWordOrJoin(t *testing.T) {
 	got := buildFtsQuery("permission deadlock retry")
@@ -16,13 +19,15 @@ func TestBuildFtsQuerySingleToken(t *testing.T) {
 	}
 }
 
-func TestBuildFtsQueryCJKTokensKept(t *testing.T) {
-	// CJK letters are \p{L} and must survive tokenization. Whitespace splits
-	// them into separate tokens; punctuation is a separator.
-	got := buildFtsQuery("配置文件 端口")
-	want := `"配置文件" OR "端口"`
-	if got != want {
-		t.Fatalf("buildFtsQuery CJK: got %q want %q", got, want)
+func TestBuildFtsQueryCJKUsesNgrams(t *testing.T) {
+	got := buildFtsQuery("配置文件")
+	for _, want := range []string{`"配置"`, `"置文"`, `"文件"`, `"配置文"`, `"置文件"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("buildFtsQuery CJK = %q, missing %s", got, want)
+		}
+	}
+	if strings.Contains(got, `"配置文件"`) {
+		t.Fatalf("buildFtsQuery should index CJK ngrams, got whole run: %q", got)
 	}
 }
 

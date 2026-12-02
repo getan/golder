@@ -90,7 +90,7 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 	sb.WriteString(`
 SELECT mi.path, mi.scope, mi.scope_id, mi.type,
        snippet(memory_fts, 0, '<<', '>>', '...', 32) AS snippet,
-       bm25(memory_fts) AS score
+       bm25(memory_fts) AS score, mi.body
 FROM memory_fts
 JOIN memory_index mi ON mi.id = memory_fts.rowid
 WHERE memory_fts MATCH ?`)
@@ -137,13 +137,18 @@ WHERE memory_fts MATCH ?`)
 			path, scope, scopeID, typ string
 			snippet                   sql.NullString
 			bm25                      float64
+			body                      string
 		)
-		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25); err != nil {
+		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25, &body); err != nil {
 			return nil, fmt.Errorf("memory: scan search row: %w", err)
+		}
+		snip := snippet.String
+		if strings.TrimSpace(snip) == "" {
+			snip = fallbackSnippet(query, body)
 		}
 		results = append(results, SearchResult{
 			Path:    path,
-			Snippet: snippet.String,
+			Snippet: snip,
 			Score:   -bm25, // convert to higher = better
 			Scope:   Scope(scope),
 			ScopeID: scopeID,

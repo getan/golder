@@ -152,6 +152,26 @@ func TestSearchScopes(t *testing.T) {
 	}
 }
 
+func TestSearchCJKSubstring(t *testing.T) {
+	st, root, _ := openTempWithRoots(t)
+	writeFile(t, root, "修改配置文件后重启服务", "global", "notes", "cjk.md")
+	if _, err := st.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"配置文件", "配置", "文件"} {
+		res, err := st.Search(query, SearchOptions{ScoreFloor: -1})
+		if err != nil {
+			t.Fatalf("Search(%q): %v", query, err)
+		}
+		if len(res) == 0 {
+			t.Fatalf("Search(%q) found no CJK hit", query)
+		}
+		if res[0].Snippet == "" {
+			t.Fatalf("Search(%q) returned an empty snippet", query)
+		}
+	}
+}
+
 func TestSearchEmptyQueryReturnsNil(t *testing.T) {
 	st, root, _ := openTempWithRoots(t)
 	seedSearchCorpus(t, st, root)

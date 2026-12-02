@@ -222,17 +222,18 @@ func (s *Store) indexFile(loc *Locator, defaultType Type, isCc bool, oldFingerpr
 
 	now := time.Now().UnixNano()
 	const upsert = `
-INSERT INTO memory_index (path, scope, scope_id, type, body, fingerprint, last_indexed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO memory_index (path, scope, scope_id, type, body, search_text, fingerprint, last_indexed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(path) DO UPDATE SET
   scope = excluded.scope,
   scope_id = excluded.scope_id,
   type = excluded.type,
   body = excluded.body,
+  search_text = excluded.search_text,
   fingerprint = excluded.fingerprint,
   last_indexed_at = excluded.last_indexed_at`
 	if _, err := s.db.Exec(upsert,
-		loc.Path, string(loc.Scope), loc.ScopeID, string(finalType), body, fingerprint, now,
+		loc.Path, string(loc.Scope), loc.ScopeID, string(finalType), body, searchText(body), fingerprint, now,
 	); err != nil {
 		return false, fmt.Errorf("memory: upsert %q: %w", loc.Path, err)
 	}

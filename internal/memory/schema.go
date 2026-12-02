@@ -38,7 +38,7 @@ const (
 // table (external-content mode), and the three sync triggers that keep the FTS
 // index consistent with the content table. All statements use IF NOT EXISTS so
 // running the migration repeatedly is safe.
-const schemaDDL = `
+const baseDDL = `
 CREATE TABLE IF NOT EXISTS memory_index (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
@@ -46,28 +46,33 @@ CREATE TABLE IF NOT EXISTS memory_index (
   scope_id TEXT NOT NULL DEFAULT '',
   type TEXT NOT NULL,
   body TEXT NOT NULL,
+  search_text TEXT NOT NULL DEFAULT '',
   fingerprint TEXT NOT NULL,
   last_indexed_at INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS memory_index_scope_idx ON memory_index (scope, scope_id);
 CREATE INDEX IF NOT EXISTS memory_index_type_idx ON memory_index (type);
+`
 
+const ftsDDL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-  body, content='memory_index', content_rowid='id',
+  body, search_text, content='memory_index', content_rowid='id',
   tokenize='unicode61 remove_diacritics 1'
 );
 
 CREATE TRIGGER IF NOT EXISTS memory_ai AFTER INSERT ON memory_index BEGIN
-  INSERT INTO memory_fts(rowid, body) VALUES (new.id, new.body);
+  INSERT INTO memory_fts(rowid, body, search_text) VALUES (new.id, new.body, new.search_text);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_ad AFTER DELETE ON memory_index BEGIN
-  INSERT INTO memory_fts(memory_fts, rowid, body) VALUES('delete', old.id, old.body);
+  INSERT INTO memory_fts(memory_fts, rowid, body, search_text) VALUES('delete', old.id, old.body, old.search_text);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_au AFTER UPDATE ON memory_index BEGIN
-  INSERT INTO memory_fts(memory_fts, rowid, body) VALUES('delete', old.id, old.body);
-  INSERT INTO memory_fts(rowid, body) VALUES (new.id, new.body);
+  INSERT INTO memory_fts(memory_fts, rowid, body, search_text) VALUES('delete', old.id, old.body, old.search_text);
+  INSERT INTO memory_fts(rowid, body, search_text) VALUES (new.id, new.body, new.search_text);
 END;
 `
+
+const schemaDDL = baseDDL + ftsDDL

@@ -1,13 +1,5 @@
 package memory
 
-import "regexp"
-
-// ftsTokenRe matches contiguous runs of Unicode letters (incl. CJK), numbers,
-// and underscore. Everything else — whitespace, punctuation, FTS5 operator
-// characters — is treated as a separator. \p{L} deliberately includes CJK
-// letters so queries like "配置文件" tokenize into a single searchable run.
-var ftsTokenRe = regexp.MustCompile(`[\p{L}\p{N}_]+`)
-
 // buildFtsQuery builds an FTS5 MATCH expression from a free-form user query.
 //
 // FTS5's MATCH grammar has its own operators and special characters
@@ -25,26 +17,35 @@ var ftsTokenRe = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 // Returns "" when no usable tokens are extracted. Callers treat that as "empty
 // query, no results" and send no SQL.
 func buildFtsQuery(raw string) string {
-	matches := ftsTokenRe.FindAllString(raw, -1)
-	if len(matches) == 0 {
-		return ""
+	var terms []string
+	seen := make(map[string]struct{})
+	add := func(term string) {
+		term = removeQuotes(term)
+		if term == "" {
+			return
+		}
+		if _, ok := seen[term]; ok {
+			return
+		}
+		seen[term] = struct{}{}
+		terms = append(terms, `"`+term+`"`)
 	}
-
-	quoted := make([]string, 0, len(matches))
-	for _, tok := range matches {
-		// Strip any embedded double quotes, then wrap the token as a phrase.
-		stripped := removeQuotes(tok)
-		if stripped == "" {
+	for _, unit := range searchUnits(raw) {
+		runes := []rune(unit)
+		if len(runes) > 0 && isCJK(runes[0]) {
+			for _, term := range cjkQueryTerms(runes) {
+				add(term)
+			}
 			continue
 		}
-		quoted = append(quoted, `"`+stripped+`"`)
+		add(unit)
 	}
-	if len(quoted) == 0 {
+	if len(terms) == 0 {
 		return ""
 	}
 
-	out := quoted[0]
-	for _, q := range quoted[1:] {
+	out := terms[0]
+	for _, q := range terms[1:] {
 		out += " OR " + q
 	}
 	return out

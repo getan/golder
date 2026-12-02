@@ -75,7 +75,152 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec(schemaDDL); err != nil {
 		return err
 	}
+	added, err := ensureSearchTextColumn(db)
+	if err != nil {
+		return err
+	}
+	ftsReady, err := ftsHasSearchText(db)
+	if err != nil {
+		return err
+	}
+	if added || !ftsReady {
+		if err := dropFTS(db); err != nil {
+			return err
+		}
+		if err := backfillSearchText(db); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ftsDDL); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func ensureSearchTextColumn(db *sql.DB) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(memory_index)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			typ        string
+			notNull    int
+			defaultV   sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultV, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == "search_text" {
+			return false, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	_, err = db.Exec(`ALTER TABLE memory_index ADD COLUMN search_text TEXT NOT NULL DEFAULT ''`)
+	return err == nil, err
+}
+
+func ftsHasSearchText(db *sql.DB) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(memory_fts)`)
+	if err != nil {
+		return false, nil
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			typ        string
+			notNull    int
+			defaultV   sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultV, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == "search_text" {
+			found = true
+		}
+	}
+	return found, rows.Err()
+}
+
+func dropFTS(db *sql.DB) error {
+	for _, stmt := range []string{
+		`DROP TRIGGER IF EXISTS memory_ai`,
+		`DROP TRIGGER IF EXISTS memory_ad`,
+		`DROP TRIGGER IF EXISTS memory_au`,
+		`DROP TABLE IF EXISTS memory_fts`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func backfillSearchText(db *sql.DB) error {
+	type row struct {
+		id   int64
+		body string
+	}
+	rows, err := db.Query(`SELECT id, body FROM memory_index`)
+	if err != nil {
+		return err
+	}
+	var entries []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.body); err != nil {
+			rows.Close()
+			return err
+		}
+		entries = append(entries, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`UPDATE memory_index SET search_text = ? WHERE id = ?`)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	for _, r := range entries {
+		if _, err := stmt.Exec(searchText(r.body), r.id); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			return err
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // DB returns the underlying *sql.DB for use by later nodes and tests. It may be
