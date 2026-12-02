@@ -180,6 +180,10 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 				Store:         store,
 				DefaultScopes: memory.DefaultScopes(projectID, ""),
 			})
+			tools = append(tools, &agenttool.MemoryCoreTool{
+				Root:      store.Root(),
+				ProjectID: projectID,
+			})
 		}
 		diagtrace.Event("setup", "memory enabled=%t duration=%s", memStore != nil, time.Since(step))
 	}

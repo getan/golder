@@ -15,6 +15,8 @@ implementation phases.
   `notes`, `free`.
 - Index: pure-Go SQLite + FTS5 (BM25), lazily reconciled from disk.
 - `memory_search`: ranked snippets over the index.
+- `memory_core`: lazy list/read of small global and current-project blocks;
+  core content is never injected into the system prompt.
 - Per-turn recall: opt-in; a small, budgeted, ephemeral system reminder.
 - `/dream`: deterministic dedupe/path cleanup plus LLM merge/prune/distill.
 - Redaction runs at indexing and recall boundaries.
@@ -70,8 +72,8 @@ retrieval
   confidence, importance, tags, entities, `supersedes`, sensitivity).
 - Dedicated `memory_write` and `memory_forget` tools while retaining Write/Edit
   compatibility through lazy reconcile.
-- Small always-visible core blocks for user preferences, hard constraints, and
-  current project facts.
+- Small core blocks for user preferences, hard constraints, and current
+  project facts, loaded on demand through `memory_core`.
 
 ### P2: lifecycle and consolidation
 
@@ -96,6 +98,13 @@ retrieval
 - [x] CJK bigram/trigram FTS.
 - [x] Access/recency/importance ranking.
 - [x] Golden retrieval evaluation.
+
+### P1 implementation status
+
+- [x] Lazy `memory_core` list/read tool; core content is not injected into the
+  system prompt. Only global and the current project are visible.
+- [ ] Dedicated `memory_write` / `memory_forget` tools and richer schema
+  validation.
 
 ## References
 
