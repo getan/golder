@@ -94,7 +94,7 @@ retrieval
 - [x] Scope-safe default retrieval for the `memory_search` tool and the
   per-turn reminder.
 - [x] CJK bigram/trigram FTS.
-- [ ] Access/recency/importance ranking.
+- [x] Access/recency ranking; importance is still pending.
 - [ ] Golden retrieval evaluation.
 
 ## References

@@ -79,6 +79,10 @@ func migrate(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	signalsAdded, err := ensureSignalColumns(db)
+	if err != nil {
+		return err
+	}
 	ftsReady, err := ftsHasSearchText(db)
 	if err != nil {
 		return err
@@ -97,7 +101,62 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if signalsAdded {
+		if _, err := db.Exec(`UPDATE memory_index SET modified_at = last_indexed_at WHERE modified_at = 0`); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func ensureSignalColumns(db *sql.DB) (bool, error) {
+	added := false
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"modified_at", `ALTER TABLE memory_index ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0`},
+		{"access_count", `ALTER TABLE memory_index ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0`},
+		{"last_accessed_at", `ALTER TABLE memory_index ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0`},
+	} {
+		has, err := hasMemoryColumn(db, col.name)
+		if err != nil {
+			return added, err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(col.ddl); err != nil {
+			return added, err
+		}
+		added = true
+	}
+	return added, nil
+}
+
+func hasMemoryColumn(db *sql.DB, name string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(memory_index)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid        int
+			colName    string
+			typ        string
+			notNull    int
+			defaultV   sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &colName, &typ, &notNull, &defaultV, &primaryKey); err != nil {
+			return false, err
+		}
+		if colName == name {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func ensureSearchTextColumn(db *sql.DB) (bool, error) {

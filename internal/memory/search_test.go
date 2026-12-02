@@ -1,6 +1,10 @@
 package memory
 
-import "testing"
+import (
+	"os"
+	"testing"
+	"time"
+)
 
 // seedSearchCorpus writes a small memory corpus and indexes it. "checkpoint" is
 // deliberately a common word (appears in many docs) while "permission" and
@@ -169,6 +173,62 @@ func TestSearchCJKSubstring(t *testing.T) {
 		if res[0].Snippet == "" {
 			t.Fatalf("Search(%q) returned an empty snippet", query)
 		}
+	}
+}
+
+func TestRankScoreRecencyAndAccess(t *testing.T) {
+	now := time.Now()
+	recent := rankScore(1, 0, 0, now.Add(-time.Hour).UnixNano(), now)
+	old := rankScore(1, 0, 0, now.AddDate(-1, 0, 0).UnixNano(), now)
+	if recent <= old {
+		t.Fatalf("recent score %f should exceed old %f", recent, old)
+	}
+	used := rankScore(1, 20, now.Add(-time.Hour).UnixNano(), now.Add(-time.Hour).UnixNano(), now)
+	if used <= recent {
+		t.Fatalf("accessed score %f should exceed recent %f", used, recent)
+	}
+}
+
+func TestSearchRecencyRanking(t *testing.T) {
+	st, root, _ := openTempWithRoots(t)
+	oldPath := writeFile(t, root, "ranking needle", "global", "notes", "old.md")
+	recentPath := writeFile(t, root, "ranking needle", "global", "notes", "recent.md")
+	now := time.Now()
+	if err := os.Chtimes(oldPath, now.AddDate(-1, 0, 0), now.AddDate(-1, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(recentPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Search("needle", SearchOptions{ScoreFloor: -1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) < 2 || res[0].Path != recentPath {
+		t.Fatalf("recent memory should rank first: %+v", res)
+	}
+}
+
+func TestSearchAccessRanking(t *testing.T) {
+	st, root, _ := openTempWithRoots(t)
+	coldPath := writeFile(t, root, "ranking needle", "global", "notes", "cold.md")
+	hotPath := writeFile(t, root, "ranking needle", "global", "notes", "hot.md")
+	if _, err := st.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE memory_index SET access_count = 20, last_accessed_at = ? WHERE path = ?`,
+		time.Now().UnixNano(), hotPath); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Search("needle", SearchOptions{ScoreFloor: -1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) < 2 || res[0].Path != hotPath {
+		t.Fatalf("accessed memory should rank first: %+v (cold=%s)", res, coldPath)
 	}
 }
 

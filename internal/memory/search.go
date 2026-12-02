@@ -3,7 +3,10 @@ package memory
 import (
 	"database/sql"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
+	"time"
 )
 
 // SearchResult is a single ranked hit from Store.Search. Score is normalized so
@@ -90,7 +93,8 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 	sb.WriteString(`
 SELECT mi.path, mi.scope, mi.scope_id, mi.type,
        snippet(memory_fts, 0, '<<', '>>', '...', 32) AS snippet,
-       bm25(memory_fts) AS score, mi.body
+       bm25(memory_fts) AS score, mi.body,
+       mi.access_count, mi.last_accessed_at, mi.modified_at
 FROM memory_fts
 JOIN memory_index mi ON mi.id = memory_fts.rowid
 WHERE memory_fts MATCH ?`)
@@ -131,35 +135,65 @@ WHERE memory_fts MATCH ?`)
 	}
 	defer rows.Close()
 
-	var results []SearchResult
+	type candidate struct {
+		result       SearchResult
+		accessCount  int64
+		lastAccessed int64
+		modified     int64
+	}
+	var candidates []candidate
 	for rows.Next() {
 		var (
 			path, scope, scopeID, typ string
 			snippet                   sql.NullString
 			bm25                      float64
 			body                      string
+			accessCount               int64
+			lastAccessed              int64
+			modified                  int64
 		)
-		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25, &body); err != nil {
+		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25, &body,
+			&accessCount, &lastAccessed, &modified); err != nil {
 			return nil, fmt.Errorf("memory: scan search row: %w", err)
 		}
 		snip := snippet.String
 		if strings.TrimSpace(snip) == "" {
 			snip = fallbackSnippet(query, body)
 		}
-		results = append(results, SearchResult{
-			Path:    path,
-			Snippet: snip,
-			Score:   -bm25, // convert to higher = better
-			Scope:   Scope(scope),
-			ScopeID: scopeID,
-			Type:    Type(typ),
+		candidates = append(candidates, candidate{
+			result: SearchResult{
+				Path:    path,
+				Snippet: snip,
+				Score:   -bm25, // convert to higher = better
+				Scope:   Scope(scope),
+				ScopeID: scopeID,
+				Type:    Type(typ),
+			},
+			accessCount:  accessCount,
+			lastAccessed: lastAccessed,
+			modified:     modified,
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("memory: iterate search rows: %w", err)
 	}
-	if len(results) == 0 {
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("memory: close search rows: %w", err)
+	}
+	if len(candidates) == 0 {
 		return nil, nil
+	}
+	now := time.Now()
+	for i := range candidates {
+		c := &candidates[i]
+		c.result.Score = rankScore(c.result.Score, c.accessCount, c.lastAccessed, c.modified, now)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].result.Score > candidates[j].result.Score
+	})
+	results := make([]SearchResult, len(candidates))
+	for i, c := range candidates {
+		results[i] = c.result
 	}
 
 	// Relative score floor. BM25 magnitudes are corpus-size dependent (in a
@@ -190,5 +224,34 @@ WHERE memory_fts MATCH ?`)
 	if len(results) > limit {
 		results = results[:limit]
 	}
+	for _, r := range results {
+		_, _ = s.db.Exec(`UPDATE memory_index SET access_count = access_count + 1, last_accessed_at = ? WHERE path = ?`,
+			now.UnixNano(), r.Path)
+	}
 	return results, nil
+}
+
+func rankScore(base float64, accessCount, lastAccessed, modified int64, now time.Time) float64 {
+	if base <= 0 {
+		return base
+	}
+	factor := 1.0
+	if modified > 0 {
+		if age := now.Sub(time.Unix(0, modified)); age > 0 {
+			factor += 0.2 * math.Exp(-age.Hours()/(24*30))
+		}
+	}
+	if lastAccessed > 0 {
+		if age := now.Sub(time.Unix(0, lastAccessed)); age > 0 {
+			factor += 0.05 * math.Exp(-age.Hours()/(24*30))
+		}
+	}
+	if accessCount > 0 {
+		n := float64(accessCount)
+		if n > 20 {
+			n = 20
+		}
+		factor += 0.1 * n / 20
+	}
+	return base * factor
 }
