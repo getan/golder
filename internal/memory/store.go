@@ -105,6 +105,9 @@ func migrate(db *sql.DB) error {
 		if _, err := db.Exec(`UPDATE memory_index SET modified_at = last_indexed_at WHERE modified_at = 0`); err != nil {
 			return err
 		}
+		if err := backfillImportance(db); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -118,6 +121,7 @@ func ensureSignalColumns(db *sql.DB) (bool, error) {
 		{"modified_at", `ALTER TABLE memory_index ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0`},
 		{"access_count", `ALTER TABLE memory_index ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0`},
 		{"last_accessed_at", `ALTER TABLE memory_index ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0`},
+		{"importance", `ALTER TABLE memory_index ADD COLUMN importance REAL NOT NULL DEFAULT 0`},
 	} {
 		has, err := hasMemoryColumn(db, col.name)
 		if err != nil {
@@ -270,6 +274,57 @@ func backfillSearchText(db *sql.DB) error {
 	}
 	for _, r := range entries {
 		if _, err := stmt.Exec(searchText(r.body), r.id); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			return err
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func backfillImportance(db *sql.DB) error {
+	type row struct {
+		id   int64
+		body string
+	}
+	rows, err := db.Query(`SELECT id, body FROM memory_index`)
+	if err != nil {
+		return err
+	}
+	var entries []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.body); err != nil {
+			rows.Close()
+			return err
+		}
+		entries = append(entries, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`UPDATE memory_index SET importance = ? WHERE id = ?`)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	for _, r := range entries {
+		if _, err := stmt.Exec(parseImportance(r.body), r.id); err != nil {
 			stmt.Close()
 			tx.Rollback()
 			return err

@@ -186,6 +186,31 @@ func TestResolveProjectId(t *testing.T) {
 	}
 }
 
+func TestParseImportance(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want float64
+	}{
+		{"top-level", "---\nimportance: 0.8\n---\nbody\n", 0.8},
+		{"nested metadata", "---\nmetadata:\n  importance: 0.7\n---\n", 0.7},
+		{"metadata wins", "---\nimportance: 0.2\nmetadata:\n  importance: 0.9\n---\n", 0.9},
+		{"percentage", "---\nimportance: 80\n---\n", 0.8},
+		{"clamped high", "---\nimportance: 150\n---\n", 1},
+		{"negative ignored", "---\nimportance: -1\n---\n", 0},
+		{"absent", "no frontmatter\n", 0},
+		{"malformed", "---\nimportance: [\n---\n", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseImportance(tc.body)
+			if got != tc.want {
+				t.Fatalf("parseImportance = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAssertSafeComponent(t *testing.T) {
 	ok := []string{"user", "abc123", "sub/dir/file.md", "checkpoint"}
 	for _, s := range ok {

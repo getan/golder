@@ -138,9 +138,11 @@ func parseCcPath(ccBase, absPath string) (*Locator, bool) {
 // ccFrontmatter is the minimal shape read from a Claude Code memory file's
 // leading YAML frontmatter: either a nested metadata.type or a top-level type.
 type ccFrontmatter struct {
-	Type     string `yaml:"type"`
-	Metadata struct {
-		Type string `yaml:"type"`
+	Type       string   `yaml:"type"`
+	Importance *float64 `yaml:"importance"`
+	Metadata   struct {
+		Type       string   `yaml:"type"`
+		Importance *float64 `yaml:"importance"`
 	} `yaml:"metadata"`
 }
 
@@ -165,6 +167,39 @@ func parseCcFrontmatterType(body string) Type {
 		return t
 	}
 	return TypeFree
+}
+
+// parseImportance reads an optional 0..1 importance from leading YAML
+// frontmatter. Values in (1, 100] are treated as percentages for convenience;
+// malformed, negative, or absent values become 0. Nested metadata.importance
+// takes precedence over the top-level field.
+func parseImportance(body string) float64 {
+	block, ok := frontmatterBlock(body)
+	if !ok {
+		return 0
+	}
+	var fm ccFrontmatter
+	if err := yaml.Unmarshal([]byte(block), &fm); err != nil {
+		return 0
+	}
+	value := fm.Importance
+	if fm.Metadata.Importance != nil {
+		value = fm.Metadata.Importance
+	}
+	if value == nil {
+		return 0
+	}
+	f := *value
+	if f > 1 && f <= 100 {
+		f /= 100
+	}
+	if f < 0 {
+		return 0
+	}
+	if f > 1 {
+		return 1
+	}
+	return f
 }
 
 // resolveProjectId derives a stable project id from an absolute repository path:

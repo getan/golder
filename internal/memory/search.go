@@ -19,6 +19,8 @@ type SearchResult struct {
 	Scope   Scope
 	ScopeID string
 	Type    Type
+	// Importance is the normalized 0..1 frontmatter signal used in ranking.
+	Importance float64
 }
 
 // SearchOptions tunes a Store.Search call. All fields are optional; the zero
@@ -94,7 +96,7 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 SELECT mi.path, mi.scope, mi.scope_id, mi.type,
        snippet(memory_fts, 0, '<<', '>>', '...', 32) AS snippet,
        bm25(memory_fts) AS score, mi.body,
-       mi.access_count, mi.last_accessed_at, mi.modified_at
+       mi.access_count, mi.last_accessed_at, mi.modified_at, mi.importance
 FROM memory_fts
 JOIN memory_index mi ON mi.id = memory_fts.rowid
 WHERE memory_fts MATCH ?`)
@@ -140,6 +142,7 @@ WHERE memory_fts MATCH ?`)
 		accessCount  int64
 		lastAccessed int64
 		modified     int64
+		importance   float64
 	}
 	var candidates []candidate
 	for rows.Next() {
@@ -151,9 +154,10 @@ WHERE memory_fts MATCH ?`)
 			accessCount               int64
 			lastAccessed              int64
 			modified                  int64
+			importance                float64
 		)
 		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25, &body,
-			&accessCount, &lastAccessed, &modified); err != nil {
+			&accessCount, &lastAccessed, &modified, &importance); err != nil {
 			return nil, fmt.Errorf("memory: scan search row: %w", err)
 		}
 		snip := snippet.String
@@ -162,16 +166,18 @@ WHERE memory_fts MATCH ?`)
 		}
 		candidates = append(candidates, candidate{
 			result: SearchResult{
-				Path:    path,
-				Snippet: snip,
-				Score:   -bm25, // convert to higher = better
-				Scope:   Scope(scope),
-				ScopeID: scopeID,
-				Type:    Type(typ),
+				Path:       path,
+				Snippet:    snip,
+				Score:      -bm25, // convert to higher = better
+				Scope:      Scope(scope),
+				ScopeID:    scopeID,
+				Type:       Type(typ),
+				Importance: importance,
 			},
 			accessCount:  accessCount,
 			lastAccessed: lastAccessed,
 			modified:     modified,
+			importance:   importance,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -186,7 +192,7 @@ WHERE memory_fts MATCH ?`)
 	now := time.Now()
 	for i := range candidates {
 		c := &candidates[i]
-		c.result.Score = rankScore(c.result.Score, c.accessCount, c.lastAccessed, c.modified, now)
+		c.result.Score = rankScore(c.result.Score, c.accessCount, c.lastAccessed, c.modified, c.importance, now)
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].result.Score > candidates[j].result.Score
@@ -231,7 +237,7 @@ WHERE memory_fts MATCH ?`)
 	return results, nil
 }
 
-func rankScore(base float64, accessCount, lastAccessed, modified int64, now time.Time) float64 {
+func rankScore(base float64, accessCount, lastAccessed, modified int64, importance float64, now time.Time) float64 {
 	if base <= 0 {
 		return base
 	}
@@ -252,6 +258,12 @@ func rankScore(base float64, accessCount, lastAccessed, modified int64, now time
 			n = 20
 		}
 		factor += 0.1 * n / 20
+	}
+	if importance > 0 {
+		if importance > 1 {
+			importance = 1
+		}
+		factor += 0.25 * importance
 	}
 	return base * factor
 }

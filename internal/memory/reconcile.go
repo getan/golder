@@ -219,12 +219,13 @@ func (s *Store) indexFile(loc *Locator, defaultType Type, isCc bool, oldFingerpr
 	if isCc {
 		finalType = parseCcFrontmatterType(body)
 	}
+	importance := parseImportance(body)
 
 	now := time.Now().UnixNano()
 	modifiedAt := info.ModTime().UnixNano()
 	const upsert = `
-INSERT INTO memory_index (path, scope, scope_id, type, body, search_text, fingerprint, last_indexed_at, modified_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO memory_index (path, scope, scope_id, type, body, search_text, fingerprint, last_indexed_at, modified_at, importance)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(path) DO UPDATE SET
   scope = excluded.scope,
   scope_id = excluded.scope_id,
@@ -233,9 +234,10 @@ ON CONFLICT(path) DO UPDATE SET
   search_text = excluded.search_text,
   fingerprint = excluded.fingerprint,
   last_indexed_at = excluded.last_indexed_at,
-  modified_at = excluded.modified_at`
+  modified_at = excluded.modified_at,
+  importance = excluded.importance`
 	if _, err := s.db.Exec(upsert,
-		loc.Path, string(loc.Scope), loc.ScopeID, string(finalType), body, searchText(body), fingerprint, now, modifiedAt,
+		loc.Path, string(loc.Scope), loc.ScopeID, string(finalType), body, searchText(body), fingerprint, now, modifiedAt, importance,
 	); err != nil {
 		return false, fmt.Errorf("memory: upsert %q: %w", loc.Path, err)
 	}

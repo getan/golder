@@ -178,14 +178,18 @@ func TestSearchCJKSubstring(t *testing.T) {
 
 func TestRankScoreRecencyAndAccess(t *testing.T) {
 	now := time.Now()
-	recent := rankScore(1, 0, 0, now.Add(-time.Hour).UnixNano(), now)
-	old := rankScore(1, 0, 0, now.AddDate(-1, 0, 0).UnixNano(), now)
+	recent := rankScore(1, 0, 0, now.Add(-time.Hour).UnixNano(), 0, now)
+	old := rankScore(1, 0, 0, now.AddDate(-1, 0, 0).UnixNano(), 0, now)
 	if recent <= old {
 		t.Fatalf("recent score %f should exceed old %f", recent, old)
 	}
-	used := rankScore(1, 20, now.Add(-time.Hour).UnixNano(), now.Add(-time.Hour).UnixNano(), now)
+	used := rankScore(1, 20, now.Add(-time.Hour).UnixNano(), now.Add(-time.Hour).UnixNano(), 0, now)
 	if used <= recent {
 		t.Fatalf("accessed score %f should exceed recent %f", used, recent)
+	}
+	important := rankScore(1, 0, 0, now.AddDate(-1, 0, 0).UnixNano(), 1, now)
+	if important <= old {
+		t.Fatalf("important score %f should exceed old %f", important, old)
 	}
 }
 
@@ -229,6 +233,29 @@ func TestSearchAccessRanking(t *testing.T) {
 	}
 	if len(res) < 2 || res[0].Path != hotPath {
 		t.Fatalf("accessed memory should rank first: %+v (cold=%s)", res, coldPath)
+	}
+}
+
+func TestSearchImportanceRanking(t *testing.T) {
+	st, root, _ := openTempWithRoots(t)
+	lowPath := writeFile(t, root, "---\nimportance: 0.1\n---\nranking needle", "global", "notes", "low.md")
+	highPath := writeFile(t, root, "---\nimportance: 0.9\n---\nranking needle", "global", "notes", "high.md")
+	now := time.Now()
+	if err := os.Chtimes(lowPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(highPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Search("needle", SearchOptions{ScoreFloor: -1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) < 2 || res[0].Path != highPath {
+		t.Fatalf("high-importance memory should rank first: %+v", res)
 	}
 }
 

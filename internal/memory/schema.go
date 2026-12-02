@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS memory_index (
   last_indexed_at INTEGER NOT NULL,
   modified_at INTEGER NOT NULL DEFAULT 0,
   access_count INTEGER NOT NULL DEFAULT 0,
-  last_accessed_at INTEGER NOT NULL DEFAULT 0
+  last_accessed_at INTEGER NOT NULL DEFAULT 0,
+  importance REAL NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS memory_index_scope_idx ON memory_index (scope, scope_id);
