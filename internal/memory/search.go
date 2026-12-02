@@ -21,6 +21,10 @@ type SearchResult struct {
 // SearchOptions tunes a Store.Search call. All fields are optional; the zero
 // value performs an unfiltered search with default limit and score floor.
 type SearchOptions struct {
+	// Scopes, when non-empty, restricts results to exact (scope, scope_id)
+	// pairs. It takes precedence over Scope/ScopeID. This is the local
+	// global+project+session retrieval policy.
+	Scopes []ScopeRef
 	// Scope, ScopeID and Type, when non-empty, restrict results to rows whose
 	// corresponding memory_index column matches exactly.
 	Scope   string
@@ -93,13 +97,25 @@ WHERE memory_fts MATCH ?`)
 
 	// MATCH parameter is always first; filter params follow in order.
 	args := []any{match}
-	if opts.Scope != "" {
-		sb.WriteString(" AND mi.scope = ?")
-		args = append(args, opts.Scope)
-	}
-	if opts.ScopeID != "" {
-		sb.WriteString(" AND mi.scope_id = ?")
-		args = append(args, opts.ScopeID)
+	if len(opts.Scopes) > 0 {
+		sb.WriteString(" AND (")
+		for i, ref := range opts.Scopes {
+			if i > 0 {
+				sb.WriteString(" OR ")
+			}
+			sb.WriteString("(mi.scope = ? AND mi.scope_id = ?)")
+			args = append(args, string(ref.Scope), ref.ScopeID)
+		}
+		sb.WriteString(")")
+	} else {
+		if opts.Scope != "" {
+			sb.WriteString(" AND mi.scope = ?")
+			args = append(args, opts.Scope)
+		}
+		if opts.ScopeID != "" {
+			sb.WriteString(" AND mi.scope_id = ?")
+			args = append(args, opts.ScopeID)
+		}
 	}
 	if opts.Type != "" {
 		sb.WriteString(" AND mi.type = ?")

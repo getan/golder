@@ -175,7 +175,11 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 			fmt.Fprintf(os.Stderr, "golder: memory disabled: %v\n", err)
 		} else if store != nil {
 			memStore = store
-			tools = append(tools, &agenttool.MemorySearchTool{Store: store})
+			projectID := memory.ProjectID(cwd)
+			tools = append(tools, &agenttool.MemorySearchTool{
+				Store:         store,
+				DefaultScopes: memory.DefaultScopes(projectID, ""),
+			})
 		}
 		diagtrace.Event("setup", "memory enabled=%t duration=%s", memStore != nil, time.Since(step))
 	}
@@ -523,6 +527,7 @@ func TodoReminders(tools []agentcore.AgentTool) *runtime.ReminderRegistry {
 			if tool.Store != nil {
 				providers = append(providers, &runtime.MemoryReminderProvider{
 					Store:             tool.Store,
+					Scopes:            append([]memory.ScopeRef(nil), tool.DefaultScopes...),
 					Disabled:          !mem.Recall,
 					MinUnits:          mem.RecallMinUnits,
 					MinOverlap:        mem.RecallMinOverlap,
@@ -535,6 +540,23 @@ func TodoReminders(tools []agentcore.AgentTool) *runtime.ReminderRegistry {
 		return nil
 	}
 	return runtime.NewReminderRegistry(providers...)
+}
+
+// ConfigureMemoryScopes stamps the current project and session onto the
+// memory_search tool after the session identity is known. The initial
+// SetupEnv scope has global+project; this adds the session scope before the
+// reminder registry is built.
+func ConfigureMemoryScopes(tools []agentcore.AgentTool, projectDir, sessionID string) {
+	projectID := ""
+	if strings.TrimSpace(projectDir) != "" {
+		projectID = memory.ProjectID(projectDir)
+	}
+	scopes := memory.DefaultScopes(projectID, sessionID)
+	for _, t := range tools {
+		if mt, ok := t.(*agenttool.MemorySearchTool); ok && mt.Store != nil {
+			mt.DefaultScopes = scopes
+		}
+	}
 }
 
 // MemoryRootFromTools returns the persistent memory root the run's memory_search

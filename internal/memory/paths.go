@@ -175,6 +175,35 @@ func resolveProjectId(absRepoPath string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// ProjectID returns the stable project-scope id for an absolute repository
+// path. Callers must pass the same path shape used when writing project
+// memories; SetupEnv and dream both resolve their cwd through this helper.
+func ProjectID(absRepoPath string) string {
+	if strings.TrimSpace(absRepoPath) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(absRepoPath)
+	if err != nil {
+		abs = absRepoPath
+	}
+	return resolveProjectId(filepath.Clean(abs))
+}
+
+// DefaultScopes is the local retrieval policy: the shared global scope, the
+// current project when known, and the current session when known. An empty
+// project or session id is omitted rather than matching every row with an
+// empty id.
+func DefaultScopes(projectID, sessionID string) []ScopeRef {
+	scopes := []ScopeRef{{Scope: ScopeGlobal}}
+	if strings.TrimSpace(projectID) != "" {
+		scopes = append(scopes, ScopeRef{Scope: ScopeProjects, ScopeID: projectID})
+	}
+	if strings.TrimSpace(sessionID) != "" {
+		scopes = append(scopes, ScopeRef{Scope: ScopeSessions, ScopeID: sessionID})
+	}
+	return scopes
+}
+
 // assertSafeComponent rejects a caller-supplied path component that would escape
 // the memory root: any ".." segment or a leading "/" (absolute path). Empty
 // components are also rejected. The write path uses this to sanitize

@@ -411,6 +411,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		mgr = nil
 	}
 
+	run.ConfigureMemoryScopes(opts.Tools, cwd, header.ID)
 	s := &runSession{
 		extensions:      opts.Extensions,
 		store:           store,

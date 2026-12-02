@@ -109,6 +109,49 @@ func TestSearchScopeAndTypeFilters(t *testing.T) {
 	}
 }
 
+func TestSearchScopes(t *testing.T) {
+	st, root, _ := openTempWithRoots(t)
+	global := writeFile(t, root, "scope needle global", "global", "notes", "global.md")
+	projectA := writeFile(t, root, "scope needle project a", "projects", "proj-a", "notes", "a.md")
+	projectB := writeFile(t, root, "scope needle project b", "projects", "proj-b", "notes", "b.md")
+	session := writeFile(t, root, "scope needle session", "sessions", "sess-1", "notes", "s.md")
+	if _, err := st.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := st.Search("needle", SearchOptions{
+		Scopes: []ScopeRef{
+			{Scope: ScopeGlobal},
+			{Scope: ScopeProjects, ScopeID: "proj-a"},
+			{Scope: ScopeSessions, ScopeID: "sess-1"},
+		},
+		ScoreFloor: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resultPaths(res)
+	for _, want := range []string{global, projectA, session} {
+		if !got[want] {
+			t.Fatalf("missing scoped result %q: %v", want, got)
+		}
+	}
+	if got[projectB] {
+		t.Fatalf("cross-project result leaked: %v", got)
+	}
+
+	res, err = st.Search("needle", SearchOptions{
+		Scopes:     []ScopeRef{{Scope: ScopeProjects, ScopeID: "proj-b"}},
+		ScoreFloor: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultPaths(res); len(got) != 1 || !got[projectB] {
+		t.Fatalf("single project scope = %v, want project-b", got)
+	}
+}
+
 func TestSearchEmptyQueryReturnsNil(t *testing.T) {
 	st, root, _ := openTempWithRoots(t)
 	seedSearchCorpus(t, st, root)

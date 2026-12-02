@@ -37,6 +37,10 @@ type MemorySearchTool struct {
 	// friendly no-op result rather than erroring, so a session without memory
 	// configured still runs.
 	Store *memory.Store
+	// DefaultScopes is the current session's local retrieval policy. When set,
+	// an unscoped search is limited to global + current project + current
+	// session; scope=all is the explicit cross-project escape.
+	DefaultScopes []memory.ScopeRef
 }
 
 // memorySearchArgs is the decoded argument shape for memory_search.
@@ -55,7 +59,9 @@ func (t *MemorySearchTool) Description() string {
 	return "Search the persistent memory library by relevance (BM25 full-text) " +
 		"and return ranked snippets from previously saved notes, checkpoints, and " +
 		"references. Use it to recall context from earlier sessions before " +
-		"answering or acting. Optional filters: scope (global|projects|sessions|cc), " +
+		"answering or acting. An unscoped search covers global, the current project " +
+		"and the current session; scope=all explicitly searches every indexed scope. " +
+		"Optional filters: scope (auto|all|global|projects|sessions|cc), " +
 		"type (user|feedback|project|reference|checkpoint|progress|notes|free), and " +
 		"limit (default 10, max 50). Results are ordered most-relevant first."
 }
@@ -66,7 +72,7 @@ func (t *MemorySearchTool) Schema() json.RawMessage {
   "type": "object",
   "properties": {
     "query": {"type": "string", "description": "Free-text query; tokenized and matched against memory bodies (BM25)."},
-    "scope": {"type": "string", "description": "Optional scope filter: global, projects, sessions, or cc."},
+    "scope": {"type": "string", "description": "Optional scope filter: auto (default: global + current project + current session), all (explicit cross-project), global, projects, sessions, or cc."},
     "type":  {"type": "string", "description": "Optional type filter: user, feedback, project, reference, checkpoint, progress, notes, or free."},
     "limit": {"type": "integer", "description": "Max results to return (default 10, capped at 50)."}
   },
@@ -114,8 +120,12 @@ func (t *MemorySearchTool) Execute(ctx context.Context, id string, args json.Raw
 		limit = memorySearchMaxLimit
 	}
 
+	scopes, scopeErr := memoryScopesForRequest(a.Scope, t.DefaultScopes)
+	if scopeErr != nil {
+		return errorResult(fmt.Sprintf("memory_search: %v", scopeErr)), nil
+	}
 	results, err := t.Store.Search(query, memory.SearchOptions{
-		Scope:          strings.TrimSpace(a.Scope),
+		Scopes:         scopes,
 		Type:           strings.TrimSpace(a.Type),
 		Limit:          limit,
 		ReconcileFirst: true, // lazy reconcile so off-tool writes are indexed
@@ -137,6 +147,35 @@ func (t *MemorySearchTool) Execute(ctx context.Context, id string, args json.Raw
 		Content: agentcore.ContentList{agentcore.NewTextContent(formatMemoryResults(query, results))},
 		Details: results,
 	}, nil
+}
+
+func memoryScopesForRequest(requested string, defaults []memory.ScopeRef) ([]memory.ScopeRef, error) {
+	switch strings.ToLower(strings.TrimSpace(requested)) {
+	case "", "auto":
+		return append([]memory.ScopeRef(nil), defaults...), nil
+	case "all":
+		return nil, nil
+	case "global":
+		return []memory.ScopeRef{{Scope: memory.ScopeGlobal}}, nil
+	case "projects":
+		for _, ref := range defaults {
+			if ref.Scope == memory.ScopeProjects {
+				return []memory.ScopeRef{ref}, nil
+			}
+		}
+		return nil, fmt.Errorf("scope=projects needs a current project; use scope=all for every project")
+	case "sessions":
+		for _, ref := range defaults {
+			if ref.Scope == memory.ScopeSessions {
+				return []memory.ScopeRef{ref}, nil
+			}
+		}
+		return nil, fmt.Errorf("scope=sessions needs a current session; use scope=all for every session")
+	case "cc":
+		return []memory.ScopeRef{{Scope: memory.ScopeCC}}, nil
+	default:
+		return nil, fmt.Errorf("unknown scope %q (want auto, all, global, projects, sessions, or cc)", requested)
+	}
 }
 
 // formatMemoryResults renders ranked hits as a header line plus one line per

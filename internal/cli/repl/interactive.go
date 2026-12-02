@@ -304,6 +304,7 @@ func Run(opts Options) error {
 	maybeStartBackgroundDream(os.Stdout, dream.ResolveMemoryRoot(), cwd, opts.Dream)
 
 	writerHandedOff = true
+	run.ConfigureMemoryScopes(opts.Tools, cwd, header.ID)
 	return runREPL(os.Stdin, os.Stdout, replDeps{
 		store:      store,
 		writer:     writer,

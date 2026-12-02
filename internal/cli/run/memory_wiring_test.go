@@ -85,3 +85,23 @@ func TestTodoRemindersRegistersMemoryProvider(t *testing.T) {
 		t.Errorf("TodoReminders(nil) = %v, want nil", reg)
 	}
 }
+
+func TestConfigureMemoryScopes(t *testing.T) {
+	root := t.TempDir()
+	store, err := memory.Open(filepath.Join(root, "index.db"), root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tool := &agenttool.MemorySearchTool{Store: store}
+	ConfigureMemoryScopes([]agentcore.AgentTool{tool}, "/work/project-a", "session-1")
+	if len(tool.DefaultScopes) != 3 {
+		t.Fatalf("scopes = %+v, want global/project/session", tool.DefaultScopes)
+	}
+	if tool.DefaultScopes[1] != (memory.ScopeRef{Scope: memory.ScopeProjects, ScopeID: memory.ProjectID("/work/project-a")}) {
+		t.Fatalf("project scope = %+v", tool.DefaultScopes[1])
+	}
+	if tool.DefaultScopes[2] != (memory.ScopeRef{Scope: memory.ScopeSessions, ScopeID: "session-1"}) {
+		t.Fatalf("session scope = %+v", tool.DefaultScopes[2])
+	}
+}

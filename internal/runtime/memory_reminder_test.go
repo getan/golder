@@ -118,6 +118,30 @@ func TestMemoryReminderNoMatch(t *testing.T) {
 	}
 }
 
+func TestMemoryReminderRespectsScopes(t *testing.T) {
+	st := openMemoryStore(t, map[string]string{
+		filepath.Join("global", "user", "u1.md"):            "needle global note",
+		filepath.Join("projects", "other", "notes", "p.md"): "needle other project note",
+	})
+	p := &MemoryReminderProvider{
+		Store:      st,
+		Scopes:     []memory.ScopeRef{{Scope: memory.ScopeGlobal}},
+		MinUnits:   1,
+		MinOverlap: 0,
+		MaxChars:   800,
+	}
+	body, ok := p.Reminder(context.Background(), userMsgs("needle"))
+	if !ok {
+		t.Fatal("expected a scoped reminder")
+	}
+	if !strings.Contains(body, "u1.md") {
+		t.Fatalf("global scope missing from reminder: %q", body)
+	}
+	if strings.Contains(body, "other") || strings.Contains(body, "p.md") {
+		t.Fatalf("cross-project memory leaked into reminder: %q", body)
+	}
+}
+
 func TestMemoryReminderNilStore(t *testing.T) {
 	p := &MemoryReminderProvider{}
 	if _, ok := p.Reminder(context.Background(), userMsgs("anything")); ok {

@@ -11,6 +11,13 @@ const (
 	ScopeCC       Scope = "cc"
 )
 
+// ScopeRef identifies one exact memory scope. An empty ScopeID addresses the
+// global scope; project and session scopes carry their stable id.
+type ScopeRef struct {
+	Scope   Scope
+	ScopeID string
+}
+
 // Type identifies the semantic kind of a memory file.
 type Type string
 

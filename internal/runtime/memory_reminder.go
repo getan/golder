@@ -47,6 +47,9 @@ type MemoryReminderProvider struct {
 	// scope (e.g. the current project id) via SearchOptions.
 	Scope   string
 	ScopeID string
+	// Scopes is the local global+project+session retrieval policy. When set it
+	// takes precedence over Scope/ScopeID.
+	Scopes []memory.ScopeRef
 
 	// Disabled turns the reminder off without unwiring it: the shipped default
 	// (config.DefaultMemoryRecall is false), so the store and the memory_search
@@ -112,8 +115,7 @@ func (p *MemoryReminderProvider) Reminder(ctx context.Context, msgs agentcore.Me
 
 	reconcile := p.reconcileDue(time.Now())
 	results, err := p.Store.Search(query, memory.SearchOptions{
-		Scope:          p.Scope,
-		ScopeID:        p.ScopeID,
+		Scopes:         p.Scopes,
 		Limit:          limit,
 		ReconcileFirst: reconcile,
 	})
