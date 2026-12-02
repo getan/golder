@@ -131,11 +131,7 @@ func TestHeadlessPersistNoop(t *testing.T) {
 	}
 }
 
-// TestHeadlessPersistCompactionShrink verifies persist tolerates the context
-// being rebuilt to fewer messages than were on disk before the run (mid-run
-// compaction replaces agentCtx.Messages). The persisted cursor is clamped so
-// the tail slice stays in bounds rather than panicking.
-func TestHeadlessPersistCompactionShrink(t *testing.T) {
+func TestHeadlessResumeAfterCompaction(t *testing.T) {
 	t.Setenv("GOLDER_HOME", t.TempDir())
 	_, hs, err := openHeadlessSession("", "m", "p", "s", runtime.PromptInputs{})
 	if err != nil {
@@ -149,14 +145,26 @@ func TestHeadlessPersistCompactionShrink(t *testing.T) {
 	if hs.persisted != 4 {
 		t.Fatalf("cursor = %d, want 4", hs.persisted)
 	}
-	// Simulate compaction: the context is rebuilt to fewer messages than the
-	// cursor. persist must not panic on the out-of-range slice.
-	ctx.Messages = agentcore.MessageList{textAssistant("summary"), textUser("e")}
-	if err := hs.persist(ctx); err != nil {
-		t.Fatalf("persist after compaction shrink: %v", err)
+	// Headless may compact before its newly produced turn was ever saved.
+	ctx.Messages = append(ctx.Messages, textUser("e"), textAssistant("f"))
+	summary := agentcore.CompactionMessage{RoleField: agentcore.RoleCompaction, Summary: "summary", KeptCount: 2}
+	if err := hs.persistCompaction(ctx.Messages, summary); err != nil {
+		t.Fatal(err)
 	}
-	if hs.persisted != 2 {
-		t.Errorf("cursor after clamp = %d, want 2", hs.persisted)
+	ctx.Messages = agentcore.MessageList{summary, textUser("e"), textAssistant("f"), textUser("g")}
+	if err := hs.persist(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prior, resumed, err := openHeadlessSession(hs.header.ID, "m", "p", "s", runtime.PromptInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prior) != 4 || prior[0].Role() != agentcore.RoleCompaction || resumed.curLeaf != hs.curLeaf {
+		t.Fatalf("bad resumed window: %v", prior)
+	}
+	_, transcript, err := hs.store.LoadTranscript(hs.header.ID)
+	if err != nil || len(transcript) != 7 {
+		t.Fatalf("bad resumed transcript: %v, %v", transcript, err)
 	}
 }
 

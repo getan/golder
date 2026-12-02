@@ -55,7 +55,8 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`
+Keep each section concise. Preserve exact file paths, function names, and error messages.
+For persistent memory, preserve only relevant lookup references, not retrieved bodies or snippets. Do preserve constraints stated by the user in this conversation.`
 
 // updateSummarizationPrompt incorporates new messages into an existing summary
 // (pi's UPDATE_SUMMARIZATION_PROMPT).
@@ -96,7 +97,8 @@ Use this EXACT format:
 ## Critical Context
 - [Preserve important context, add new if needed]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`
+Keep each section concise. Preserve exact file paths, function names, and error messages.
+For persistent memory, preserve only relevant lookup references, not retrieved bodies or snippets. Do preserve constraints stated by the user in this conversation.`
 
 // FileOperations accumulates the file paths a compaction range touched, split
 // by access kind. Mirrors pi's FileOperations.
@@ -274,6 +276,10 @@ func serializeConversation(msgs []agentcore.Message) string {
 				parts = append(parts, "[Assistant tool calls]: "+strings.Join(toolCalls, "; "))
 			}
 		case agentcore.ToolResultMessage:
+			if m.ToolName == "memory_core" || m.ToolName == "memory_search" {
+				parts = append(parts, "[Tool result]: "+m.ToolName+" output omitted; use the lookup above again only if needed.")
+				continue
+			}
 			if s := textOf(m.Content); s != "" {
 				parts = append(parts, "[Tool result]: "+truncateForSummary(s, toolResultMaxChars))
 			}

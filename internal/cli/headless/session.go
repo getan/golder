@@ -143,14 +143,8 @@ func openHeadlessSessionWithWriter(resumeID, model, providerName, sysPrompt stri
 			writer.Release()
 			return nil, headlessSession{}, err
 		}
-		msgs := make(agentcore.MessageList, len(entries))
-		for i, e := range entries {
-			msgs[i] = e.Message
-		}
-		curLeaf := ""
-		if len(entries) > 0 {
-			curLeaf = entries[len(entries)-1].ID
-		}
+		curLeaf := session.LatestLeaf(entries)
+		msgs := session.ContextMessages(session.PathToLeaf(entries, curLeaf))
 		// The stored prompt's guide and environment are recomputed from this
 		// binary; the session's own user-authored inputs are carried over. The
 		// header keeps its original SystemPrompt (it records what the session was
@@ -208,25 +202,28 @@ func headlessCwd() string {
 // It is a no-op when the run produced nothing new. Errors are returned for the
 // caller to surface; the run's output has already been emitted regardless.
 func (hs *headlessSession) persist(agentCtx *agentcore.AgentContext) error {
-	// Compaction can rebuild agentCtx.Messages to fewer entries than were on disk
-	// before the run (loop.go maybeAutoCompact replaces the slice). Clamp the
-	// cursor so the tail slice stays in bounds; when the context shrank there is
-	// nothing new to append past what compaction kept.
-	if hs.persisted > len(agentCtx.Messages) {
-		hs.persisted = len(agentCtx.Messages)
-	}
-	tail := agentCtx.Messages[hs.persisted:]
-	if len(tail) == 0 {
-		return nil
-	}
-	// Refresh the header with the model/provider the run actually used so a
-	// resumed session's metadata is not written back stale (matching the REPL).
-	hs.header.Model = hs.model
-	hs.header.Provider = hs.provider
-	hs.header.UpdatedAt = time.Now().UTC()
-	if _, err := hs.store.AppendBranch(hs.header, hs.curLeaf, tail); err != nil {
+	leaf, err := cli.PersistTail(hs.store, hs.liveHeader(), hs.curLeaf, hs.persisted, agentCtx.Messages)
+	if err != nil {
 		return err
 	}
+	hs.curLeaf = leaf
 	hs.persisted = len(agentCtx.Messages)
 	return nil
+}
+
+func (hs *headlessSession) persistCompaction(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+	leaf, err := cli.PersistCompactionTail(hs.store, hs.liveHeader(), hs.curLeaf, hs.persisted, before, summary)
+	if err != nil {
+		return err
+	}
+	hs.curLeaf = leaf
+	hs.persisted = summary.KeptCount + 1
+	return nil
+}
+
+func (hs *headlessSession) liveHeader() session.SessionHeader {
+	h := hs.header
+	h.Model = hs.model
+	h.Provider = hs.provider
+	return h
 }

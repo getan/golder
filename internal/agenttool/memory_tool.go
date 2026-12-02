@@ -58,8 +58,11 @@ func (t *MemorySearchTool) Name() string { return "memory_search" }
 func (t *MemorySearchTool) Description() string {
 	return "Search the persistent memory library by relevance (BM25 full-text) " +
 		"and return ranked snippets from previously saved notes, checkpoints, and " +
-		"references. Use it to recall context from earlier sessions before " +
-		"answering or acting. An unscoped search covers global, the current project " +
+		"references. Use only when the user asks to recall something or when a specific " +
+		"missing fact from an earlier session matters. Do not search routinely. For " +
+		"project history prefer scope=projects; use scope=sessions for this session. " +
+		"Search global memory only when a cross-project fact or preference is relevant. " +
+		"An unscoped search covers global, the current project " +
 		"and the current session; scope=all explicitly searches every indexed scope. " +
 		"Optional filters: scope (auto|all|global|projects|sessions|cc), " +
 		"type (user|feedback|project|reference|checkpoint|progress|notes|free), and " +

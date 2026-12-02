@@ -28,10 +28,10 @@ func (t *MemoryCoreTool) Name() string { return "memory_core" }
 
 func (t *MemoryCoreTool) Description() string {
 	return "Lazily inspect small durable core-memory blocks (global preferences, " +
-		"constraints, and current-project facts). Core content is NOT injected into " +
-		"the prompt. Use action=list first; it returns only block names and short " +
-		"descriptions. Use action=read with a listed name only when that block is " +
-		"needed. Only global and the current project are visible."
+		"constraints, and current-project facts). Call only when a relevant preference " +
+		"or project fact is needed, not at routine task startup. Use action=list to " +
+		"discover names and short descriptions, then action=read for the one block " +
+		"you need. Only global and the current project are visible."
 }
 
 func (t *MemoryCoreTool) Schema() json.RawMessage {

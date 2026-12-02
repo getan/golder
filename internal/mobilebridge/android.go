@@ -116,9 +116,10 @@ func NewAndroidSession(cfg Config) (Backend, error) {
 	var header session.SessionHeader
 	var lock *session.WriterLock
 	var history agentcore.MessageList
+	var leaf string
 	if strings.TrimSpace(cfg.StateDir) != "" {
 		var openErr error
-		store, header, history, lock, openErr = openMobileStore(cfg)
+		store, header, history, leaf, lock, openErr = openMobileStore(cfg)
 		if openErr != nil {
 			if debug != nil {
 				_ = debug.Close()
@@ -148,24 +149,26 @@ func NewAndroidSession(cfg Config) (Backend, error) {
 	}
 	backend := &androidBackend{
 		tools: toolset, debug: debug, store: store, header: header, lock: lock,
+		leaf: leaf, persisted: len(history),
 	}
 	agent, err := mobileagent.New(mobileagent.Config{
-		Workspace:     cfg.Workspace,
-		Model:         cfg.Model,
-		Provider:      name,
-		Stream:        streamFn,
-		GetAPIKey:     credentials.GetAPIKey,
-		SystemPrompt:  prompt,
-		History:       history,
-		Batch:         toolset.Batch,
-		ContextWindow: contextWindow,
-		Compaction:    compaction.DefaultCompactionSettings,
-		ObserveEvent:  observe,
-		ThinkingLevel: agentcore.ThinkingLevel(cfg.ThinkingLevel),
-		Permissions:   permissionState,
-		Checkpoint:    func(_ context.Context, agentCtx *agentcore.AgentContext, _ bool) { backend.save(agentCtx.Messages) },
-		OnRunEnd:      backend.save,
-		SessionID:     sessionID,
+		Workspace:         cfg.Workspace,
+		Model:             cfg.Model,
+		Provider:          name,
+		Stream:            streamFn,
+		GetAPIKey:         credentials.GetAPIKey,
+		SystemPrompt:      prompt,
+		History:           history,
+		Batch:             toolset.Batch,
+		ContextWindow:     contextWindow,
+		Compaction:        compaction.DefaultCompactionSettings,
+		ObserveEvent:      observe,
+		ThinkingLevel:     agentcore.ThinkingLevel(cfg.ThinkingLevel),
+		Permissions:       permissionState,
+		Checkpoint:        func(_ context.Context, agentCtx *agentcore.AgentContext, _ bool) { backend.save(agentCtx.Messages) },
+		PersistCompaction: backend.persistCompaction,
+		OnRunEnd:          backend.save,
+		SessionID:         sessionID,
 	})
 	if err != nil {
 		if debug != nil {
@@ -189,6 +192,8 @@ type androidBackend struct {
 	header    session.SessionHeader
 	lock      *session.WriterLock
 	persistMu sync.Mutex
+	leaf      string
+	persisted int
 }
 
 func (b *androidBackend) Start(prompt string) error        { return b.agent.Start(prompt) }
@@ -214,19 +219,42 @@ func (b *androidBackend) Close() error {
 	return err
 }
 
-// save rewrites the session atomically. The initial implementation trades
-// write amplification for a simple, crash-safe persistence boundary; callers
-// see the same JSONL schema as the CLI.
+// save extends the transcript without copying the model's historical window.
 func (b *androidBackend) save(msgs agentcore.MessageList) {
 	if b.store == nil {
 		return
 	}
 	b.persistMu.Lock()
 	defer b.persistMu.Unlock()
-	b.header.UpdatedAt = time.Now().UTC()
-	if err := b.store.Save(b.header, withoutAndroidUseImages(msgs)); err != nil && b.debug != nil {
-		fmt.Fprintf(b.debug, "persist_error=%v\n", err)
+	if b.persisted >= len(msgs) {
+		return
 	}
+	b.header.UpdatedAt = time.Now().UTC()
+	leaf, err := b.store.AppendBranch(b.header, b.leaf, withoutAndroidUseImages(msgs[b.persisted:]))
+	if err != nil {
+		if b.debug != nil {
+			fmt.Fprintf(b.debug, "persist_error=%v\n", err)
+		}
+		return
+	}
+	b.leaf, b.persisted = leaf, len(msgs)
+}
+
+func (b *androidBackend) persistCompaction(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+	if b.store == nil {
+		return nil
+	}
+	b.persistMu.Lock()
+	defer b.persistMu.Unlock()
+	if b.persisted > len(before) {
+		return fmt.Errorf("mobilebridge: compaction cursor does not match the live context")
+	}
+	b.header.UpdatedAt = time.Now().UTC()
+	leaf, err := b.store.AppendCompaction(b.header, b.leaf, b.persisted, withoutAndroidUseImages(before[b.persisted:]), summary)
+	if err == nil {
+		b.leaf, b.persisted = leaf, summary.KeptCount+1
+	}
+	return err
 }
 
 func gitNeedsNetwork(raw json.RawMessage) bool {
@@ -244,49 +272,42 @@ func gitNeedsNetwork(raw json.RawMessage) bool {
 	}
 }
 
-func openMobileStore(cfg Config) (*session.Store, session.SessionHeader, agentcore.MessageList, *session.WriterLock, error) {
+func openMobileStore(cfg Config) (*session.Store, session.SessionHeader, agentcore.MessageList, string, *session.WriterLock, error) {
 	store, err := session.NewStore(filepath.Join(cfg.StateDir, "sessions"))
 	if err != nil {
-		return nil, session.SessionHeader{}, nil, nil, fmt.Errorf("mobilebridge: session store: %w", err)
+		return nil, session.SessionHeader{}, nil, "", nil, fmt.Errorf("mobilebridge: session store: %w", err)
 	}
 	id := strings.TrimSpace(cfg.SessionID)
 	if id == "" {
 		id = session.NewID(time.Now())
 	}
 	if err := session.ValidateID(id); err != nil {
-		return nil, session.SessionHeader{}, nil, nil, err
+		return nil, session.SessionHeader{}, nil, "", nil, err
 	}
 	lock, err := store.AcquireWriter(id, "Golder Android")
 	if err != nil {
-		return nil, session.SessionHeader{}, nil, nil, err
+		return nil, session.SessionHeader{}, nil, "", nil, err
 	}
 	header := session.SessionHeader{
 		ID: id, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 		Model: cfg.Model, Cwd: cfg.Workspace,
 	}
 	var history agentcore.MessageList
+	var leaf string
 	path := filepath.Join(store.Dir(), session.FileName(id))
 	if _, statErr := os.Stat(path); statErr == nil {
-		loaded, messages, loadErr := store.Load(id)
+		loaded, entries, loadErr := store.LoadEntries(id)
 		if loadErr != nil {
 			lock.Release()
-			return nil, session.SessionHeader{}, nil, nil, fmt.Errorf("mobilebridge: load session: %w", loadErr)
+			return nil, session.SessionHeader{}, nil, "", nil, fmt.Errorf("mobilebridge: load session: %w", loadErr)
 		}
-		header, history = loaded, messages
-		// An older build could have saved megabytes of screenshots, which stalls
-		// the next request. Drop them and rewrite the file once.
-		if hasAndroidUseImages(history) {
-			history = withoutAndroidUseImages(history)
-			if err := store.Save(header, history); err != nil {
-				lock.Release()
-				return nil, session.SessionHeader{}, nil, nil, fmt.Errorf("mobilebridge: trim screenshots: %w", err)
-			}
-		}
+		header, leaf = loaded, session.LatestLeaf(entries)
+		history = withoutAndroidUseImages(session.ContextMessages(session.PathToLeaf(entries, leaf)))
 	} else if !os.IsNotExist(statErr) {
 		lock.Release()
-		return nil, session.SessionHeader{}, nil, nil, fmt.Errorf("mobilebridge: session file: %w", statErr)
+		return nil, session.SessionHeader{}, nil, "", nil, fmt.Errorf("mobilebridge: session file: %w", statErr)
 	}
-	return store, header, history, lock, nil
+	return store, header, history, leaf, lock, nil
 }
 
 // debugObserver writes only event types and terminal diagnostics. It must not

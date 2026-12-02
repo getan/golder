@@ -142,6 +142,28 @@ func TestMemoryReminderRespectsScopes(t *testing.T) {
 	}
 }
 
+func TestMemoryReminderLeavesCheckpointForExplicitSearch(t *testing.T) {
+	st := openMemoryStore(t, map[string]string{
+		filepath.Join("sessions", "current", "checkpoint.md"): "rollover checkpoint migration details",
+	})
+	scopes := memory.DefaultScopes("", "current")
+	p := &MemoryReminderProvider{Store: st, Scopes: scopes}
+	if body, ok := p.Reminder(context.Background(), userMsgs("rollover migration")); ok {
+		t.Fatalf("checkpoint was injected again: %q", body)
+	}
+	hits, err := st.Search("rollover migration", memory.SearchOptions{Scopes: scopes, Type: string(memory.TypeCheckpoint)})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("checkpoint not available to explicit search: %v, %v", hits, err)
+	}
+	// Already-indexed files may still have the old free classification.
+	if _, err := st.DB().Exec(`UPDATE memory_index SET type = 'free'`); err != nil {
+		t.Fatal(err)
+	}
+	if body, ok := p.Reminder(context.Background(), userMsgs("rollover migration")); ok {
+		t.Fatalf("legacy checkpoint was injected again: %q", body)
+	}
+}
+
 func TestMemoryReminderNilStore(t *testing.T) {
 	p := &MemoryReminderProvider{}
 	if _, ok := p.Reminder(context.Background(), userMsgs("anything")); ok {

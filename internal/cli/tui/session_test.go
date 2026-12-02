@@ -233,10 +233,8 @@ func TestFreshSessionPersists(t *testing.T) {
 	}
 }
 
-// TestPersistAfterCompaction reproduces the crash where an automatic compaction
-// shrinks agentCtx.Messages below the persisted cursor: an incremental
-// Messages[persisted:] would panic with a slice-bounds error. persist() must
-// instead re-save the flattened context and reset the cursor to the new length.
+// TestPersistAfterCompaction checks that resume separates the visible history
+// from the model window and that the next save appends to the marker.
 func TestPersistAfterCompaction(t *testing.T) {
 	store := newTestStore(t)
 	s, _, err := newRunSessionWithStore(store, Options{Model: "m", ProviderName: "p"})
@@ -258,39 +256,31 @@ func TestPersistAfterCompaction(t *testing.T) {
 		t.Fatalf("persisted = %d, want 8 before compaction", s.persisted)
 	}
 
-	// Simulate the run loop compacting: Messages is rewritten to a shorter
-	// summary + tail (here just a 2-message tail), and the loop signalled it via
-	// compactionMsg (which sets s.compacted).
-	s.agentCtx.Messages = agentcore.MessageList{
-		agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("recent q")}},
-		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewTextContent("recent a")}},
+	oldLeaf := s.curLeaf
+	before := s.agentCtx.Messages
+	summary := agentcore.CompactionMessage{RoleField: agentcore.RoleCompaction, Summary: "summary", KeptCount: 2}
+	if err := s.buildConfig(nil).PersistCompaction(before, summary); err != nil {
+		t.Fatal(err)
 	}
-	s.compacted = true
-
-	if err := s.persist(); err != nil {
-		t.Fatalf("persist after compaction: %v", err)
-	}
-	if s.compacted {
-		t.Error("compacted flag should be cleared after persist")
-	}
-	if s.persisted != 2 {
-		t.Errorf("persisted = %d, want 2 (the compacted length)", s.persisted)
-	}
-
-	_, msgs, err := store.Load(s.header.ID)
+	resumed, transcript, err := newRunSessionWithStore(store, Options{ResumeID: s.header.ID, Model: "m", ProviderName: "p"})
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	if len(msgs) != 2 {
-		t.Fatalf("persisted messages = %d, want 2 (flattened compacted context)", len(msgs))
+	if len(transcript) != 8 || len(resumed.agentCtx.Messages) != 3 || resumed.persisted != 3 {
+		t.Fatalf("resume: transcript=%d model=%d persisted=%d", len(transcript), len(resumed.agentCtx.Messages), resumed.persisted)
+	}
+	resumed.agentCtx.Messages = append(resumed.agentCtx.Messages, userMsg("after compaction"))
+	if err := resumed.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if history, ok := resumed.rewindConversation(oldLeaf); !ok || len(history) != 8 || len(resumed.agentCtx.Messages) != 8 {
+		t.Fatalf("pre-compaction leaf no longer rewinds correctly: %v, %d messages", ok, len(history))
 	}
 }
 
 // TestCheckpointMidRunPersistsTurn covers the mid-run checkpoint hook the run
 // loop calls at turn boundaries: a save lands with the messages produced so
-// far, advances the branch cursor, no-ops when nothing new arrived, and
-// re-saves linearly when flagged for a compaction rebase. This is what keeps a
-// crash from discarding a long session that never reached run end.
+// far, advances the branch cursor, and no-ops when nothing new arrived.
 func TestCheckpointMidRunPersistsTurn(t *testing.T) {
 	store := newTestStore(t)
 	s, _, err := newRunSessionWithStore(store, Options{Model: "m", ProviderName: "p"})
@@ -316,33 +306,12 @@ func TestCheckpointMidRunPersistsTurn(t *testing.T) {
 	if s.persisted != 2 || s.curLeaf == "" {
 		t.Fatalf("persisted = %d curLeaf = %q, want 2 and a leaf", s.persisted, s.curLeaf)
 	}
-	if s.compacted {
-		t.Error("compacted flag must stay clear on an incremental checkpoint")
-	}
-
 	// A checkpoint with nothing new is a no-op: the branch (and its entry ids)
 	// must not be rewritten.
 	leaf := s.curLeaf
 	s.checkpointMidRun(ctx, s.agentCtx, false)
 	if s.curLeaf != leaf {
 		t.Errorf("no-op checkpoint changed the leaf: %q -> %q", leaf, s.curLeaf)
-	}
-
-	// A compaction rebase rewrites the context and must re-save linearly.
-	s.agentCtx.Messages = agentcore.MessageList{userMsg("summary tail")}
-	s.checkpointMidRun(ctx, s.agentCtx, true)
-	if s.persisted != 1 {
-		t.Errorf("persisted = %d, want 1 after the rebase", s.persisted)
-	}
-	if s.compacted {
-		t.Error("compacted flag should be cleared by the rebase save")
-	}
-	_, msgs, err = store.Load(s.header.ID)
-	if err != nil {
-		t.Fatalf("Load after rebase: %v", err)
-	}
-	if len(msgs) != 1 {
-		t.Fatalf("persisted messages = %d, want 1 (flattened rebase)", len(msgs))
 	}
 }
 
@@ -358,8 +327,9 @@ func TestSideRunConfigDisablesCheckpoint(t *testing.T) {
 	if s.buildConfig(nil).Checkpoint == nil {
 		t.Error("normal runs must carry the mid-run checkpoint hook")
 	}
-	if s.sideRunConfig(nil).Checkpoint != nil {
-		t.Error("/btw side runs must not checkpoint to disk")
+	s.memoryRoot = t.TempDir()
+	if cfg := s.sideRunConfig(nil); cfg.Checkpoint != nil || cfg.PersistCompaction != nil || cfg.MemoryRoot != "" {
+		t.Error("/btw side runs must not save a transcript marker or a memory checkpoint")
 	}
 }
 

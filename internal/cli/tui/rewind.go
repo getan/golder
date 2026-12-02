@@ -85,12 +85,9 @@ func (s *runSession) rewindConversation(leafID string) ([]agentcore.Message, boo
 	if len(path) == 0 {
 		return nil, false
 	}
-	msgs := make(agentcore.MessageList, len(path))
-	for i, e := range path {
-		msgs[i] = e.Message
-	}
+	msgs := session.ContextMessages(path)
 	s.agentCtx.Messages = msgs
 	s.curLeaf = leafID
 	s.persisted = len(msgs)
-	return msgs, true
+	return session.TranscriptMessages(path), true
 }

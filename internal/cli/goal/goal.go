@@ -28,6 +28,7 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli"
+	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/compactionlog"
 	"github.com/getan/golder/internal/hooks"
@@ -220,8 +221,12 @@ func runGoalLoop(setCancel func(context.CancelFunc), out io.Writer, host cli.Hos
 		},
 		Reminders:           reminders,
 		SessionID:           host.HookDeps().SessionID,
+		MemoryRoot:          run.MemoryRootFromTools(host.AgentCtx().Tools),
 		GetFollowUpMessages: FollowUp(host),
 		CompactionLog:       compactionlog.Log,
+		PersistCompaction: func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+			return cli.PersistCompaction(host, before, summary)
+		},
 	}
 
 	// The session's gates and hook seams, from the one assembly point: the goal

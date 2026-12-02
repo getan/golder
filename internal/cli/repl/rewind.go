@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli"
 	"github.com/getan/golder/internal/session"
@@ -114,10 +113,7 @@ func rewindConversation(out io.Writer, deps *replDeps, leafID string) bool {
 		fmt.Fprintf(out, "golder: restore point's conversation node is no longer in the tree; files were restored but the conversation was left unchanged\n")
 		return false
 	}
-	msgs := make(agentcore.MessageList, len(path))
-	for i, e := range path {
-		msgs[i] = e.Message
-	}
+	msgs := session.ContextMessages(path)
 	deps.agentCtx.Messages = msgs
 	deps.curLeaf = leafID
 	deps.persisted = len(msgs)

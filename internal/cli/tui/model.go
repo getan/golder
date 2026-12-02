@@ -1791,9 +1791,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.transcript.addNotice("Context compaction failed: "+msg.err+" (context left unchanged)", true)
 			return m, m.pumpNext()
 		}
-		if m.session != nil {
-			m.session.markCompacted()
-		}
 		// An announcement, not an aside: auto-compaction rewrote the
 		// conversation the model reasons over, which is the same order of event
 		// as a gate approving a call — and it was previously the one such event
@@ -1805,8 +1802,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case rebuildDoneMsg:
 		// A manual /compact finished: clear the pinned spinner (no run is
 		// pumping, so stop it and drop out of the running state) and report the
-		// outcome. The op already applied its context change and set
-		// session.compacted on success.
+		// outcome. The op already persisted and applied its context change.
 		m.spinner.unpin()
 		m.spinner.stop()
 		m.running = false
@@ -3157,7 +3153,7 @@ func (m Model) runImport(line string) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 	}
-	m.reseedTranscript(fmt.Sprintf("Imported session %s from %s (%d messages).", m.session.header.ID, path, len(msgs)))
+	m.reseedTranscript(msgs, fmt.Sprintf("Imported session %s from %s (%d messages).", m.session.header.ID, path, len(msgs)))
 	return m, nil
 }
 
@@ -3184,7 +3180,7 @@ func (m Model) runClone(line string) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 	}
-	m.reseedTranscript(fmt.Sprintf("Cloned session %s → %s (%d messages).", prev, m.session.header.ID, len(msgs)))
+	m.reseedTranscript(msgs, fmt.Sprintf("Cloned session %s → %s (%d messages).", prev, m.session.header.ID, len(msgs)))
 	return m, nil
 }
 
@@ -3249,7 +3245,7 @@ func (m Model) runFork(line string) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 	}
-	m.reseedTranscript(fmt.Sprintf("Forked session %s → %s (%d messages).", prev, m.session.header.ID, len(msgs)))
+	m.reseedTranscript(msgs, fmt.Sprintf("Forked session %s → %s (%d messages).", prev, m.session.header.ID, len(msgs)))
 	return m, nil
 }
 
@@ -3314,7 +3310,7 @@ func (m Model) runTree(line string) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 	}
-	m.reseedTranscript(fmt.Sprintf("Switched to branch at node %d (%d messages).", n, len(msgs)))
+	m.reseedTranscript(msgs, fmt.Sprintf("Switched to branch at node %d (%d messages).", n, len(msgs)))
 	return m, nil
 }
 
@@ -3402,7 +3398,7 @@ func (m Model) runRewind(line string) (tea.Model, tea.Cmd) {
 	m.clearSelection()
 	m.addSessionBanner(logoFrames)
 	seedTranscript(&m.transcript, msgs)
-	m.refreshContextUsage(msgs)
+	m.refreshContextUsage(m.session.agentCtx.Messages)
 	m.transcript.addSystem(notice)
 	m.logoRunning = false
 	m.relayout()
@@ -3537,16 +3533,16 @@ func (m Model) runGoal(line string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.tickSpinner())
 }
 
-// reseedTranscript rebuilds the transcript from the freshly adopted session
-// context: the banner, the historical turns, and a one-line notice. The banner
+// reseedTranscript rebuilds the display from the freshly adopted branch's raw
+// history, not the model window: the banner, turns, and a one-line notice. The banner
 // is drawn from the live config and the bar is republished with it, so a
 // session adopted mid-flight (/clone, /fork, /import, a branch switch) is
 // described by the same provider/model the next turn will run on.
-func (m *Model) reseedTranscript(notice string) {
+func (m *Model) reseedTranscript(history []agentcore.Message, notice string) {
 	m.transcript.reset()
 	m.clearSelection()
 	m.addSessionBanner(logoFrames)
-	seedTranscript(&m.transcript, m.session.agentCtx.Messages)
+	seedTranscript(&m.transcript, history)
 	m.syncLiveDisplay()
 	m.transcript.addSystem(notice)
 	m.logoRunning = false

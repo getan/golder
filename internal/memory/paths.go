@@ -99,6 +99,9 @@ func parsePath(root, absPath string) (*Locator, bool) {
 	if len(rest) >= 2 {
 		// rest = <type>/.../<file>.md — the first segment names the type.
 		typ = typeFromDir(rest[0])
+	} else if scope == ScopeSessions && rest[0] == "checkpoint.md" {
+		// The runtime writes this file directly under the session ID.
+		typ = TypeCheckpoint
 	}
 
 	return &Locator{

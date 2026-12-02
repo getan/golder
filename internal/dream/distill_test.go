@@ -22,7 +22,7 @@ type stubSessions struct {
 
 func (s *stubSessions) List() ([]session.SessionHeader, error) { return s.headers, nil }
 
-func (s *stubSessions) Load(id string) (session.SessionHeader, agentcore.MessageList, error) {
+func (s *stubSessions) LoadTranscript(id string) (session.SessionHeader, agentcore.MessageList, error) {
 	for _, h := range s.headers {
 		if h.ID == id {
 			return h, s.msgs[id], nil
@@ -121,6 +121,34 @@ func TestCollectTranscriptsRendersRoleTagged(t *testing.T) {
 	for _, want := range []string{"sess-abc", "user: I always use tabs", "assistant: noted"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("transcript missing %q\n---\n%s", want, got)
+		}
+	}
+}
+
+func TestCollectTranscriptsUsesRecentRawMessagesAfterCompaction(t *testing.T) {
+	proj := t.TempDir()
+	store, err := session.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := session.SessionHeader{ID: "long-session", Cwd: proj, UpdatedAt: time.Now().UTC()}
+	msgs := agentcore.MessageList{
+		userMsg(strings.Repeat("old transcript ", 100)),
+		userMsg("recent user decision"),
+		agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolName: "memory_core", Content: agentcore.ContentList{agentcore.NewTextContent("prior memory body")}},
+		asstMsg("recent reply"),
+	}
+	marker := agentcore.CompactionMessage{RoleField: agentcore.RoleCompaction, Summary: "generated compact summary", KeptCount: 1}
+	if _, err := store.AppendCompaction(h, "", 0, msgs, marker); err != nil {
+		t.Fatal(err)
+	}
+	got := collectTranscripts(store, State{}, proj, 1, 160)
+	if !strings.Contains(got, "recent user decision") || !strings.Contains(got, "recent reply") || len(got) > 160 {
+		t.Fatalf("did not retain recent messages within budget: %q", got)
+	}
+	for _, unwanted := range []string{"old transcript", "prior memory body", "generated compact summary"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("unexpected %q in distillation input: %q", unwanted, got)
 		}
 	}
 }

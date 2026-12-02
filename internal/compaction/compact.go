@@ -8,9 +8,11 @@ package compaction
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/redact"
 )
 
 // CompactionDetails records the files touched in the compacted history, stored
@@ -40,6 +42,34 @@ type CompactionResult struct {
 	KeptCount int
 	// Details holds the file operations extracted from the compacted range.
 	Details CompactionDetails
+}
+
+// CompactContext updates a prior summary instead of silently dropping it when
+// summarizing a window that's already been compacted.
+func CompactContext(ctx context.Context, stream provider.StreamFn, model provider.Model, msgs agentcore.MessageList, settings CompactionSettings, contextWindow int, cfg provider.StreamConfig) (*CompactionResult, error) {
+	previous := -1
+	var summary string
+	var details CompactionDetails
+	if len(msgs) > 0 {
+		if m, ok := msgs[0].(agentcore.CompactionMessage); ok {
+			previous = 0
+			summary = m.Summary
+			if json.Unmarshal(m.Details, &details) == nil {
+				summary = strings.TrimSuffix(summary, formatFileOperations(details.ReadFiles, details.ModifiedFiles))
+			}
+		}
+	}
+	if r := redact.Default(); r != nil {
+		msgs = r.Messages(redact.SeamCompaction, msgs)
+		summary = r.Text(redact.SeamCompaction, "", summary)
+	}
+	res, err := Compact(ctx, stream, model, msgs, settings, contextWindow, previous, &details, summary, cfg)
+	if res != nil {
+		if r := redact.Default(); r != nil {
+			res.Summary = r.Text(redact.SeamCompaction, "", res.Summary)
+		}
+	}
+	return res, err
 }
 
 // Compact prepares and generates a compaction over msgs. It cuts at

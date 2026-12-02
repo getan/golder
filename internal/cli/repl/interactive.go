@@ -163,24 +163,20 @@ func Run(opts Options) error {
 		}
 		// Interactive resume always appends a fresh user message before running,
 		// so a session that ended normally (trailing assistant reply) is resumable
-		// here. Load the raw session and rebuild the context directly.
+		// here. Restore the model window and the visible transcript separately.
 		h, entries, err := store.LoadEntries(opts.ResumeID)
 		if err != nil {
 			writer.Release()
 			return err
 		}
-		msgs := make(agentcore.MessageList, len(entries))
-		for i, e := range entries {
-			msgs[i] = e.Message
-		}
-		if len(entries) > 0 {
-			curLeaf = entries[len(entries)-1].ID
-		}
+		curLeaf = session.LatestLeaf(entries)
+		path := session.PathToLeaf(entries, curLeaf)
+		msgs := session.ContextMessages(path)
 		header = h
 		// The guide and environment are rebuilt from this binary; the session's
 		// own --system-prompt/--append-system-prompt inputs are carried over.
 		agentCtx = &agentcore.AgentContext{SystemPrompt: cli.ResumeSystemPrompt(h, opts.Prompt), Messages: msgs, Tools: opts.Tools}
-		history = msgs
+		history = session.TranscriptMessages(path)
 	} else {
 		agentCtx = &agentcore.AgentContext{SystemPrompt: opts.SysPrompt, Tools: opts.Tools}
 		header = session.SessionHeader{
@@ -323,7 +319,7 @@ func Run(opts Options) error {
 		in:         reader,
 		confirmMu:  &sync.Mutex{},
 		curLeaf:    curLeaf,
-		persisted:  len(history),
+		persisted:  len(agentCtx.Messages),
 		memoryRoot: run.MemoryRootFromTools(opts.Tools),
 		memstore:   run.MemoryStoreFromTools(opts.Tools),
 		snap:       run.SnapshotRecorderFromTools(opts.Tools),

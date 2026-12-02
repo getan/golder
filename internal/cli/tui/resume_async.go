@@ -84,7 +84,7 @@ func (m Model) finishResume(msg resumeLoadedMsg) (tea.Model, tea.Cmd) {
 	m.clearSelection()
 	m.addSessionBanner(logoFrames)
 	seedTranscript(&m.transcript, msgs)
-	m.refreshContextUsage(msgs)
+	m.refreshContextUsage(m.session.agentCtx.Messages)
 	m.transcript.addSystem(fmt.Sprintf("Resumed session %s (%s).", msg.id, m.live.Model))
 	if msg.skipped > 0 {
 		m.transcript.addSystem(fmt.Sprintf(

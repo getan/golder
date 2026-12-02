@@ -235,6 +235,34 @@ func TestCompactRebuildsContext(t *testing.T) {
 	}
 }
 
+func TestCompactContextUpdatesPriorSummaryWithoutCopyingMemoryBodies(t *testing.T) {
+	var captured provider.LlmContext
+	stream := fakeStreamFn(assistantText("updated"), &captured)
+	msgs := agentcore.MessageList{
+		agentcore.CompactionMessage{RoleField: agentcore.RoleCompaction, Summary: "prior decision", Details: []byte(`{"modifiedFiles":["old.go"]}`)},
+		userMsg("Don't change public APIs"),
+		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{
+			agentcore.NewToolCallContent("mem-1", "memory_core", []byte(`{"action":"read","name":"global/preference"}`)),
+		}},
+		agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolName: "memory_core", ToolCallID: "mem-1", Content: agentcore.ContentList{agentcore.NewTextContent("unrelated memory body")}},
+		bigUser(100),
+		assistantMsg("recent", nil, ""),
+	}
+	res, err := CompactContext(context.Background(), stream, provider.Model{ID: "m"}, msgs, CompactionSettings{ReserveTokens: 1000, KeepRecentTokens: 50}, 0, provider.StreamConfig{})
+	if err != nil || res == nil {
+		t.Fatalf("CompactContext: %v, %v", res, err)
+	}
+	prompt := textOf(captured.Messages[0].(agentcore.UserMessage).Content)
+	for _, want := range []string{"<previous-summary>\nprior decision", "Don't change public APIs", "global/preference"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("summary prompt missing %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "unrelated memory body") || strings.Join(res.Details.ModifiedFiles, ",") != "old.go" {
+		t.Fatalf("memory copied or file metadata lost: %s; %+v", prompt, res.Details)
+	}
+}
+
 func TestCompactNothingToSummarize(t *testing.T) {
 	// prevCompactionIndex already at/after the cut -> nil result.
 	msgs := []agentcore.Message{userMsg("a"), assistantMsg("b", nil, "")}

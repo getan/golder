@@ -160,13 +160,6 @@ type runSession struct {
 	// from interleaving on the branch cursor and header.
 	persistMu sync.Mutex
 
-	// compacted is set when the run loop compacted the context (CompactionEvent):
-	// compaction rewrites Messages into a summary + recent tail, which both shrinks
-	// the slice below persisted (so an incremental Messages[persisted:] would panic)
-	// and invalidates the branch prefix. persist() honors this by re-saving the
-	// flattened context linearly and resetting the branch cursor, then clears it.
-	compacted bool
-
 	// cancelRun cancels the in-flight run's context; startRun sets it and the
 	// two-stage interrupt (Model.interruptFn → interrupt) calls it. It is nil
 	// before the first run and after a run is cancelled.
@@ -351,19 +344,15 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 			return nil, nil, err
 		}
 		diagtrace.Event("session", "resume loaded messages=%d duration=%s", len(entries), time.Since(step))
-		msgs := make(agentcore.MessageList, len(entries))
-		for i, e := range entries {
-			msgs[i] = e.Message
-		}
-		if len(entries) > 0 {
-			curLeaf = entries[len(entries)-1].ID
-		}
+		curLeaf = session.LatestLeaf(entries)
+		path := session.PathToLeaf(entries, curLeaf)
+		msgs := session.ContextMessages(path)
 		header = h
 		// The guide and environment are rebuilt from this binary; the session's
 		// own --system-prompt/--append-system-prompt inputs are carried over.
 		sysPrompt := cli.ResumeSystemPrompt(h, opts.Prompt)
 		agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: opts.Tools}
-		history = msgs
+		history = session.TranscriptMessages(path)
 	} else {
 		agentCtx = &agentcore.AgentContext{SystemPrompt: opts.SysPrompt, Tools: opts.Tools}
 		// Stamp the launch directory onto a fresh session (#526/#524) so the
@@ -432,7 +421,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		slash:           newSlashRegistry(opts, live),
 		telemetry:       cli.NewTelemetryHolder(),
 		curLeaf:         curLeaf,
-		persisted:       len(history),
+		persisted:       len(agentCtx.Messages),
 		memoryRoot:      run.MemoryRootFromTools(opts.Tools),
 		memstore:        run.MemoryStoreFromTools(opts.Tools),
 		perms:           opts.Permissions,
@@ -497,9 +486,9 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 	if s.trust == nil || s.trusted || s.trust.NearestTrustDecision(cwd).Found {
 		s.wireHooks(opts)
 	}
-	if len(history) > 0 && live.ContextWindow > 0 {
+	if len(agentCtx.Messages) > 0 && live.ContextWindow > 0 {
 		finish := diagtrace.Span("session", "initial_context_estimate")
-		s.initialContextTokens = compaction.EstimateContextTokens(history).Tokens
+		s.initialContextTokens = compaction.EstimateContextTokens(agentCtx.Messages).Tokens
 		s.initialContextKnown = true
 		finish()
 	}
@@ -641,6 +630,7 @@ func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
 	// whole session. /btw runs clear this again (a side thread never touches
 	// the main conversation or disk).
 	cfg.Checkpoint = s.checkpointMidRun
+	cfg.PersistCompaction = s.persistCompaction
 	return cfg
 }
 
@@ -748,10 +738,8 @@ func (s *runSession) lang() string {
 	return judge.ConversationLanguage(s.agentCtx.Messages)
 }
 
-// compact replaces the context with a fresh summarization checkpoint plus the
-// recent tail (the same force-a-new-summary flow as Codex's /compact). It
-// replaces agentCtx.Messages in place on success and flags compacted so persist()
-// re-saves the flattened context linearly. A failure leaves the context unchanged.
+// compact records a summary marker before replacing the model context with
+// the summary and retained tail. A failure leaves the context unchanged.
 func (s *runSession) compact(ctx context.Context) (string, error) {
 	msgs := s.agentCtx.Messages
 	settings := s.live.CompactionSettings()
@@ -765,16 +753,21 @@ func (s *runSession) compact(ctx context.Context) (string, error) {
 	if s.creds != nil {
 		scfg.APIKey = s.creds.GetAPIKey(context.Background(), s.live.ProviderName)
 	}
-	res, err := compaction.Compact(ctx, stream, model, msgs, settings, s.live.ContextWindow, -1, nil, "", scfg)
+	scfg.Extra = provider.WithSessionExtra(scfg.Extra, s.header.ID)
+	res, err := compaction.CompactContext(ctx, stream, model, msgs, settings, s.live.ContextWindow, scfg)
 	if err != nil {
 		return "", err
 	}
 	if res == nil {
 		return fmt.Sprintf("nothing to compact (%d tokens, %d messages)", before, len(msgs)), nil
 	}
-	rebuilt := res.RebuildContext(msgs, time.Now().UnixMilli())
+	rebuilt, err := runtime.CommitCompaction(ctx, msgs, res, &runtime.RunConfig{
+		SessionID: s.header.ID, MemoryRoot: s.memoryRoot, PersistCompaction: s.persistCompaction,
+	})
+	if err != nil {
+		return "", err
+	}
 	s.agentCtx.Messages = rebuilt
-	s.markCompacted()
 	after := compaction.EstimateContextTokens(rebuilt).Tokens
 	summarized := len(msgs) - (len(rebuilt) - 1)
 	return fmt.Sprintf("compacted: %d → %d tokens, summarized %d messages, kept %d",
@@ -848,6 +841,9 @@ func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
 		}
 		s.reminders = pc.Reminders
 	}
+	// Save the restore point's cursor before the prompt advances it.
+	s.preTurnLeaf = s.curLeaf
+	s.preTurnLabel = prompt
 	s.agentCtx.Messages = append(s.agentCtx.Messages, agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
 		Content:   content,
@@ -863,10 +859,6 @@ func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
 	// runEndMsg and the model returns to idle.
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancelRun = cancel
-	// Remember the branch cursor and prompt before the turn advances them, so
-	// run end can commit a rewind restore point for exactly this turn.
-	s.preTurnLeaf = s.curLeaf
-	s.preTurnLabel = prompt
 	// The multiplexer sees the same turn boundary the transcript does: golder
 	// took a prompt and is working on it.
 	s.hostTurnStart()
@@ -985,6 +977,8 @@ func (s *runSession) startBtwRun(question string) (chan tea.Msg, tea.Cmd) {
 func (s *runSession) sideRunConfig(ch chan tea.Msg) runtime.RunConfig {
 	cfg := s.buildConfig(ch)
 	cfg.Checkpoint = nil
+	cfg.PersistCompaction = nil
+	cfg.MemoryRoot = ""
 	return cfg
 }
 
@@ -1021,7 +1015,12 @@ func (s *runSession) persist() error {
 	defer diagtrace.Span("session", "persist")()
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
-	return s.persistLocked()
+	leaf, err := cli.PersistTail(s.store, s.persistHeader(), s.curLeaf, s.persisted, s.agentCtx.Messages)
+	if err == nil {
+		s.curLeaf = leaf
+		s.persisted = len(s.agentCtx.Messages)
+	}
+	return err
 }
 
 // mergePendingUserShell appends the passthrough records buffered while a run
@@ -1039,52 +1038,17 @@ func (s *runSession) mergePendingUserShell() {
 	s.pendingUserShell = nil
 }
 
-// persistLocked is persist's body. The caller must hold persistMu.
-func (s *runSession) persistLocked() error {
-	// A compaction during the run rewrote Messages into a summary + recent tail,
-	// so the append-a-tail branch model no longer holds: the prefix changed and
-	// the slice may be shorter than persisted. Re-save the flattened context
-	// linearly and reset the branch cursor to the new leaf, mirroring the REPL's
-	// /compact handling.
-	if s.compacted || s.persisted > len(s.agentCtx.Messages) {
-		s.header.UpdatedAt = time.Now().UTC()
-		s.header.Model = s.live.Model
-		s.header.Provider = s.live.ProviderName
-		if err := s.store.Save(s.header, s.agentCtx.Messages); err != nil {
-			return err
-		}
-		s.persisted = len(s.agentCtx.Messages)
-		s.curLeaf = ""
-		if _, entries, err := s.store.LoadEntries(s.header.ID); err == nil && len(entries) > 0 {
-			s.curLeaf = entries[len(entries)-1].ID
-		}
-		s.compacted = false
-		return nil
-	}
-	tail := s.agentCtx.Messages[s.persisted:]
-	if len(tail) == 0 {
-		return nil
-	}
-	s.header.UpdatedAt = time.Now().UTC()
-	s.header.Model = s.live.Model
-	s.header.Provider = s.live.ProviderName
-	leaf, err := s.store.AppendBranch(s.header, s.curLeaf, tail)
-	if err != nil {
-		return err
-	}
-	s.curLeaf = leaf
-	s.persisted = len(s.agentCtx.Messages)
-	return nil
+func (s *runSession) persistHeader() session.SessionHeader {
+	h := s.header
+	h.Model = s.live.Model
+	h.Provider = s.live.ProviderName
+	return h
 }
 
-// markCompacted records that the context was rewritten in place (auto-
-// compaction or a manual /compact): the next persist re-saves the flattened
-// conversation linearly instead of appending an incremental branch. Safe to
-// call from any goroutine.
-func (s *runSession) markCompacted() {
+func (s *runSession) persistCompaction(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
 	s.persistMu.Lock()
-	s.compacted = true
-	s.persistMu.Unlock()
+	defer s.persistMu.Unlock()
+	return cli.PersistCompaction(s, before, summary)
 }
 
 // checkpointMidRun is the RunConfig.Checkpoint hook: the run loop hands it the
@@ -1093,10 +1057,7 @@ func (s *runSession) markCompacted() {
 // is serialized against the tea goroutine's saves by persistMu. Failures are
 // deliberately silent — the run-end persist retries and reports them — because
 // a mid-run save must never interrupt the run.
-func (s *runSession) checkpointMidRun(_ context.Context, _ *agentcore.AgentContext, compacted bool) {
-	if compacted {
-		s.markCompacted()
-	}
+func (s *runSession) checkpointMidRun(_ context.Context, _ *agentcore.AgentContext, _ bool) {
 	_ = s.persist()
 }
 
@@ -1238,10 +1199,9 @@ func (s *runSession) adopt(h session.SessionHeader, entries []session.Entry) ([]
 			return nil, err
 		}
 	}
-	msgs := make(agentcore.MessageList, len(entries))
-	for i, e := range entries {
-		msgs[i] = e.Message
-	}
+	leaf := session.LatestLeaf(entries)
+	path := session.PathToLeaf(entries, leaf)
+	msgs := session.ContextMessages(path)
 	// Rebuilt from this binary, with the incoming session's user-authored inputs
 	// preserved (see cli.ResumeSystemPrompt) — a session resumed mid-flight gets
 	// the same treatment as one resumed at launch.
@@ -1258,22 +1218,20 @@ func (s *runSession) adopt(h session.SessionHeader, entries []session.Entry) ([]
 	}
 	s.agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: s.agentCtx.Tools}
 	s.persisted = len(msgs)
-	s.compacted = false
-	s.curLeaf = ""
-	if len(entries) > 0 {
-		s.curLeaf = entries[len(entries)-1].ID
-	}
+	s.curLeaf = leaf
 	// A side thread branched from another conversation is meaningless now.
 	s.lastBtw = nil
 	s.lastBtwBase = 0
 	s.hookDeps.SessionID = h.ID
+	run.ConfigureMemoryScopes(s.agentCtx.Tools, s.cwd, h.ID)
+	s.reminders = run.TodoReminders(s.agentCtx.Tools)
 	if err := agenttool.ConfigurePaneAgent(context.Background(), s.agentCtx.Tools, h.ID); err != nil {
 		fmt.Fprintf(os.Stderr, "golder: pane control registration unavailable after resume: %v\n", err)
 	}
 	// The pane now holds a different conversation: a host that resumed it would
 	// otherwise reopen the one this golder no longer runs.
 	s.hostStart()
-	return msgs, nil
+	return session.TranscriptMessages(path), nil
 }
 
 // importSession loads a JSONL export as a fresh session and adopts it, so the

@@ -116,6 +116,9 @@ func (p *MemoryReminderProvider) Reminder(ctx context.Context, msgs agentcore.Me
 	reconcile := p.reconcileDue(time.Now())
 	results, err := p.Store.Search(query, memory.SearchOptions{
 		Scopes:         p.Scopes,
+		Scope:          p.Scope,
+		ScopeID:        p.ScopeID,
+		SkipCheckpoint: true, // the JSONL marker already supplies the summary
 		Limit:          limit,
 		ReconcileFirst: reconcile,
 	})

@@ -31,9 +31,8 @@ import (
 // Checkpoint is a distilled summary of the conversation up to (and including)
 // Watermark. It is the in-memory form written to / read from checkpoint.md.
 type Checkpoint struct {
-	// Watermark is the message index the checkpoint summarizes up to: messages
-	// [0, Watermark) are collapsed into Summary. A resumed run replays only the
-	// tail after Watermark, prepending Summary as the collapsed context.
+	// Watermark is the cut point in the pre-compaction model window, not an
+	// index into the full transcript. Resume uses the JSONL marker instead.
 	Watermark int
 	// Summary is the distilled context (the Markdown body of checkpoint.md),
 	// produced by the summarization LLM call (see compaction.GenerateSummary).

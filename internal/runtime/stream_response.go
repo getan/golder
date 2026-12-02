@@ -76,6 +76,13 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 	if cfg.TransformContext != nil {
 		msgs = cfg.TransformContext(ctx, msgs)
 	}
+	// Repair interrupted tool calls on the request only. Synthetic results are
+	// inserted before later user messages without shifting the transcript cursor
+	// or fabricating a tool result in the archived conversation.
+	repaired := agentcore.AgentContext{Messages: msgs}
+	if repairDanglingToolCalls(&repaired) > 0 {
+		msgs = repaired.Messages
+	}
 	// Last-mile DLP: even if an ingestion seam was missed (a resumed session, a
 	// caller-built context, a compaction the runtime did not see), nothing
 	// credential-shaped reaches the provider. Clean text costs one linear scan.

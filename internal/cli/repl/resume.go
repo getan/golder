@@ -8,6 +8,8 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli"
+	"github.com/getan/golder/internal/cli/run"
+	"github.com/getan/golder/internal/session"
 )
 
 // runResume implements /resume: it swaps the active REPL session without
@@ -74,10 +76,9 @@ func runResume(out io.Writer, deps *replDeps, arg string) {
 		fmt.Fprintf(out, "resume: %v\n", err)
 		return
 	}
-	msgs := make(agentcore.MessageList, len(entries))
-	for i, e := range entries {
-		msgs[i] = e.Message
-	}
+	leaf := session.LatestLeaf(entries)
+	path := session.PathToLeaf(entries, leaf)
+	msgs := session.ContextMessages(path)
 	// The guide and environment are rebuilt from this binary; the incoming
 	// session's own user-authored inputs are carried over.
 	sysPrompt := cli.ResumeSystemPrompt(h, deps.prompt)
@@ -91,19 +92,22 @@ func runResume(out io.Writer, deps *replDeps, arg string) {
 	deps.replaceWriter(nextWriter)
 	deps.agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: deps.agentCtx.Tools}
 	deps.persisted = len(msgs)
-	deps.curLeaf = ""
-	if len(entries) > 0 {
-		deps.curLeaf = entries[len(entries)-1].ID
-	}
-	deps.hookDeps.SessionID = h.ID
+	deps.curLeaf = leaf
+	deps.refreshMemoryScopes()
 	if err := agenttool.ConfigurePaneAgent(context.Background(), deps.agentCtx.Tools, h.ID); err != nil {
 		fmt.Fprintf(out, "pane control registration unavailable after resume: %v\n", err)
 	}
-	replayTranscript(out, msgs)
+	replayTranscript(out, session.TranscriptMessages(path))
 	fmt.Fprintf(out, "Resumed session %s (%s).\n", id, deps.live.Model)
 	// The pane now holds a different conversation: a host that resumed it would
 	// otherwise reopen the one this golder no longer runs.
 	deps.hostStart()
+}
+
+func (deps *replDeps) refreshMemoryScopes() {
+	deps.hookDeps.SessionID = deps.header.ID
+	run.ConfigureMemoryScopes(deps.agentCtx.Tools, deps.cwd, deps.header.ID)
+	deps.reminders = run.TodoReminders(deps.agentCtx.Tools)
 }
 
 // resumeAllHint renders the flag that would widen this list, or "" when the

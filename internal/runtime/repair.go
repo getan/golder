@@ -1,11 +1,6 @@
 package runtime
 
-import (
-	"fmt"
-	"os"
-
-	"github.com/getan/golder/internal/agentcore"
-)
+import "github.com/getan/golder/internal/agentcore"
 
 // repairDanglingToolCalls answers every assistant tool call in the context
 // that has no matching tool result, and reports how many it fixed.
@@ -17,9 +12,8 @@ import (
 // rejected with "No tool output found for function call …", so the first
 // prompt after /resume fails before the model ever sees it.
 //
-// The repair runs at the head of every run: it is idempotent, and the
-// synthetic results become part of the context, so the next persist heals the
-// session file itself rather than patching every request forever.
+// The repair is idempotent and is applied to the provider request, not to the
+// durable transcript: no synthetic result should shift its persistence cursor.
 func repairDanglingToolCalls(agentCtx *agentcore.AgentContext) int {
 	answered := make(map[string]bool)
 	for _, m := range agentCtx.Messages {
@@ -29,9 +23,11 @@ func repairDanglingToolCalls(agentCtx *agentcore.AgentContext) int {
 	}
 
 	repaired := 0
-	out := make(agentcore.MessageList, 0, len(agentCtx.Messages))
-	for _, m := range agentCtx.Messages {
-		out = append(out, m)
+	var out agentcore.MessageList
+	for i, m := range agentCtx.Messages {
+		if out != nil {
+			out = append(out, m)
+		}
 		am, ok := m.(agentcore.AssistantMessage)
 		if !ok {
 			continue
@@ -44,6 +40,9 @@ func repairDanglingToolCalls(agentCtx *agentcore.AgentContext) int {
 			}
 			answered[c.ID] = true
 			repaired++
+			if out == nil {
+				out = append(make(agentcore.MessageList, 0, len(agentCtx.Messages)+1), agentCtx.Messages[:i+1]...)
+			}
 			out = append(out, agentcore.ToolResultMessage{
 				RoleField:  agentcore.RoleToolResult,
 				ToolCallID: c.ID,
@@ -59,13 +58,4 @@ func repairDanglingToolCalls(agentCtx *agentcore.AgentContext) int {
 		agentCtx.Messages = out
 	}
 	return repaired
-}
-
-// healResumedContext repairs a context loaded from disk and tells the user,
-// so a session saved by an interrupted run resumes cleanly instead of failing
-// the provider request.
-func healResumedContext(agentCtx *agentcore.AgentContext) {
-	if n := repairDanglingToolCalls(agentCtx); n > 0 {
-		fmt.Fprintf(os.Stderr, "golder: repaired %d unanswered tool call(s) from an earlier run\n", n)
-	}
 }

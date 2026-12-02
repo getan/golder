@@ -46,6 +46,9 @@ type SearchOptions struct {
 	// default of 0.15 is used when the field is left at its zero value; pass a
 	// negative value to explicitly disable the floor.
 	ScoreFloor float64
+	// SkipCheckpoint avoids automatically injecting a duplicate of the live
+	// conversation summary (including older indexes which classified it as free).
+	SkipCheckpoint bool
 }
 
 // defaultSearchLimit is the result count used when SearchOptions.Limit <= 0.
@@ -126,6 +129,9 @@ WHERE memory_fts MATCH ?`)
 	if opts.Type != "" {
 		sb.WriteString(" AND mi.type = ?")
 		args = append(args, opts.Type)
+	}
+	if opts.SkipCheckpoint {
+		sb.WriteString(` AND mi.type != 'checkpoint' AND NOT (mi.scope = 'sessions' AND (mi.path LIKE '%/checkpoint.md' OR mi.path LIKE '%\checkpoint.md'))`)
 	}
 	// bm25(): lower = better, so ascending order puts the best hit first.
 	sb.WriteString(" ORDER BY score ASC LIMIT ?")

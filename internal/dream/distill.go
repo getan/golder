@@ -54,7 +54,7 @@ var distillNewEntryTypes = map[string]struct{}{
 // it; tests inject a stub so no real session files (or LLM) are required.
 type SessionSource interface {
 	List() ([]session.SessionHeader, error)
-	Load(id string) (session.SessionHeader, agentcore.MessageList, error)
+	LoadTranscript(id string) (session.SessionHeader, agentcore.MessageList, error)
 }
 
 // resolveSessionStore opens the default session store, rooted the same way
@@ -152,17 +152,15 @@ func collectTranscripts(src SessionSource, state State, projectDir string, recen
 		if b.Len() >= budget {
 			break
 		}
-		_, msgs, err := src.Load(h.ID)
+		_, msgs, err := src.LoadTranscript(h.ID)
 		if err != nil {
 			continue
 		}
-		section := renderTranscript(h, msgs)
+		// Leave room for the separator. Budget the newest part of this branch
+		// so a long preserved history cannot crowd out later decisions.
+		section := renderTranscript(h, msgs, budget-b.Len()-1)
 		if section == "" {
 			continue
-		}
-		remaining := budget - b.Len()
-		if len(section) > remaining {
-			section = truncateBody(section, remaining)
 		}
 		b.WriteString(section)
 		b.WriteString("\n")
@@ -171,21 +169,24 @@ func collectTranscripts(src SessionSource, state State, projectDir string, recen
 }
 
 // renderTranscript renders one session's messages as a compact, role-tagged
-// transcript for the distiller. Tool-result bodies are included but bounded so a
-// single huge tool output cannot dominate the budget; empty messages are
-// skipped. The header line carries the session id and update time for context.
-func renderTranscript(h session.SessionHeader, msgs agentcore.MessageList) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("## Session %s (updated %s)\n", h.ID, h.UpdatedAt.UTC().Format("2006-01-02")))
-	wrote := false
-	for _, m := range msgs {
+// transcript for the distiller. Select from newest to oldest within the byte
+// budget, then render in chronological order. Do not distill memory lookups
+// back into memory.
+func renderTranscript(h session.SessionHeader, msgs agentcore.MessageList, budget int) string {
+	header := fmt.Sprintf("## Session %s (updated %s)\n", h.ID, h.UpdatedAt.UTC().Format("2006-01-02"))
+	remaining := budget - len(header)
+	var lines []string
+	for i := len(msgs) - 1; i >= 0 && remaining > 0; i-- {
 		var role, text string
-		switch mm := m.(type) {
+		switch mm := msgs[i].(type) {
 		case agentcore.UserMessage:
 			role, text = "user", agentcore.ContentToText(mm.Content)
 		case agentcore.AssistantMessage:
 			role, text = "assistant", agentcore.ContentToText(mm.Content)
 		case agentcore.ToolResultMessage:
+			if mm.ToolName == "memory_core" || mm.ToolName == "memory_search" {
+				continue
+			}
 			role, text = "tool", clip(agentcore.ContentToText(mm.Content), 500)
 		case agentcore.CompactionMessage:
 			role, text = "summary", mm.Summary
@@ -196,14 +197,25 @@ func renderTranscript(h session.SessionHeader, msgs agentcore.MessageList) strin
 		if text == "" {
 			continue
 		}
-		b.WriteString(role)
-		b.WriteString(": ")
-		b.WriteString(text)
-		b.WriteString("\n")
-		wrote = true
+		const ellipsis = "…"
+		room := remaining - len(role) - len(": \n")
+		if len(text) > room {
+			if len(lines) != 0 || room <= len(ellipsis) {
+				break
+			}
+			text = clip(text, room-len(ellipsis))
+		}
+		line := role + ": " + text + "\n"
+		lines = append(lines, line)
+		remaining -= len(line)
 	}
-	if !wrote {
+	if len(lines) == 0 {
 		return ""
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	for i := len(lines) - 1; i >= 0; i-- {
+		b.WriteString(lines[i])
 	}
 	return b.String()
 }

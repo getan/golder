@@ -45,20 +45,3 @@ func withoutAndroidUseImages(messages agentcore.MessageList) agentcore.MessageLi
 	}
 	return out
 }
-
-// hasAndroidUseImages reports whether a saved history carries screenshot bytes,
-// so a bloated file can be rewritten once instead of on every open.
-func hasAndroidUseImages(messages agentcore.MessageList) bool {
-	for _, message := range messages {
-		result, ok := message.(agentcore.ToolResultMessage)
-		if !ok || result.ToolName != "android_use" {
-			continue
-		}
-		for _, block := range result.Content {
-			if _, isImage := block.(agentcore.ImageContent); isImage {
-				return true
-			}
-		}
-	}
-	return false
-}

@@ -101,7 +101,7 @@ func (s *Store) LoadEntriesLenient(id string) (SessionHeader, []Entry, int, erro
 			if len(one) != 1 {
 				return SessionHeader{}, nil, 0, fmt.Errorf("session: message line %d decoded to %d messages, want 1", line, len(one))
 			}
-			e = Entry{ID: newEntryID(), ParentID: parent, Timestamp: header.UpdatedAt, Message: one[0]}
+			e = Entry{ID: legacyEntryID(line), ParentID: parent, Timestamp: header.UpdatedAt, Message: one[0]}
 		}
 		e.Message = redactMessage(redact.SeamSession, e.Message)
 		entries = append(entries, e)

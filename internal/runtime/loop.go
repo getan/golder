@@ -133,13 +133,18 @@ type RunConfig struct {
 	// round in flight instead of the whole session. It fires after each assistant
 	// message is finalized (before any tool execution, which may run for
 	// minutes), after tool results are appended, and after an in-place compaction
-	// rewrote the context. compacted marks the last case: the persister must
-	// re-save the rewritten context linearly instead of appending an incremental
-	// tail. The hook runs on the loop goroutine, which exclusively owns
+	// rewrote the context. compacted marks the last case: PersistCompaction has
+	// already recorded the marker and rebased the durable cursor, when wired.
+	// The hook runs on the loop goroutine, which exclusively owns
 	// agentCtx.Messages, so it may read the slice directly; it sits on the turn
 	// critical path, so implementations should keep it fast and never block on
 	// user input. nil disables checkpointing.
 	Checkpoint func(ctx context.Context, agentCtx *agentcore.AgentContext, compacted bool)
+
+	// PersistCompaction commits the old context's unsaved tail and the summary
+	// before the live window is replaced. A write error vetoes the replacement.
+	// In-memory runs can leave this nil; side runs must not inherit it.
+	PersistCompaction func(before agentcore.MessageList, summary agentcore.CompactionMessage) error
 
 	// CompactionLog, when set, receives one record per auto-compaction attempt,
 	// including an attempt that failed before a successful retry. It is a
@@ -174,13 +179,9 @@ type RunConfig struct {
 	// under which auto-compaction checkpoints are persisted (see MemoryRoot).
 	SessionID string
 
-	// MemoryRoot, when non-empty (together with SessionID), enables checkpoint
-	// persistence for the "infinite context" feature (#480/#481): after a
-	// successful auto-compaction the collapsed prefix's summary is written as a
-	// checkpoint under <MemoryRoot>/sessions/<SessionID>/checkpoint.md so a later
-	// run can reload it instead of replaying the whole transcript. It is left ""
-	// when persistent memory is disabled (memory.enabled=false), which fully
-	// disables checkpoint writing. A checkpoint write failure is non-fatal.
+	// MemoryRoot enables the optional session-scoped Markdown checkpoint for
+	// explicit memory lookup. Resume uses the JSONL marker instead. An empty
+	// root disables the mirror, not session compaction or resume.
 	MemoryRoot string
 }
 
@@ -235,12 +236,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	if !cfg.Reminders.Empty() {
 		cfg.TransformContext = cfg.Reminders.wrapTransform(cfg.TransformContext)
 	}
-	// A context loaded from a session can end with an unanswered tool call
-	// (the run that wrote it was interrupted mid-turn). The provider rejects
-	// such a request outright, which is why the first prompt after /resume
-	// used to fail; heal it before the run and before startIdx, so the
-	// synthetic results count as history and get persisted with the next save.
-	healResumedContext(agentCtx)
 	// A resumed or caller-built context may predate the redactor. Sanitize it
 	// once before the run records its start index; every later append goes
 	// through the same helpers below.
@@ -259,19 +254,26 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	observeBudget(budget, agentCtx)
 	ctx = contextbudget.WithState(ctx, budget)
 	startIdx := len(agentCtx.Messages)
+	var produced agentcore.MessageList
+	persistCompaction := cfg.PersistCompaction
+	cfg.PersistCompaction = func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+		if persistCompaction != nil {
+			if err := persistCompaction(before, summary); err != nil {
+				return err
+			}
+		}
+		// Keep this run's output separate from the model window. Both collapsed
+		// and retained new messages count exactly once in agent_end / Result.
+		if startIdx < len(before) {
+			produced = append(produced, before[startIdx:]...)
+		}
+		startIdx = summary.KeptCount + 1
+		return nil
+	}
 	// tel accumulates structured telemetry (turn count, per-tool durations,
 	// truncation count, compaction count, latest context-utilization ratio) from
 	// the events emitted below, surfaced as a TelemetryEvent at run end.
 	tel := newTelemetry()
-	// newMessages returns the messages appended since the run began.
-	newMessages := func() []agentcore.AgentMessage {
-		if len(agentCtx.Messages) <= startIdx {
-			return nil
-		}
-		out := make([]agentcore.AgentMessage, len(agentCtx.Messages)-startIdx)
-		copy(out, agentCtx.Messages[startIdx:])
-		return out
-	}
 	emit := func(ev agentcore.AgentEvent) error {
 		tel.observe(ev)
 		if cfg.ObserveEvent != nil {
@@ -306,9 +308,11 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			tel.recordContext(tokens, cfg.ContextWindow)
 		}
 		_ = emit(tel.summary())
-		msgs := newMessages()
-		_ = emit(agentcore.AgentEndEvent{Messages: msgs})
-		stream.SetResult(msgs)
+		if startIdx < len(agentCtx.Messages) {
+			produced = append(produced, agentCtx.Messages[startIdx:]...)
+		}
+		_ = emit(agentcore.AgentEndEvent{Messages: produced})
+		stream.SetResult(produced)
 		stream.Close()
 	}
 
@@ -329,7 +333,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	if cfg.compactBeforeFirstTurn {
 		maybeAutoCompact(ctx, agentCtx, &cfg, emit, tel)
 		observeBudget(cfg.Budget, agentCtx)
-		startIdx = len(agentCtx.Messages)
 	}
 
 	// A stall is usually a model that spent its whole response reasoning. Asking
@@ -726,18 +729,16 @@ func maybeAutoCompact(ctx context.Context, agentCtx *agentcore.AgentContext, cfg
 		}
 		break
 	}
-	// Persist a checkpoint of the collapsed prefix before rewriting the context so
-	// a later run can reload it (infinite context, #480/#481). It reuses the
-	// summary compaction just produced — no extra LLM call — and is best-effort:
-	// a write failure is logged and the run continues on the compacted context.
-	writeCompactionCheckpoint(ctx, agentCtx.Messages, res, cfg)
-	now := nowMillis()
-	rebuilt := res.RebuildContext(agentCtx.Messages, now)
+	rebuilt, err := CommitCompaction(ctx, agentCtx.Messages, res, cfg)
+	if err != nil {
+		logCompactionAttempt(cfg, compactionAttemptRecord(cfg, attempt, reason, before, before, 0, beforeCount, elapsed, err))
+		_ = emit(agentcore.CompactionEvent{
+			Reason: reason, TokensBefore: before, TokensAfter: before, KeptCount: beforeCount, ErrorMessage: err.Error(),
+		})
+		return
+	}
 	summarized := len(agentCtx.Messages) - (len(rebuilt) - 1)
 	agentCtx.Messages = rebuilt
-	// The context was rewritten in place: checkpoint with compacted=true so the
-	// driver re-saves the rewritten conversation instead of appending a tail the
-	// branch cursor no longer describes.
 	if cfg.Checkpoint != nil {
 		cfg.Checkpoint(ctx, agentCtx, true)
 	}
@@ -828,16 +829,27 @@ func runCompaction(ctx context.Context, msgs agentcore.MessageList, cfg *RunConf
 		sid = processSessionID()
 	}
 	scfg.Extra = provider.WithSessionExtra(scfg.Extra, sid)
-	res, err := compaction.Compact(ctx, stream, model, msgs, cfg.Compaction, cfg.ContextWindow, -1, nil, "", scfg)
-	if err != nil {
+	return compaction.CompactContext(ctx, stream, model, msgs, cfg.Compaction, cfg.ContextWindow, scfg)
+}
+
+// CommitCompaction is shared by automatic and manual compaction. It returns a
+// new window only after the transcript marker has been persisted. The scoped
+// Markdown checkpoint is a best-effort memory artifact, not a resume source.
+func CommitCompaction(ctx context.Context, msgs agentcore.MessageList, res *compaction.CompactionResult, cfg *RunConfig) (agentcore.MessageList, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The summarizer already reads a redacted context, but a model can still
-	// echo a credential. Scrub the summary before it becomes a checkpoint.
-	if r := redact.Default(); r != nil && res != nil {
-		res.Summary = r.Text(redact.SeamCompaction, "", res.Summary)
+	if res == nil || res.FirstKeptIndex <= 0 || res.FirstKeptIndex >= len(msgs) || res.KeptCount != len(msgs)-res.FirstKeptIndex {
+		return nil, fmt.Errorf("compaction: invalid retained tail")
 	}
-	return res, nil
+	rebuilt := res.RebuildContext(msgs, nowMillis())
+	if cfg.PersistCompaction != nil {
+		if err := cfg.PersistCompaction(msgs, rebuilt[0].(agentcore.CompactionMessage)); err != nil {
+			return nil, fmt.Errorf("persist compaction: %w", err)
+		}
+	}
+	writeCompactionCheckpoint(ctx, msgs, res, cfg)
+	return rebuilt, nil
 }
 
 // redactMessages applies the process redactor to a message list. A nil
@@ -850,8 +862,8 @@ func redactMessages(seam redact.Seam, msgs agentcore.MessageList) agentcore.Mess
 }
 
 // writeCompactionCheckpoint persists the just-produced compaction summary as a
-// session checkpoint so a later run can reload the collapsed prefix instead of
-// replaying it (#480/#481). It is a no-op unless checkpoint persistence is wired
+// session-scoped note for explicit memory lookup and /memory diagnostics. Resume
+// uses the JSONL marker instead. This is a no-op unless persistence is wired
 // (MemoryRoot and SessionID both set) — which is how memory.enabled=false keeps
 // the whole subsystem inert. It reuses res.Summary (no extra summarization call)
 // via BuildCheckpoint, tagging the checkpoint with the compaction cut point as

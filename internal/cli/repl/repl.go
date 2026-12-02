@@ -410,28 +410,16 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 		if line == "/compact" {
 			// /compact is intercepted here (like /exit) because compaction must run
 			// an agent stream and mutate the shared context — neither of which a
-			// slash Action closure (string in, string out) can do. Compaction
-			// replaces the whole message list with a summary + tail, so the session
-			// is rewritten linearly (Save) and the branch-tracking state is reset to
-			// the new flattened leaf.
+			// slash Action closure (string in, string out) can do.
 			// Run under the SIGINT plumbing: outside a run runCancel is nil, so
 			// a Ctrl+C during the summarization call would otherwise be
 			// swallowed by the signal handler and the REPL would stay stuck
 			// until the provider answered.
 			compactCtx, compactCancel := context.WithCancel(context.Background())
 			setCancel(compactCancel)
-			runManualCompact(compactCtx, out, deps)
+			runManualCompact(compactCtx, out, &deps)
 			compactCancel()
 			setCancel(nil)
-			deps.header.UpdatedAt = time.Now().UTC()
-			if err := deps.store.Save(deps.header, deps.agentCtx.Messages); err != nil {
-				fmt.Fprintf(out, "golder: session save failed: %v\n", err)
-			}
-			deps.persisted = len(deps.agentCtx.Messages)
-			deps.curLeaf = ""
-			if _, entries, err := deps.store.LoadEntries(deps.header.ID); err == nil && len(entries) > 0 {
-				deps.curLeaf = entries[len(entries)-1].ID
-			}
 			continue
 		}
 		if line == "/clone" || line == "/fork" || strings.HasPrefix(line, "/fork ") {
@@ -587,7 +575,7 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 		preTurnLeaf := deps.curLeaf
 		// The multiplexer sees the same turn boundary the transcript does.
 		deps.hostTurnStart(prompt)
-		streamRun(runCtx, out, deps, prompt)
+		streamRun(runCtx, out, &deps, prompt)
 		cancel()
 		setCancel(nil)
 
@@ -606,7 +594,7 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 // prints the streamed assistant text and tool activity to out. It blocks until
 // the run ends. The context grows in place so the next prompt continues the
 // conversation.
-func streamRun(ctx context.Context, out io.Writer, deps replDeps, prompt string) {
+func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string) {
 	// Route permission-gate decisions (approval, sandbox routing, denial) to
 	// this turn's output. The gate publishes on the run goroutine; the prompt
 	// mutex keeps the note from interleaving with a confirmation prompt.
@@ -670,6 +658,9 @@ func streamRun(ctx context.Context, out io.Writer, deps replDeps, prompt string)
 		SessionID:     deps.header.ID,
 		MemoryRoot:    deps.memoryRoot,
 		CompactionLog: compactionlog.Log,
+		PersistCompaction: func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+			return cli.PersistCompaction(deps, before, summary)
+		},
 	}
 	run.InstallExtensions(&cfg, deps.extensions, deps.prompt)
 	// The session's gates and the per-turn hook seams, from the one assembly
@@ -677,8 +668,8 @@ func streamRun(ctx context.Context, out io.Writer, deps replDeps, prompt string)
 	// wrapped around it while remote control is on), the PreToolUse/PostToolUse/
 	// Stop hook seams (a nil dispatcher is a no-op, FR-18), and the chain a
 	// spawned sub-agent inherits.
-	gates := cli.HostGates(&deps, out)
-	gates.InstallWith(&cfg, replSeam(&deps, out, gates), deps.dispatcher, deps.hookDeps)
+	gates := cli.HostGates(deps, out)
+	gates.InstallWith(&cfg, replSeam(deps, out, gates), deps.dispatcher, deps.hookDeps)
 	// Due session-local reminders ride the follow-up seam (issue #565): when the
 	// run is about to settle, the scheduler queues each due reminder as a normal
 	// user turn. A nil scheduler (no schedule_* tools) leaves the seam unwired.
@@ -932,20 +923,15 @@ func runForkClone(out io.Writer, deps *replDeps, line string) {
 	// Swap the live session to the new branch: rebuild the flat message list from
 	// the copied path and point the REPL at the new header. Subsequent prompts
 	// grow the branch, never the original.
-	msgs := make(agentcore.MessageList, len(path))
-	for i, e := range path {
-		msgs[i] = e.Message
-	}
+	msgs := session.ContextMessages(path)
 	deps.header = newHeader
 	deps.replaceWriter(nextWriter)
 	deps.agentCtx.Messages = msgs
 	// The new file already holds the copied path verbatim, so mark it all
 	// persisted and set the active leaf to the copied tip.
-	deps.persisted = len(path)
-	deps.curLeaf = ""
-	if len(path) > 0 {
-		deps.curLeaf = path[len(path)-1].ID
-	}
+	deps.persisted = len(msgs)
+	deps.curLeaf = session.LatestLeaf(path)
+	deps.refreshMemoryScopes()
 	// A side thread branched from the old conversation is meaningless against the
 	// new branch, so drop it (#281).
 	deps.lastBtw = nil
@@ -1013,10 +999,7 @@ func runTree(out io.Writer, deps *replDeps, line string) {
 	// the rebuilt length; the next turn branches from curLeaf.
 	target := lines[n-1].Entry
 	path := session.PathToLeaf(entries, target.ID)
-	msgs := make(agentcore.MessageList, len(path))
-	for i, e := range path {
-		msgs[i] = e.Message
-	}
+	msgs := session.ContextMessages(path)
 	deps.agentCtx.Messages = msgs
 	deps.curLeaf = target.ID
 	deps.persisted = len(msgs)
@@ -1083,18 +1066,14 @@ func runImport(out io.Writer, deps *replDeps, line string) {
 	// Swap the live session to the imported one: rebuild the flat message list and
 	// point the REPL at the new header. The imported file already holds the entries
 	// verbatim, so mark them all persisted and set the active leaf to the tip.
-	msgs := make(agentcore.MessageList, len(entries))
-	for i, e := range entries {
-		msgs[i] = e.Message
-	}
+	leaf := session.LatestLeaf(entries)
+	msgs := session.ContextMessages(session.PathToLeaf(entries, leaf))
 	deps.header = newHeader
 	deps.replaceWriter(nextWriter)
 	deps.agentCtx.Messages = msgs
-	deps.persisted = len(entries)
-	deps.curLeaf = ""
-	if len(entries) > 0 {
-		deps.curLeaf = entries[len(entries)-1].ID
-	}
+	deps.persisted = len(msgs)
+	deps.curLeaf = leaf
+	deps.refreshMemoryScopes()
 	// A side thread branched from the previous conversation no longer applies to
 	// the imported one, so drop it (#281).
 	deps.lastBtw = nil
@@ -1128,7 +1107,7 @@ func (d *replDeps) replaceWriter(next *session.WriterLock) {
 // retained tail, and prints the before/after token counts and retained message
 // count. A failure is reported but non-fatal — the original context is kept
 // unchanged (US-004). It uses the same provider/model as the live run.
-func runManualCompact(ctx context.Context, out io.Writer, deps replDeps) {
+func runManualCompact(ctx context.Context, out io.Writer, deps *replDeps) {
 	msgs := deps.agentCtx.Messages
 	settings := deps.live.CompactionSettings()
 	before := compaction.EstimateContextTokens(msgs).Tokens
@@ -1144,7 +1123,8 @@ func runManualCompact(ctx context.Context, out io.Writer, deps replDeps) {
 		scfg.APIKey = deps.creds.GetAPIKey(context.Background(), deps.live.ProviderName)
 	}
 	fmt.Fprintln(out, ui.Colorize(ui.Enabled(), ui.Dim, "Compacting conversation…"))
-	res, err := compaction.Compact(ctx, stream, model, msgs, settings, deps.live.ContextWindow, -1, nil, "", scfg)
+	scfg.Extra = provider.WithSessionExtra(scfg.Extra, deps.header.ID)
+	res, err := compaction.CompactContext(ctx, stream, model, msgs, settings, deps.live.ContextWindow, scfg)
 	if err != nil {
 		if ctx.Err() == context.Canceled {
 			fmt.Fprintln(out, "compaction cancelled (context left unchanged)")
@@ -1157,8 +1137,16 @@ func runManualCompact(ctx context.Context, out io.Writer, deps replDeps) {
 		fmt.Fprintf(out, "nothing to compact (%d tokens, %d messages)\n", before, len(msgs))
 		return
 	}
-	now := time.Now().UnixMilli()
-	rebuilt := res.RebuildContext(msgs, now)
+	rebuilt, err := runtime.CommitCompaction(ctx, msgs, res, &runtime.RunConfig{
+		SessionID: deps.header.ID, MemoryRoot: deps.memoryRoot,
+		PersistCompaction: func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+			return cli.PersistCompaction(deps, before, summary)
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(out, "compaction failed: %v (context left unchanged)\n", err)
+		return
+	}
 	deps.agentCtx.Messages = rebuilt
 	after := compaction.EstimateContextTokens(rebuilt).Tokens
 	summarized := len(msgs) - (len(rebuilt) - 1)

@@ -1,5 +1,5 @@
 // Package session implements local JSONL session persistence and resume
-// (US-024, #43). A session is stored as a single append-only JSONL file: the
+// (US-024, #43). A session is stored as a single logically append-only JSONL file: the
 // first line is a SessionHeader (schema version + metadata), and every
 // subsequent line is one persisted message (user / assistant / toolResult),
 // using the same "role"-discriminated encoding as agentcore.MessageList.
@@ -8,9 +8,8 @@
 // with pi's session files (spec #16, session-format decision #5): golder owns the schema
 // and versions it via SessionHeader.Version so future migrations have a hook.
 //
-// A persisted session round-trips into an agentcore.AgentContext via Load, so a
-// run can be resumed by feeding the reconstructed context to a fresh run and the
-// transcript replays correctly in the REPL.
+// A persisted branch has two views: ContextMessages for model resume, and
+// TranscriptMessages for replay without dropping the compacted history.
 package session
 
 import (
@@ -44,7 +43,11 @@ import (
 // message lines) remain fully readable: readSession migrates them on load by
 // synthesizing ids and chaining parentId to the previous entry, so old sessions
 // still load and resume.
-const SchemaVersion = 3
+//
+// v4 adds non-destructive compaction entries. A firstKeptEntryId on the entry
+// wrapper means its summary projects a smaller model context, not that the
+// original transcript was removed or reordered.
+const SchemaVersion = 4
 
 // sessionScanBufInit / sessionScanBufMax bound the line scanner used to read a
 // session file. A single line holds one message, which can be large (a long
@@ -141,16 +144,20 @@ type Entry struct {
 	Timestamp time.Time
 	// Message is the wrapped agent message (user / assistant / toolResult / …).
 	Message agentcore.Message
+	// FirstKeptEntryID is set only on a compaction marker and refers to an
+	// ancestor on the same branch. Older inline summaries leave it empty.
+	FirstKeptEntryID string
 }
 
 // entryWire is the on-disk JSON shape of an Entry: the message is carried as a
 // raw object so it round-trips through MessageList's role-discriminated decoder
 // (agentcore.Message is a sealed interface with no default unmarshaler).
 type entryWire struct {
-	ID        string          `json:"id"`
-	ParentID  string          `json:"parentId,omitempty"`
-	Timestamp time.Time       `json:"timestamp"`
-	Message   json.RawMessage `json:"message"`
+	ID               string          `json:"id"`
+	ParentID         string          `json:"parentId,omitempty"`
+	Timestamp        time.Time       `json:"timestamp"`
+	FirstKeptEntryID string          `json:"firstKeptEntryId,omitempty"`
+	Message          json.RawMessage `json:"message"`
 }
 
 // MarshalJSON emits the entry as {"id","parentId","timestamp","message":{…}}.
@@ -159,7 +166,7 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session: encode entry message: %w", err)
 	}
-	return json.Marshal(entryWire{ID: e.ID, ParentID: e.ParentID, Timestamp: e.Timestamp, Message: mb})
+	return json.Marshal(entryWire{ID: e.ID, ParentID: e.ParentID, Timestamp: e.Timestamp, FirstKeptEntryID: e.FirstKeptEntryID, Message: mb})
 }
 
 // UnmarshalJSON decodes an entry line, decoding the inner message with the same
@@ -173,6 +180,7 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 	e.ID = w.ID
 	e.ParentID = w.ParentID
 	e.Timestamp = w.Timestamp
+	e.FirstKeptEntryID = w.FirstKeptEntryID
 	if len(w.Message) == 0 {
 		return fmt.Errorf("session: entry missing message")
 	}
@@ -732,7 +740,7 @@ func readSession(r io.Reader) (SessionHeader, []Entry, error) {
 			if len(one) != 1 {
 				return SessionHeader{}, nil, fmt.Errorf("session: message line %d decoded to %d messages, want 1", line, len(one))
 			}
-			e = Entry{ID: newEntryID(), ParentID: parentID, Timestamp: header.UpdatedAt, Message: one[0]}
+			e = Entry{ID: legacyEntryID(line), ParentID: parentID, Timestamp: header.UpdatedAt, Message: one[0]}
 		}
 		entries = append(entries, e)
 		parentID = e.ID
@@ -806,21 +814,19 @@ func (s *Store) loadHeader(id string) (SessionHeader, error) {
 // load-modify-save under the hood, which is simple and correct for the session
 // sizes golder produces.
 func (s *Store) Append(id string, updatedAt time.Time, messages agentcore.MessageList) error {
-	header, existing, err := s.Load(id)
+	header, entries, err := s.LoadEntries(id)
 	if err != nil {
 		return err
 	}
 	header.UpdatedAt = updatedAt
-	existing = append(existing, messages...)
-	return s.Save(header, existing)
+	entries, _ = extendEntries(entries, LatestLeaf(entries), messages)
+	return s.writeEntries(header, entries)
 }
 
 // AppendBranch appends messages as a chain descending from parentLeafID,
 // preserving every existing entry — and therefore any other branches — in the
-// session file (US-007, #123). It is the tree-aware counterpart to Append (which
-// rewrites the file as a single linear chain): where Append flattens, AppendBranch
-// grows the on-disk tree, so switching the active leaf to a historical entry and
-// continuing produces a real sibling branch rather than truncating history.
+// session file (US-007, #123). Like Append, it preserves entry IDs, but the
+// caller can continue from a historical entry rather than the latest leaf.
 //
 // Each message becomes a fresh entry (new id, ParentID chained to the previous
 // one, first chained to parentLeafID). An empty parentLeafID roots the new chain.
@@ -838,9 +844,15 @@ func (s *Store) AppendBranch(header SessionHeader, parentLeafID string, messages
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	entries, leaf := extendEntries(entries, parentLeafID, messages)
+	if err := s.writeEntries(header, entries); err != nil {
+		return "", err
+	}
+	return leaf, nil
+}
+
+func extendEntries(entries []Entry, parent string, messages agentcore.MessageList) ([]Entry, string) {
 	now := time.Now().UTC()
-	parent := parentLeafID
-	leaf := parentLeafID
 	for _, m := range messages {
 		// The entries LoadEntries returned are already redacted; only the new
 		// messages need the scan. Redacting them all again here was the second
@@ -851,12 +863,8 @@ func (s *Store) AppendBranch(header SessionHeader, parentLeafID string, messages
 		}
 		entries = append(entries, e)
 		parent = e.ID
-		leaf = e.ID
 	}
-	if err := s.writeEntries(header, entries); err != nil {
-		return "", err
-	}
-	return leaf, nil
+	return entries, parent
 }
 
 // Fork creates a new session whose contents are the linear path from the root

@@ -99,8 +99,9 @@ func Run(ctx context.Context, p RunParams, out, errOut io.Writer) int {
 	// window, so `golder -p` long runs honor the same knob as the TUI.
 	runCfg.Compaction = cli.CompactionSettingsFor(p.MaxContext, runCfg.ContextWindow)
 	runCfg.SessionID = hs.header.ID
-	// Route auto-compaction checkpoints to the shared memory root so a rebuild can
-	// recover the pre-watermark prefix (no-op when memory is disabled → empty root).
+	runCfg.PersistCompaction = hs.persistCompaction
+	// The scoped Markdown summary is only for memory lookup; JSONL is the
+	// authoritative input to resume.
 	runCfg.MemoryRoot = run.MemoryRootFromTools(env.Tools)
 	// Headless has no stdin prompt, so the permission gate runs
 	// non-interactively: auto mode lets the reviewer decide (Confirm runs,

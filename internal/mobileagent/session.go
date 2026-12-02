@@ -102,6 +102,8 @@ type Config struct {
 	// Checkpoint is the loop's mid-run persistence seam. It runs on the loop
 	// goroutine and must not block on user input.
 	Checkpoint func(context.Context, *agentcore.AgentContext, bool)
+	// PersistCompaction records the transcript boundary before replacing the window.
+	PersistCompaction func(agentcore.MessageList, agentcore.CompactionMessage) error
 	// ObserveEvent is optional host telemetry. It runs on the loop goroutine
 	// and must not block; it receives every loop event in order.
 	ObserveEvent func(agentcore.AgentEvent)
@@ -195,11 +197,12 @@ func New(cfg Config) (*Session, error) {
 			ContextWindow: cfg.ContextWindow,
 			Compaction:    cfg.Compaction,
 		},
-		Batch:        cfg.Batch,
-		Checkpoint:   cfg.Checkpoint,
-		ObserveEvent: cfg.ObserveEvent,
-		SessionID:    cfg.SessionID,
-		EventBuffer:  cfg.EventBuffer,
+		Batch:             cfg.Batch,
+		Checkpoint:        cfg.Checkpoint,
+		PersistCompaction: cfg.PersistCompaction,
+		ObserveEvent:      cfg.ObserveEvent,
+		SessionID:         cfg.SessionID,
+		EventBuffer:       cfg.EventBuffer,
 	}
 	previousBegin := runCfg.Batch.BeginToolCall
 	runCfg.Batch.BeginToolCall = func(ctx context.Context, call agentcore.AgentToolCall) (func(), error) {

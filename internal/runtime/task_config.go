@@ -40,8 +40,9 @@ func inheritTaskRunConfig(ctx context.Context, cfg *RunConfig) {
 	if parent, ok := ctx.Value(taskRunConfigKey{}).(taskRunConfig); ok {
 		cfg.LoopConfig = parent.loop
 		cfg.Extra = maps.Clone(parent.loop.Extra)
-		// Session affinity and diagnostic correlation only. MemoryRoot and
-		// Checkpoint are NOT inherited: a child must not rewrite parent history.
+		// Session affinity and diagnostic correlation only. MemoryRoot,
+		// Checkpoint and PersistCompaction are not inherited: a child must not
+		// write parent history.
 		cfg.SessionID = parent.sessionID
 		cfg.CompactionLog = parent.compactionLog
 	}

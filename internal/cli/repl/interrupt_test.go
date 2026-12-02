@@ -48,7 +48,7 @@ func (abortProvider) StreamCompletion(ctx context.Context, req provider.Completi
 func TestStreamRunInterruptNoticeOnce(t *testing.T) {
 	deps, _ := newTestDeps(t, abortProvider{})
 	var out bytes.Buffer
-	streamRun(context.Background(), &out, deps, "hi")
+	streamRun(context.Background(), &out, &deps, "hi")
 	if got := strings.Count(out.String(), ui.InterruptNotice); got != 1 {
 		t.Errorf("interrupt notice printed %d time(s), want 1:\n%s", got, out.String())
 	}
@@ -65,7 +65,7 @@ func TestStreamRunCancelledCtxPrintsOnce(t *testing.T) {
 	cancel()
 
 	var out bytes.Buffer
-	streamRun(ctx, &out, deps, "hi")
+	streamRun(ctx, &out, &deps, "hi")
 	if got := strings.Count(out.String(), ui.InterruptNotice); got != 1 {
 		t.Errorf("interrupt notice printed %d time(s), want 1:\n%s", got, out.String())
 	}

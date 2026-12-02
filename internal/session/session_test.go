@@ -292,11 +292,11 @@ func TestSessionRedactsOnSaveAndLoad(t *testing.T) {
 	}
 }
 
-// TestSaveWritesV3TreeEntries verifies Save persists each message as a wrapped
-// v3 entry: the file header is version 3, every entry carries a non-empty id,
+// TestSaveWritesTreeEntries verifies Save persists each message as a wrapped
+// entry: the file header uses the current version, every entry carries an id,
 // the first entry is a root (empty parentId), and each subsequent entry's
 // parentId chains to the previous entry's id — a linear tree.
-func TestSaveWritesV3TreeEntries(t *testing.T) {
+func TestSaveWritesTreeEntries(t *testing.T) {
 	s := newStore(t)
 	now := time.Date(2026, 7, 17, 0, 0, 0, 0, time.UTC)
 	header := SessionHeader{ID: NewID(now), CreatedAt: now, UpdatedAt: now}
@@ -307,8 +307,8 @@ func TestSaveWritesV3TreeEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadEntries: %v", err)
 	}
-	if h.Version != 3 {
-		t.Fatalf("version = %d, want 3", h.Version)
+	if h.Version != SchemaVersion {
+		t.Fatalf("version = %d, want %d", h.Version, SchemaVersion)
 	}
 	if len(entries) != 4 {
 		t.Fatalf("entry count = %d, want 4", len(entries))

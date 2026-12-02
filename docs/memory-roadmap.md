@@ -17,9 +17,45 @@ implementation phases.
 - `memory_search`: ranked snippets over the index.
 - `memory_core`: lazy list/read of small global and current-project blocks;
   core content is never injected into the system prompt.
-- Per-turn recall: opt-in; a small, budgeted, ephemeral system reminder.
+- Per-turn recall: off by default; when enabled, a small, budgeted, ephemeral
+  system reminder. Do not look up memory at routine task startup. For a known
+  gap in project or session history, prefer that scope; consult global memory
+  only when a cross-project fact or preference is relevant.
 - `/dream`: deterministic dedupe/path cleanup plus LLM merge/prune/distill.
 - Redaction runs at indexing and recall boundaries.
+
+## Session compaction and memory
+
+Automatic and manual compaction shrink the **model window**, not the
+conversation record. A v4 JSONL session adds a `compaction` message entry to
+the active branch. `firstKeptEntryId` and `keptCount` refer to existing
+messages; the original entries, IDs and sibling branches stay intact. Writes
+still use the store's atomic replace to update the JSONL header and entries
+together: this is a logical append, not a byte-level append. The next model
+request and resume use the branch's summary plus retained tail; transcript
+replay, JSONL export, fork and rewind still have the original entries. If the
+marker cannot be written, the live window is not replaced.
+
+This follows the separation in local Codex (`3acad4d3c0`,
+`codex-rs/core/src/session/mod.rs` and `rollout_reconstruction.rs`): Codex
+persists a `RolloutItem::Compacted` containing `replacement_history` and resumes
+from it plus subsequent events. Golder uses a retained-entry reference instead
+of copying retained messages, as described in [Pi's compaction docs][pi-compact].
+
+Repeated compactions update the previous summary. Global/project core blocks
+remain on-demand; compaction does not reload them and omits raw `memory_core`
+and `memory_search` results from the summarization input. When memory is
+enabled, `sessions/<id>/checkpoint.md` mirrors the summary for explicit lookup
+and diagnostics; it is not required for resume and automatic recall skips it.
+`/dream` uses budgeted recent transcript messages, not new compaction markers or
+memory lookup results. Compaction itself never writes to global core memory.
+
+Current builds can resume v1–v3 sessions; previously discarded messages cannot
+be recovered from their inline summaries. Older binaries do not read v4 files.
+Preserving the transcript increases disk usage over time, and the current
+whole-session read limit still applies.
+
+[pi-compact]: https://cdn.jsdelivr.net/npm/open-pi-coding-agent@0.57.2/docs/compaction.md
 
 ## Non-goals
 

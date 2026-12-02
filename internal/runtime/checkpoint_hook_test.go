@@ -3,15 +3,18 @@ package runtime
 // Tests for RunConfig.Checkpoint, the mid-run persistence seam: the loop must
 // hand the conversation to the hook at each turn boundary (assistant finalized,
 // tool results appended) and flag a call that follows an in-place compaction so
-// the persister can re-save linearly instead of appending a stale tail.
+// the persister can distinguish the saved marker from ordinary appends.
 
 import (
 	"context"
+	"errors"
+	"os"
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/compaction"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/session"
 )
 
 // checkpointCall records one hook invocation: the context length at call time
@@ -64,9 +67,7 @@ func TestCheckpointHookFiresAtTurnBoundaries(t *testing.T) {
 }
 
 // TestCheckpointHookSignalsCompactionRebase mirrors the auto-compaction trigger
-// test and asserts the hook is told when the context was rewritten, so a
-// persister re-saves the flattened conversation instead of appending a tail the
-// branch cursor no longer describes.
+// test and asserts the hook is told only after the marker has been committed.
 func TestCheckpointHookSignalsCompactionRebase(t *testing.T) {
 	main := scriptedStream([]agentcore.AssistantMessage{
 		{RoleField: agentcore.RoleAssistant, StopReason: agentcore.StopReasonEndTurn, Content: agentcore.ContentList{agentcore.NewTextContent("ok")}},
@@ -76,14 +77,34 @@ func TestCheckpointHookSignalsCompactionRebase(t *testing.T) {
 	cfg.ContextWindow = 2000
 	cfg.Compaction = compaction.CompactionSettings{Enabled: true, ReserveTokens: 500, KeepRecentTokens: 100}
 
+	const seeded = 12
+	store, err := session.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := session.SessionHeader{ID: "runtime-test"}
+	var writeErr error
+	cfg.PersistCompaction = func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
+		_, writeErr = store.AppendCompaction(h, "", 0, before, summary)
+		return writeErr
+	}
 	var calls []checkpointCall
 	cfg.Checkpoint = func(_ context.Context, agentCtx *agentcore.AgentContext, compacted bool) {
 		calls = append(calls, checkpointCall{length: len(agentCtx.Messages), compacted: compacted})
 	}
 
-	const seeded = 12
 	agentCtx := &agentcore.AgentContext{Messages: bigUserMessages(seeded, 800)}
-	collectStream(t, agentLoop(context.Background(), agentCtx, cfg))
+	_, produced := collectStream(t, agentLoop(context.Background(), agentCtx, cfg))
+	if len(produced) != 1 || produced[0].Role() != agentcore.RoleAssistant {
+		t.Fatalf("compaction lost or duplicated run output: %+v", produced)
+	}
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	_, transcript, err := store.LoadTranscript(h.ID)
+	if err != nil || len(transcript) != seeded+1 {
+		t.Fatalf("raw history was lost: %d messages, %v", len(transcript), err)
+	}
 
 	if len(calls) < 2 {
 		t.Fatalf("checkpoint calls = %d (%+v), want at least an assistant boundary and a rebase", len(calls), calls)
@@ -102,5 +123,25 @@ func TestCheckpointHookSignalsCompactionRebase(t *testing.T) {
 	// The rebase call must observe the rewritten context, not the original.
 	if role := agentCtx.Messages[0].Role(); role != agentcore.RoleCompaction {
 		t.Errorf("context after the rebase checkpoint starts with %q, want a compaction checkpoint", role)
+	}
+}
+
+func TestAutoCompactionPersistenceFailureKeepsContextAndSkipsMemory(t *testing.T) {
+	main := scriptedStream([]agentcore.AssistantMessage{
+		{RoleField: agentcore.RoleAssistant, StopReason: agentcore.StopReasonEndTurn, Content: agentcore.ContentList{agentcore.NewTextContent("ok")}},
+	})
+	cfg := newRunCfg(main)
+	cfg.SummaryStream = summaryStream("## Goal\ncompacted")
+	cfg.ContextWindow = 2000
+	cfg.Compaction = compaction.CompactionSettings{Enabled: true, ReserveTokens: 500, KeepRecentTokens: 100}
+	cfg.SessionID, cfg.MemoryRoot = "failed-save", t.TempDir()
+	cfg.PersistCompaction = func(agentcore.MessageList, agentcore.CompactionMessage) error { return errors.New("write failed") }
+	ctx := &agentcore.AgentContext{Messages: bigUserMessages(12, 800)}
+	ev := findCompaction(collectEvents(t, agentLoop(context.Background(), ctx, cfg)))
+	if ev == nil || ev.ErrorMessage == "" || len(ctx.Messages) != 13 || ctx.Messages[0].Role() != agentcore.RoleUser {
+		t.Fatalf("failed save changed the window: event=%+v, len=%d", ev, len(ctx.Messages))
+	}
+	if _, err := os.Stat(CheckpointPath(cfg.SessionID, cfg.MemoryRoot)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("memory checkpoint should not be written after failure: %v", err)
 	}
 }
