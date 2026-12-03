@@ -37,16 +37,21 @@ func TestWorkspaceDisplayProxyRendersThroughPTY(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := display.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if display.Output() == outerSlave {
 		t.Fatal("enabled workspace display did not allocate its private pty")
 	}
 	if _, err := display.Output().Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if err := display.Close(); err != nil {
-		t.Fatal(err)
-	}
 
+	// Observe the rendered frame while the slave is still open. Closing it
+	// immediately after Write can discard unread bytes on macOS before the
+	// proxy's reader gets scheduled; this test exercises forwarding, not hangup.
 	result := make(chan string, 1)
 	go func() {
 		var b strings.Builder
