@@ -7,9 +7,33 @@ import (
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/browserctl"
 	"github.com/getan/golder/internal/panecontrol"
 	"github.com/getan/golder/internal/tuiosctl"
 )
+
+func TestBrowserTakeoverOnlyWaitsForMutations(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		generation   uint64
+		calls        int
+	}{
+		{"observing", `{"busy":true,"readOnly":true}`, 7, 2},
+		{"already paused and observing", `{"busy":true,"readOnly":true,"paused":true,"pauseGeneration":6}`, 6, 1},
+		{"mutating", `{"busy":true}`, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeBrowser{replies: map[string]string{
+				"interaction.status": tc.status,
+				"interaction.pause":  `{"paused":true,"pauseGeneration":7}`,
+			}}
+			generation, err := pauseBrowserForTakeoverOn(context.Background(), browserctl.NewWithTransport("stub", fake), "browser-1")
+			if generation != tc.generation || (err != nil) != (tc.generation == 0) || len(fake.actions) != tc.calls {
+				t.Fatalf("takeover: generation=%d, err=%v, calls=%v", generation, err, fake.actions)
+			}
+		})
+	}
+}
 
 func TestBrowserTakeoverStateIsOperatorClaimed(t *testing.T) {
 	g := NewControlGuard(t.TempDir())

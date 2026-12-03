@@ -58,3 +58,22 @@ GOWORK=off go test -race ./... -count=1 -timeout 2m
 
 Without the opt-in variables the browser/PTY integration test explicitly skips;
 an ordinary green unit suite is not evidence that manual pane input was tested.
+
+## Shared browser pane
+
+The standalone PTY test does not cover the shared broker used by the TUI's
+browser tool. `TestSharedPaneManualInputPTY` drives the shared pane and a real
+broker over a PTY against a local Chromium fixture. It checks that clicking a
+page field exits address editing, that ASCII/CJK and Backspace reach the field,
+and that page Tab and typing work without clearing an automation pause. It does
+not use automation to focus or fill the page.
+
+```sh
+GOLDER_TEST_BROWSER_INPUT=1 \
+  GOLDER_TEST_CHROMIUM_EXECUTABLE=/absolute/path/to/chromium \
+  go test -race ./internal/browserpool -run '^TestSharedPaneManualInputPTY$' -count=1
+```
+
+Golder v1.5.184 includes the shared-pane fixes from kitty-browse v0.2.19.
+The test needs a real PTY and local sockets; a run blocked at setup does not
+verify the browser input path.

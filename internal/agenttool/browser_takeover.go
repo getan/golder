@@ -100,6 +100,10 @@ func pauseBrowserForTakeoverWithClient(ctx context.Context, socket, browserID st
 		return 0, fmt.Errorf("dial browser control socket: %w", err)
 	}
 	defer c.CloseIdleConnections()
+	return pauseBrowserForTakeoverOn(ctx, c, browserID)
+}
+
+func pauseBrowserForTakeoverOn(ctx context.Context, c *browserctl.Client, browserID string) (uint64, error) {
 	info, err := c.Info(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read browser identity: %w", err)
@@ -111,7 +115,7 @@ func pauseBrowserForTakeoverWithClient(ctx context.Context, socket, browserID st
 	if err != nil {
 		return 0, err
 	}
-	if state.Busy {
+	if state.Busy && !state.ReadOnly {
 		return 0, errors.New("browser is operating; wait for the current action to finish before taking over")
 	}
 	if state.Paused {
@@ -142,6 +146,7 @@ func pauseBrowserForTakeoverWithClient(ctx context.Context, socket, browserID st
 
 type browserTakeoverStatusValue struct {
 	Busy            bool   `json:"busy"`
+	ReadOnly        bool   `json:"readOnly"`
 	Paused          bool   `json:"paused"`
 	PauseGeneration uint64 `json:"pauseGeneration"`
 }
