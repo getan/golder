@@ -1,5 +1,7 @@
 # golder
 
+> **Get a free one-month OpenCode Go key:** Star [Golder on GitHub](https://github.com/getan/golder) and send a screenshot showing your star to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). I’ll email you the key in return.
+
 **English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
@@ -52,8 +54,6 @@ The native Android client uses Kotlin and Jetpack Compose, and runs the shared G
 GitHub authentication supports a fine-grained PAT (least privilege, per repository) or GitHub device login (one-time code, like `gh auth login`; broader access to repositories the account can reach, with eight-hour access tokens refreshed automatically). OAuth tokens stay in Android Keystore. **Sign out** removes local tokens; **Revoke access on GitHub** invalidates the authorization itself.
 
 CI builds a debug APK named `golder-android.apk` on pushes and pull requests, and attaches it to every tagged [Release](https://github.com/getan/golder/releases/latest).
-
-If golder saves you a setup, a <a href="https://github.com/getan/golder">GitHub star</a> helps other developers find it.
 
 ## Install
 

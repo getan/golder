@@ -1,5 +1,7 @@
 # golder
 
+> **点 Star，免费领一个月的 OpenCode Go Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，把截图发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)。我会回邮件把 Key 发给你。
+
 [English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
@@ -52,8 +54,6 @@ Golder 是用 Go 编写的开源 AI 编码助手，既有原生桌面应用、An
 GitHub 认证支持细粒度 PAT（按仓库和权限精确授权）或 GitHub 设备码登录（一次性代码，类似 `gh auth login`；覆盖账号可访问的仓库，8 小时 access token 自动刷新）。OAuth token 保存在 Android Keystore。**退出登录**只删除本机 token；**在 GitHub 撤销授权**才会让 GitHub 授权本身失效。
 
 CI 在 push 和 PR 上构建名为 `golder-android.apk` 的 debug APK，并在打 tag 时附加到 [Releases](https://github.com/getan/golder/releases/latest)。
-
-如果 golder 帮你省下一次环境折腾，点个 <a href="https://github.com/getan/golder">GitHub Star</a>，让更多开发者发现它。
 
 ## 安装
 
