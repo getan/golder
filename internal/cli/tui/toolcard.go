@@ -8,6 +8,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/displaytext"
 	"github.com/getan/golder/internal/judge"
@@ -76,7 +77,12 @@ type toolCard struct {
 	// empty when the tool reported neither. "Was this isolated" is a question a
 	// reader has about every command in a transcript, and answering it per card
 	// costs one word (see envelopeMarker).
-	envelope string
+	envelope  string
+	skillName string
+}
+
+func loadedSkillCard(name string) *toolCard {
+	return &toolCard{skillName: name, state: cardSuccess}
 }
 
 // setInput fills the decoded call arguments when the announce/start event
@@ -187,6 +193,9 @@ func (c toolCard) statusBullet(theme Theme) string {
 // Search-family cards are the exception and render as a sentence of their own
 // (see webSearchLead).
 func (c toolCard) title() string {
+	if c.skillName != "" {
+		return c.skillLead() + " " + c.skillName
+	}
 	if prefix, detail, ok := c.webSearchLead(); ok {
 		return prefix + " " + detail
 	}
@@ -276,8 +285,14 @@ func (c toolCard) render(theme Theme, width int) string {
 	if c.isHostedSearch() {
 		return out
 	}
+	if c.skillName != "" && c.name == "" {
+		return out // Manual invocation has no underlying tool result.
+	}
 	if c.expanded {
 		return out + c.renderDetail(theme, width)
+	}
+	if c.skillName != "" && c.state == cardSuccess {
+		return out // Skill instructions are opt-in details, not a preview.
 	}
 	if c.hasBoundedPreview() {
 		preview, hidden := c.boundedPreview(theme, width)
@@ -339,6 +354,9 @@ func (c toolCard) renderNotes(theme Theme, width int) string {
 // command text is near-white. The old all-blue bold headline made every command
 // read like a hyperlink.
 func (c toolCard) renderHeadline(theme Theme, width int) string {
+	if c.skillName != "" {
+		return c.renderSentenceHeadline(theme, width, c.skillLead(), c.skillName)
+	}
 	// The search sentence is its own headline (no separate "Ran <name>" verb),
 	// so render it before the generic path splits verb / name / argument.
 	if prefix, detail, ok := c.webSearchLead(); ok {
@@ -389,6 +407,13 @@ func (c toolCard) renderHeadline(theme Theme, width int) string {
 		b.WriteString("\n" + theme.ToolCmd.Render("  │ "+ln))
 	}
 	return b.String()
+}
+
+func (c toolCard) skillLead() string {
+	if c.state == cardWarn {
+		return "Failed to load Skill"
+	}
+	return "Loaded Skill"
 }
 
 // renderSentenceHeadline renders the cards whose headline is a sentence rather
@@ -624,6 +649,9 @@ func (c *toolCard) complete(ok bool, result string, details any) {
 		c.state = cardSuccess
 	} else {
 		c.state = cardWarn
+	}
+	if c.name == "read" {
+		c.skillName = agentcore.SkillNameFromDetails(details)
 	}
 	if env := envelopeFromDetails(details); env != "" {
 		c.envelope = env

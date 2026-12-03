@@ -235,6 +235,7 @@ func (c *Controller) submitPrepared(ctx context.Context, prompt queuedPrompt, ex
 	agentCtx.Messages = append(agentCtx.Messages, agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
 		Content:   prompt.content,
+		Skill:     prompt.skill,
 	})
 	c.cancel = cancel
 	c.remind = reminders
@@ -244,19 +245,26 @@ func (c *Controller) submitPrepared(ctx context.Context, prompt queuedPrompt, ex
 	if itemID == "" {
 		itemID = runID + "-user"
 	}
+	display := prompt.display
+	if prompt.skill != nil {
+		display = prompt.skill.Command
+	}
 	c.addItem(Item{
 		ID:     itemID,
 		Kind:   ItemUser,
-		Text:   prompt.display,
+		Text:   display,
 		Images: userImages(prompt.content),
 		Done:   true,
 	})
+	if prompt.skill != nil {
+		c.addItem(loadedSkillItem(itemID, prompt.skill.Name))
+	}
 	if err := c.persist(); err != nil {
 		c.addNotice("Session save failed: "+err.Error(), true)
 	}
 	c.emitStatus()
 
-	go c.run(runCtx, runID, prompt.display)
+	go c.run(runCtx, runID, display)
 	return nil
 }
 

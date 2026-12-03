@@ -566,7 +566,8 @@ func (a *App) replaceItem(it appsession.Item) {
 		previous := a.items[i]
 		a.list.noteUpdatedItem(previous, it)
 		a.noteExpandedTranscriptUpdate(previous, it)
-		if previous.Kind != it.Kind || it.Kind == appsession.ItemNote || (previous.Tool == nil) != (it.Tool == nil) || previous.Tool != nil && it.Tool != nil && (previous.Tool.ID != it.Tool.ID || previous.Tool.Name != it.Tool.Name) {
+		if previous.Kind != it.Kind || it.Kind == appsession.ItemNote || (previous.Tool == nil) != (it.Tool == nil) || previous.Tool != nil && it.Tool != nil &&
+			(previous.Tool.ID != it.Tool.ID || previous.Tool.Name != it.Tool.Name || previous.Tool.SkillName() != it.Tool.SkillName()) {
 			a.transcriptRowsDirty = true
 		}
 		if a.list != nil {

@@ -20,6 +20,7 @@ type queuedPrompt struct {
 	text            string
 	attachmentLabel string
 	content         agentcore.ContentList
+	skill           *agentcore.SkillInvocation
 	browserWaitRun  string // trusted continuation reservation, never decoded from user input
 }
 

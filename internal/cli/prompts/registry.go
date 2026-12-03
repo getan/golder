@@ -192,11 +192,12 @@ func SyncExtensionSkills(reg *runtime.SlashRegistry, m *extensions.Manager) {
 	for _, s := range m.Skills() {
 		name := s.Frontmatter.Name
 		cmd := s.SlashCommand()
-		cmd.Expand = func(args string) string {
+		cmd.Expand = nil
+		cmd.Run = func(args string) runtime.SlashOutcome {
 			if current := m.Skill(name); current != nil {
-				return current.SlashCommand().Expand(args)
+				return runtime.SlashOutcome{Prompt: current.SlashCommand().Expand(args), SkillName: name}
 			}
-			return "Skill " + name + " is disabled or unavailable; do not execute its workflow."
+			return runtime.SlashOutcome{Kind: runtime.SlashAction, Message: "Skill " + name + " is disabled or unavailable."}
 		}
 		reg.AddSkill(cmd)
 	}
@@ -214,7 +215,7 @@ func RegisterExtensionCommands(reg *runtime.SlashRegistry, m *extensions.Manager
 		}
 		reg.AddBuiltin(runtime.SlashCommand{Name: kind, Category: runtime.CategoryExtensions,
 			Description: description, ArgumentHint: hint,
-			Run: func(args string) (string, string) {
+			Run: func(args string) runtime.SlashOutcome {
 				duration := 30 * time.Second
 				if strings.HasPrefix(strings.TrimSpace(args), "setup ") {
 					duration = 10 * time.Minute
@@ -223,10 +224,10 @@ func RegisterExtensionCommands(reg *runtime.SlashRegistry, m *extensions.Manager
 				defer cancel()
 				r, err := extensioncmd.Execute(ctx, m, kind, strings.Fields(args))
 				if err != nil {
-					return err.Error(), ""
+					return runtime.SlashOutcome{Kind: runtime.SlashAction, Message: err.Error()}
 				}
 				SyncExtensionSkills(reg, m)
-				return extensions.DisplayText(r.Text, 16000), r.Prompt
+				return runtime.SlashOutcome{Message: extensions.DisplayText(r.Text, 16000), Prompt: r.Prompt, SkillName: r.SkillName}
 			},
 		})
 	}

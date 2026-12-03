@@ -91,10 +91,14 @@ type toolUpdateMsg struct {
 // result metadata (Details) when it reported any, e.g. edit's diff.
 type toolEndMsg struct {
 	id      string
+	name    string
 	ok      bool
 	result  string
 	details any
 }
+
+// skillLoadedMsg follows an accepted manual Skill prompt, not a tool call.
+type skillLoadedMsg struct{ name string }
 
 // subagentProgressMsg carries a running sub-agent's structured progress
 // (translated from agentcore.SubAgentProgressEvent). id is the parent task

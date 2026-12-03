@@ -137,6 +137,12 @@ func (c *Controller) addNote(n judge.Note) {
 	})
 }
 
+func loadedSkillItem(userID, name string) Item {
+	id := userID + "-skill"
+	return Item{ID: id, Kind: ItemTool, Text: "Skill", Done: true,
+		Tool: &ToolState{ID: id, Name: "skill", Details: map[string]any{"skillName": name}}}
+}
+
 // seed rebuilds the transcript from persisted history. It mirrors the TUI's
 // seedTranscript: text blocks become their own items, tool calls are paired
 // with their recorded results, and compaction checkpoints show as notices.
@@ -155,6 +161,12 @@ func (c *Controller) seed(history []agentcore.Message) {
 	for _, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
+			if msg.Skill != nil && msg.Skill.Name != "" && msg.Skill.Command != "" {
+				id := next("h-user")
+				c.appendChild(Item{ID: id, Kind: ItemUser, Text: msg.Skill.Command, Done: true})
+				c.appendChild(loadedSkillItem(id, msg.Skill.Name))
+				continue
+			}
 			text := agentcore.ContentToText(msg.Content)
 			images := userImages(msg.Content)
 			if text == "" && len(images) == 0 {

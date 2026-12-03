@@ -158,16 +158,10 @@ type SlashCommand struct {
 	// and mutate live runtime state, which Expand (a pure prompt producer)
 	// cannot. Nil for a prompt command.
 	Action func(args string) string
-	// Run is the hybrid of Action and Expand: it performs a side effect AND may
-	// produce prompt text to run as the next agent turn. It returns
-	// (message, prompt): message is shown to the user immediately (like an
-	// Action's status, e.g. plugin notifications), and prompt, when non-empty, is
-	// run as a normal turn (like Expand's output). This is what a plugin command
-	// needs — it RPCs its plugin (side effect), surfaces the returned
-	// notifications (message), then injects the returned prompt (prompt). Set
-	// instead of Expand/Action for such a command; nil otherwise. When Run is set
-	// it takes precedence over Expand (but Action still wins over Run).
-	Run func(args string) (message, prompt string)
+	// Run resolves a hybrid command that can both show a status Message and
+	// produce a Prompt, or a Skill that must recheck availability on invocation.
+	// It takes precedence over Expand (but Action still wins over Run).
+	Run func(args string) SlashOutcome
 }
 
 // Command categories group slash commands in /help and the TUI menu. They are
@@ -241,6 +235,8 @@ type SlashOutcome struct {
 	Kind    SlashKind
 	Prompt  string
 	Message string
+	// SkillName is set only for a registered Skill expanded as a prompt.
+	SkillName string
 }
 
 // builtinCommands holds compile-time registered commands, keyed by name. It is
@@ -474,13 +470,15 @@ func (r *SlashRegistry) ResolveOutcome(input string) (SlashOutcome, error) {
 		return SlashOutcome{Handled: true, Kind: SlashAction, Message: cmd.Action(args)}, nil
 	}
 	if cmd.Run != nil {
-		// A hybrid command runs its side effect now and may yield prompt text.
-		// The outcome is a prompt (SlashPrompt) that also carries a Message to
-		// surface first; the caller shows Message then runs Prompt if non-empty.
-		message, prompt := cmd.Run(args)
-		return SlashOutcome{Handled: true, Kind: SlashPrompt, Message: message, Prompt: prompt}, nil
+		out := cmd.Run(args)
+		out.Handled = true
+		return out, nil
 	}
-	return SlashOutcome{Handled: true, Kind: SlashPrompt, Prompt: cmd.Expand(args)}, nil
+	out := SlashOutcome{Handled: true, Kind: SlashPrompt, Prompt: cmd.Expand(args)}
+	if cmd.Source == SourceSkill && strings.TrimSpace(out.Prompt) != "" {
+		out.SkillName = cmd.Name
+	}
+	return out, nil
 }
 
 // firstNonEmptyLine returns the first line of s whose trimmed form is non-empty,

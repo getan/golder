@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/runtime"
 )
@@ -138,6 +139,23 @@ func TestSkillDetailsHaveNoConnectionAndDoNotGrantTools(t *testing.T) {
 	}
 	if _, ok := m.slash.Lookup("demo"); ok {
 		t.Fatal("disabled skill remains a slash command")
+	}
+}
+
+func TestSkillsUseStartsMarkedPrompt(t *testing.T) {
+	m := extensionModel(t)
+	const line = "/skills use demo this change"
+	started := false
+	m.startRunFn = func(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
+		started = true
+		if prompt != "Inspect this change" || skill == nil || skill.Name != "demo" || skill.Command != line {
+			t.Fatalf("prompt=%q skill=%+v", prompt, skill)
+		}
+		return make(chan tea.Msg, 1), nil
+	}
+	m.runSlash(line)
+	if !started {
+		t.Fatal("/skills use did not start a Skill prompt")
 	}
 }
 

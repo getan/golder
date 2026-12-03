@@ -21,8 +21,9 @@ import (
 )
 
 type Response struct {
-	Text   string
-	Prompt string
+	Text      string
+	Prompt    string
+	SkillName string
 }
 
 // Seams keep the admin Lark helper update testable without network access.
@@ -122,7 +123,7 @@ func Execute(ctx context.Context, m *extensions.Manager, kind string, args []str
 		case "preview":
 			return Response{Text: s.Body}, nil
 		case "use":
-			return Response{Text: "Using skill · " + s.Frontmatter.Name, Prompt: s.SlashCommand().Expand(strings.Join(args[2:], " "))}, nil
+			return Response{Text: "Using skill · " + s.Frontmatter.Name, Prompt: s.SlashCommand().Expand(strings.Join(args[2:], " ")), SkillName: s.Frontmatter.Name}, nil
 		}
 		return Response{}, errors.New("unknown skill action")
 	}

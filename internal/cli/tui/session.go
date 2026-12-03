@@ -822,7 +822,7 @@ func (s *runSession) newRunChannel() chan tea.Msg {
 // DrainStream on a goroutine), returning the bridge channel and the first
 // waitForEvent Cmd so Update can pump the run's events. The context grows in
 // place (agentCtx is a pointer), so the next turn continues the conversation.
-func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
+func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 	content, err := ui.BuildUserContent(prompt)
 	if err != nil {
 		// A malformed image reference must not swallow the turn: fall back to the
@@ -844,7 +844,12 @@ func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
 	// Save the restore point's cursor before the prompt advances it.
 	s.preTurnLeaf = s.curLeaf
 	s.preTurnLabel = prompt
-	s.agentCtx.Messages = append(s.agentCtx.Messages, agentcore.NewUserInput(content))
+	input := agentcore.NewUserInput(content)
+	input.Skill = skill
+	if skill != nil {
+		s.preTurnLabel = skill.Command
+	}
+	s.agentCtx.Messages = append(s.agentCtx.Messages, input)
 	// Persist the prompt before the run starts: the first mid-run checkpoint
 	// lands only after the model's first reply, and a crash during that reply
 	// must not lose what the user typed. Best-effort — the run-end save retries
@@ -860,6 +865,9 @@ func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
 	// took a prompt and is working on it.
 	s.hostTurnStart()
 	ch := s.newRunChannel()
+	if skill != nil {
+		ch <- skillLoadedMsg{name: skill.Name}
+	}
 	return ch, startRunOn(ch, ctx, s.agentCtx, s.buildConfig(ch), s.onEvent)
 }
 
@@ -1081,6 +1089,11 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 	for _, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
+			if msg.Skill != nil && msg.Skill.Name != "" && msg.Skill.Command != "" {
+				t.addUser(msg.Skill.Command)
+				t.addToolCard(loadedSkillCard(msg.Skill.Name))
+				continue
+			}
 			if text := agentcore.ContentToText(msg.Content); text != "" {
 				// A `!` passthrough record replays as the shell card it rendered
 				// live, not as raw <user_shell_command> XML dumped into the

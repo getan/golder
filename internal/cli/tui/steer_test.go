@@ -106,7 +106,7 @@ func TestModelMidRunPromptCommandRefused(t *testing.T) {
 		Expand: func(args string) string { return "hello " + args },
 	})
 	var ran string
-	m.startRunFn = func(prompt string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		ran = prompt
 		ch := make(chan tea.Msg, 1)
 		return ch, func() tea.Msg { return nil }
@@ -197,7 +197,7 @@ func TestModelSteerInjectedAddsUserBlock(t *testing.T) {
 func TestModelRunEndSendsQueuedNext(t *testing.T) {
 	m := apply(t, NewModel(Options{}), tea.WindowSizeMsg{Width: 80, Height: 20})
 	var prompts []string
-	m.startRunFn = func(prompt string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		prompts = append(prompts, prompt)
 		return make(chan tea.Msg, 1), nil
 	}

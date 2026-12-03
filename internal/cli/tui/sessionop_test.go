@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/judge"
 )
@@ -96,7 +97,7 @@ func TestSessionOpHandsOffQueuedInput(t *testing.T) {
 	m := NewModel(Options{})
 	m.session = &runSession{}
 	m.steerQ.push("next question")
-	m.startRunFn = func(prompt string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		if prompt != "next question" {
 			t.Fatalf("started prompt = %q, want the queued message", prompt)
 		}

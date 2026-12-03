@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/remotecontrol"
@@ -49,7 +50,7 @@ func TestMobileTUIApprovesThroughOriginalDialog(t *testing.T) {
 
 func TestMobileTUIRejectsLocalImageReferences(t *testing.T) {
 	m, adapter := testMobileModel(t)
-	m.startRunFn = func(string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(string, *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		t.Fatal("remote input launched a local image read")
 		return nil, nil
 	}

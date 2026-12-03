@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/runtime"
 )
@@ -242,7 +243,7 @@ func TestSlashPromptCommandStartsRun(t *testing.T) {
 		Expand: func(args string) string { return "hello " + args },
 	})
 	var ran string
-	m.startRunFn = func(prompt string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		ran = prompt
 		ch := make(chan tea.Msg, 1)
 		return ch, func() tea.Msg { return nil }

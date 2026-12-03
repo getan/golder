@@ -231,6 +231,16 @@ func TestMessageRedaction(t *testing.T) {
 	}
 }
 
+func TestSkillCommandIsRedactedInSessionMetadata(t *testing.T) {
+	r := testRedactor(t, Redact)
+	msg := agentcore.UserMessage{Content: agentcore.ContentList{agentcore.NewTextContent("no arguments in the expanded body")},
+		Skill: &agentcore.SkillInvocation{Name: "review", Command: "/review " + githubKey}}
+	got := r.Message(SeamSession, msg).(agentcore.UserMessage)
+	if got.Skill == nil || got.Skill.Name != "review" || strings.Contains(got.Skill.Command, githubKey) || !strings.Contains(msg.Skill.Command, githubKey) {
+		t.Fatal("Skill metadata was not redacted independently of the original message")
+	}
+}
+
 func contentOf(m agentcore.Message) agentcore.ContentList {
 	switch msg := m.(type) {
 	case agentcore.UserMessage:

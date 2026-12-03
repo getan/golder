@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/computersetup"
@@ -241,7 +242,7 @@ func TestNewTurnCancelsPendingComputerSetupBeforeStarting(t *testing.T) {
 	s.computerSetup = setup
 	m := NewModel(Options{})
 	m.session = s
-	m.startRunFn = func(string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(string, *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		if setup.ctx.Err() == nil || s.computerSetup != nil {
 			t.Error("new turn started before desktop setup was canceled")
 		}

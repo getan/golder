@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/compaction"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runtime"
@@ -100,6 +101,16 @@ func (c *Controller) RunAction(ctx context.Context, id, args string) (ActionResu
 	c.mu.Unlock()
 	c.emitStatus()
 	res := ActionResult{Message: outcome.Message}
+	if outcome.SkillName != "" && strings.TrimSpace(outcome.Prompt) != "" {
+		text := strings.TrimSpace(outcome.Prompt)
+		content, display, err := buildUserAttachments(text, nil)
+		if err != nil {
+			return ActionResult{}, err
+		}
+		prompt := queuedPrompt{content: content, display: display, text: text,
+			skill: &agentcore.SkillInvocation{Name: outcome.SkillName, Command: line}}
+		return ActionResult{}, c.submitPrepared(ctx, prompt, "", nil, false, true)
+	}
 	if outcome.Prompt != "" {
 		// Prompt-producing slash actions must not become literal mid-run steer
 		// messages; this matches the TUI's command boundary.

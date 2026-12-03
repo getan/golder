@@ -116,7 +116,7 @@ func (a *App) groupExploreRows(rows []transcriptRow) []transcriptRow {
 	grouped := make([]transcriptRow, 0, len(rows))
 	for _, row := range rows {
 		item, ok := a.transcriptRowItem(row)
-		if ok && item.Kind == appsession.ItemTool && item.Tool != nil && explore.IsTool(item.Tool.Name) {
+		if ok && item.Kind == appsession.ItemTool && item.Tool != nil && item.Tool.SkillName() == "" && explore.IsTool(item.Tool.Name) {
 			if n := len(grouped); n > 0 && len(grouped[n-1].members) > 0 {
 				grouped[n-1].members = append(grouped[n-1].members, row)
 			} else {

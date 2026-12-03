@@ -261,6 +261,13 @@ func (a *App) noticeLine(c *ui.Context, it appsession.Item) {
 // shell call, the path for a file call, otherwise the tool and its first
 // argument.
 func toolHeadline(st appsession.ToolState) string {
+	if skill := st.SkillName(); skill != "" {
+		status := "loaded"
+		if st.Error {
+			status = "load failed"
+		}
+		return fmt.Sprintf("Skill · %s · %s", oneLine(skill, 110), status)
+	}
 	name := st.Name
 	if name == "" {
 		name = "tool"

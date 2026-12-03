@@ -153,7 +153,7 @@ func TestRecoveryReadyOnlyContinuesItsWaitingTaskOnce(t *testing.T) {
 	m, _ := recoveryModel(t)
 	m.browserUI.waitSession, m.browserUI.waitBrowser, m.browserUI.waitGeneration = m.session.header.ID, "browser-test", 1
 	starts := 0
-	m.startRunFn = func(prompt string) (chan tea.Msg, tea.Cmd) {
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 		if prompt != browserContinuePrompt {
 			t.Fatalf("replayed a browser action instead of a fresh observation turn: %q", prompt)
 		}

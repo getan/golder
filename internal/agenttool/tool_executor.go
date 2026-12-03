@@ -38,6 +38,9 @@ type ToolExecutorConfig struct {
 	PrepareArguments agentcore.PrepareArgumentsFunc
 	BeforeToolCall   agentcore.BeforeToolCallFunc
 	AfterToolCall    agentcore.AfterToolCallFunc
+	// SkillReadName labels read results from the session's Skill catalog. It
+	// does not participate in tool selection, validation, or authorization.
+	SkillReadName func(json.RawMessage) string
 	// BeginToolCall is an optional host-side admission barrier. It runs before
 	// preparation and returns a release function for the entire call. A host can
 	// stop admitting calls and wait for already admitted calls to finish.
@@ -84,7 +87,7 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 	if cfg.BeginToolCall != nil {
 		release, err := cfg.BeginToolCall(ctx, call)
 		if err != nil {
-			return finalizeToolCall(ctx, cfg, call, errorResult(err.Error()), true, emit)
+			return finalizeToolCall(ctx, cfg, call, call.Arguments, errorResult(err.Error()), true, emit)
 		}
 		if release != nil {
 			defer release()
@@ -98,7 +101,10 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 	if prep != nil {
 		// Prepare short-circuited (unknown tool / prepare error / validation /
 		// block / abort): finalize the error result without executing.
-		return finalizeToolCall(ctx, cfg, call, *prep, isError, emit)
+		if args == nil {
+			args = call.Arguments
+		}
+		return finalizeToolCall(ctx, cfg, call, args, *prep, isError, emit)
 	}
 
 	// 2. execute.
@@ -120,13 +126,14 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 	result, isError := runToolWithRetry(execCtx, cfg, tool, call, execArgs, emit)
 	if r := cfg.redactor(); r != nil {
 		result = r.ToolResult(call.Name, result)
+		isError = isError || result.IsError
 	}
 	if note := repairNoteFrom(execCtx); note != "" {
 		result.Content = append(result.Content, agentcore.NewTextContent("\n\nnote: "+note))
 	}
 
 	// 3. finalize: afterToolCall overrides.
-	return finalizeToolCall(ctx, cfg, call, result, isError, emit)
+	return finalizeToolCall(ctx, cfg, call, args, result, isError, emit)
 }
 
 // prepareToolCall performs the prepare phase. On success it returns the tool and
@@ -255,7 +262,7 @@ func prepareToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 						r.Content = append(r.Content, agentcore.NewTextContent(note))
 					}
 				}
-				return nil, nil, ctx, &r, true
+				return nil, args, ctx, &r, true
 			}
 			// Sandbox request (judge Contain tier / reviewer-failure containment):
 			// publish it for the executing tool. A tool that cannot isolate must
@@ -416,7 +423,7 @@ func runTool(ctx context.Context, tool agentcore.AgentTool, call agentcore.Agent
 // finalizeToolCall applies the afterToolCall hook (field-level override, no deep
 // merge), emits the tool_execution_end event, and builds the ToolResultMessage.
 // It returns the message and whether this result requests termination.
-func finalizeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError bool, emit agentcore.EmitFunc) (agentcore.ToolResultMessage, bool) {
+func finalizeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore.AgentToolCall, args json.RawMessage, result agentcore.AgentToolResult, isError bool, emit agentcore.EmitFunc) (agentcore.ToolResultMessage, bool) {
 	if cfg.AfterToolCall != nil {
 		if ov := cfg.AfterToolCall(ctx, call, result, isError); ov != nil {
 			if ov.Content != nil {
@@ -438,6 +445,17 @@ func finalizeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcor
 	// becomes a ToolResultMessage, so this is the single point where the
 	// executor-layer byte budget is enforced uniformly for ALL tools.
 	result.Content = clipToolResultContent(result.Content, cfg.MaxResultBytes)
+	if call.Name == "read" && cfg.SkillReadName != nil {
+		if name := cfg.SkillReadName(args); name != "" {
+			details, _ := result.Details.(map[string]any)
+			annotated := make(map[string]any, len(details)+1)
+			for k, v := range details {
+				annotated[k] = v
+			}
+			annotated["skillName"] = name
+			result.Details = annotated
+		}
+	}
 
 	if emit != nil {
 		_ = emit(ctx, agentcore.ToolExecutionEndEvent{ToolCallID: call.ID, ToolName: call.Name, Result: result, IsError: isError})

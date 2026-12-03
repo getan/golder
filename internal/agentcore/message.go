@@ -54,7 +54,8 @@ type UserMessage struct {
 	Timestamp int64       `json:"timestamp"`
 	// InputID identifies an actual frontend submission, not a synthetic user-role
 	// message. It survives session replay and does not go on the provider wire.
-	InputID string `json:"inputId,omitempty"`
+	InputID string           `json:"inputId,omitempty"`
+	Skill   *SkillInvocation `json:"skill,omitempty"`
 }
 
 // NewUserInput marks text or images submitted by a person to a durable session.

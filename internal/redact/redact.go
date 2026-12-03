@@ -318,7 +318,16 @@ func (r *Redactor) Message(seam Seam, m agentcore.Message) agentcore.Message {
 	}
 	switch msg := m.(type) {
 	case agentcore.UserMessage:
-		if content, changed := r.content(seam, "", msg.Content); changed {
+		content, changed := r.content(seam, "", msg.Content)
+		if msg.Skill != nil {
+			skill := *msg.Skill
+			skill.Command = r.Text(seam, "", skill.Command)
+			if skill != *msg.Skill {
+				msg.Skill = &skill
+				changed = true
+			}
+		}
+		if changed {
 			msg.Content = content
 			return msg
 		}

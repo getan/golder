@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -474,7 +475,7 @@ func (t *transcript) announceToolCard(c *toolCard) {
 // committed prefix, so the stored wrap is dropped for the next layout to
 // rebuild.
 func (t *transcript) appendToolBlock(c *toolCard) {
-	if isExploreTool(c.name) {
+	if c.skillName == "" && isExploreTool(c.name) {
 		if n := len(t.blocks); n > 0 && t.blocks[n-1].group != nil {
 			g := t.blocks[n-1].group
 			g.cards = append(g.cards, c)
@@ -490,6 +491,44 @@ func (t *transcript) appendToolBlock(c *toolCard) {
 	}
 	t.blocks = append(t.blocks, transcriptBlock{role: roleTool, card: c})
 	t.reflow()
+}
+
+// separateSkillCard promotes a completed read in place. A parallel batch can
+// already have grouped the reads on either side, so retain both groups and
+// their original order without duplicating the card or its review notes.
+func (t *transcript) separateSkillCard(c *toolCard) {
+	for i := len(t.blocks) - 1; i >= 0; i-- {
+		group := t.blocks[i].group
+		if group == nil {
+			continue
+		}
+		j := slices.Index(group.cards, c)
+		if j < 0 {
+			continue
+		}
+		var blocks []transcriptBlock
+		addGroup := func(cards []*toolCard) {
+			if len(cards) > 0 {
+				blocks = append(blocks, transcriptBlock{role: roleTool, group: &exploreGroup{cards: slices.Clone(cards), expanded: group.expanded}})
+			}
+		}
+		addGroup(group.cards[:j])
+		blocks = append(blocks, transcriptBlock{role: roleTool, card: c})
+		addGroup(group.cards[j+1:])
+		t.blocks = slices.Replace(t.blocks, i, i+1, blocks...)
+		delta := len(blocks) - 1
+		if t.activeAssistant > i {
+			t.activeAssistant += delta
+		}
+		if i < t.matStart {
+			t.matStart += delta
+		}
+		if i < t.matEnd {
+			t.matEnd += delta
+			t.prefixValid = false
+		}
+		return
+	}
 }
 
 // appendDeltaText grows the current assistant block by delta, creating the

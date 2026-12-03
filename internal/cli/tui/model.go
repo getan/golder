@@ -109,7 +109,7 @@ type Model struct {
 	// constructs an AgentContext + RunConfig from opts and the live session. It is
 	// nil for a session-less model (the pure constructor / tests), in which case a
 	// submit records the prompt but starts no run.
-	startRunFn func(prompt string) (chan tea.Msg, tea.Cmd)
+	startRunFn func(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd)
 
 	// session is the assembled run/persistence state (store, header, growing
 	// context, live config). It is nil for a session-less model; when set, the
@@ -1698,6 +1698,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout() // a first-seen id adds a row; keep the transcript sized to it
 		return m, m.pumpNext()
 
+	case skillLoadedMsg:
+		m.transcript.addToolCard(loadedSkillCard(msg.name))
+		return m, m.pumpNext()
+
 	case toolEndMsg:
 		if browser, generation, ok := browsercontinuation.WaitingTarget(msg.details); ok && m.session != nil && m.running && !m.interruptRequested {
 			m.browserUI.waitSession = m.session.header.ID
@@ -1711,8 +1715,20 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// block is now behind the commit boundary, which commitStable never
 		// rescans. Dropping the stored wrap is what settles the header on
 		// `Explored` instead of leaving it stuck.
-		if card, ok := m.toolCards[msg.id]; ok {
+		card, known := m.toolCards[msg.id]
+		if !known && msg.name == "read" && agentcore.SkillNameFromDetails(msg.details) != "" {
+			// A rejected call can end without a streaming announcement or start.
+			card = &toolCard{id: msg.id, name: msg.name}
+			m.toolCards[msg.id], m.lastToolCard = card, card
+		}
+		if card != nil {
+			wasSkill := card.skillName != ""
 			card.complete(msg.ok, msg.result, msg.details)
+			if !known {
+				m.transcript.announceToolCard(card)
+			} else if !wasSkill && card.skillName != "" {
+				m.transcript.separateSkillCard(card)
+			}
 			m.transcript.invalidateCard(card)
 			// A bash call that handed back a session id names that session for
 			// every later write_stdin card (see toolCard.writeStdinLead).
@@ -2803,7 +2819,10 @@ func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 		if len(args) == 0 {
 			return m.openExtensions(kind)
 		}
-		return m.runExtension(kind, args)
+		if kind != "skills" || args[0] != "use" {
+			return m.runExtension(kind, args)
+		}
+		// /skills use produces a prompt just like /<skill-name>.
 	}
 	// Bare /model opens the interactive model picker (arrow keys + Enter)
 	// instead of printing a text list; /model <n|id|think…> still resolves
@@ -2991,7 +3010,7 @@ func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 		m.transcript.addSystem(err.Error())
 		return m, nil
 	}
-	if outcome.Message != "" {
+	if outcome.Message != "" && (outcome.SkillName == "" || strings.TrimSpace(outcome.Prompt) == "") {
 		m.transcript.addSystem(outcome.Message)
 	}
 	// A live-state command (/model, /provider, and their `think` form) may have
@@ -3005,6 +3024,9 @@ func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 		// bar's configuration: let a changed value show itself once.
 		cmd := m.startStatusReveal()
 		return m, cmd
+	}
+	if outcome.SkillName != "" && strings.TrimSpace(outcome.Prompt) != "" {
+		return m.startPromptWithSkill(outcome.Prompt, &agentcore.SkillInvocation{Name: outcome.SkillName, Command: line})
 	}
 	return m.startPrompt(outcome.Prompt)
 }
@@ -3875,6 +3897,10 @@ func (m *Model) cancelPendingComputerForRun() {
 // pre-#392 system note and stays idle. It is shared by a plain submit and by a
 // slash prompt/skill command.
 func (m Model) startPrompt(prompt string) (tea.Model, tea.Cmd) {
+	return m.startPromptWithSkill(prompt, nil)
+}
+
+func (m Model) startPromptWithSkill(prompt string, skill *agentcore.SkillInvocation) (tea.Model, tea.Cmd) {
 	if prompt != browserContinuePrompt {
 		m.browserUI.waitSession, m.browserUI.ready = "", false
 	}
@@ -3888,7 +3914,7 @@ func (m Model) startPrompt(prompt string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.cancelPendingComputerForRun()
-	ch, cmd := m.startRunFn(prompt)
+	ch, cmd := m.startRunFn(prompt, skill)
 	m.beginRun(ch)
 	m.spinner.begin(time.Now(), m.thinkingLabel())
 	m.relayout()

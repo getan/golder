@@ -63,6 +63,14 @@ type ToolState struct {
 	Error bool
 }
 
+// SkillName is set for a local manual Skill row or an annotated read result.
+func (st ToolState) SkillName() string {
+	if st.Name == "read" || st.Name == "skill" {
+		return agentcore.SkillNameFromDetails(st.Details)
+	}
+	return ""
+}
+
 // TTYSummary is one interactive bash session available for terminal takeover.
 type TTYSummary struct {
 	ID       string

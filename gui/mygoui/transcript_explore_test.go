@@ -83,6 +83,34 @@ func TestExploreStreamingUpdatesAndStableGroupKey(t *testing.T) {
 	}
 }
 
+func TestSkillCardLeavesExploreWhenReadCompletes(t *testing.T) {
+	a := testApp()
+	for _, item := range []appsession.Item{
+		exploreTestTool("before", "read", map[string]any{"path": "a.go"}, "code"),
+		exploreTestTool("skill", "read", map[string]any{"path": "skills/review/SKILL.md"}, ""),
+		exploreTestTool("after", "read", map[string]any{"path": "docs/SKILL.md"}, "unregistered"),
+	} {
+		a.applyEvent(appsession.Event{Kind: appsession.EventItemAdded, Item: &item})
+	}
+	if rows := a.projectedTranscriptRows(); len(rows) != 1 || len(rows[0].members) != 3 {
+		t.Fatalf("unconfirmed reads grouped incorrectly: %+v", rows)
+	}
+	completed := exploreTestTool("skill", "read", map[string]any{"path": "skills/review/SKILL.md"}, "fixture instructions")
+	completed.Tool.Details = map[string]any{"skillName": "review"}
+	a.applyEvent(appsession.Event{Kind: appsession.EventItemUpdated, Item: &completed})
+	if rows := a.projectedTranscriptRows(); len(rows) != 3 || len(rows[0].members) != 1 || rows[1].key != "skill" || len(rows[1].members) != 0 || len(rows[2].members) != 1 {
+		t.Fatalf("Skill did not split Explore in place: %+v", rows)
+	}
+	tt := ui.NewTester(a.view, 1200, 900)
+	if !tt.HasText("Skill · review · loaded") || tt.HasText("fixture instructions") {
+		t.Fatalf("expected a collapsed Skill row: %q", tt.Texts())
+	}
+	completed.Tool.Error = true
+	if got := toolHeadline(*completed.Tool); got != "Skill · review · load failed" {
+		t.Fatalf("failure headline = %q", got)
+	}
+}
+
 func TestExploreKeepsApprovalsAndReviewVisibleWhenFolded(t *testing.T) {
 	a := testApp()
 	a.items = []appsession.Item{
