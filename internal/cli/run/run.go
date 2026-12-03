@@ -170,6 +170,9 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 	// the "fall back to file-based auto-memory" contract.
 	var memStore *memory.Store
 	if !noTools {
+		if dir := golderhome.File(golderhome.SessionsDir); dir != "" {
+			tools = append(tools, &agenttool.SessionSearchTool{Dir: dir, ProjectDir: cwd})
+		}
 		step = time.Now()
 		if store, err := OpenMemoryStore(memEnabled); err != nil {
 			fmt.Fprintf(os.Stderr, "golder: memory disabled: %v\n", err)
@@ -500,17 +503,15 @@ func ToolRegistry(tools []agentcore.AgentTool) *agenttool.ToolRegistry {
 // TodoReminders builds the per-turn system-reminder registry for a tool set
 // (US-002): it locates the stateful TodoTool and registers a TodoReminderProvider
 // over its shared store, so the model is reminded of unfinished tasks each turn.
-// It also registers a MemoryReminderProvider over the memory_search tool's store
-// (issue #481) when present, so relevant persisted memory is recalled each turn
-// (this is the recall channel used after auto-compaction), and the
+// For a bound session it also registers an opt-in selective memory reminder
+// over the memory_search tool's store, and registers the
 // stateless BudgetReminderProvider, which reads the run's budget state from the
 // context and reminds once per low-budget threshold crossing. Returns nil when
 // no provider applies (e.g. --no-tools), leaving injection disabled.
 //
 // The memory provider is wired with the [memory] recall policy: it ships
-// DISABLED (config.DefaultMemoryRecall), and when enabled it is guarded by a
-// minimum query size, a relevance overlap, and a throttled index reconcile —
-// see MemoryRecallSettings.
+// disabled by default. Enabled recall gates the lookup by input identity,
+// intent, scope and a durable budget before reconciling the index.
 func TodoReminders(tools []agentcore.AgentTool) *runtime.ReminderRegistry {
 	var providers []runtime.ReminderProvider
 	mem := config.ResolveMemoryRecall()
@@ -529,8 +530,19 @@ func TodoReminders(tools []agentcore.AgentTool) *runtime.ReminderRegistry {
 			}
 		case *agenttool.MemorySearchTool:
 			if tool.Store != nil {
+				sessionID := ""
+				for _, ref := range tool.DefaultScopes {
+					if ref.Scope == memory.ScopeSessions {
+						sessionID = ref.ScopeID
+						break
+					}
+				}
+				if sessionID == "" {
+					continue
+				}
 				providers = append(providers, &runtime.MemoryReminderProvider{
 					Store:             tool.Store,
+					SessionID:         sessionID,
 					Scopes:            append([]memory.ScopeRef(nil), tool.DefaultScopes...),
 					Disabled:          !mem.Recall,
 					MinUnits:          mem.RecallMinUnits,
@@ -557,8 +569,12 @@ func ConfigureMemoryScopes(tools []agentcore.AgentTool, projectDir, sessionID st
 	}
 	scopes := memory.DefaultScopes(projectID, sessionID)
 	for _, t := range tools {
-		if mt, ok := t.(*agenttool.MemorySearchTool); ok && mt.Store != nil {
-			mt.DefaultScopes = scopes
+		switch tool := t.(type) {
+		case *agenttool.MemorySearchTool:
+			tool.DefaultScopes = scopes
+		case *agenttool.SessionSearchTool:
+			tool.ProjectDir = projectDir
+			tool.CurrentSessionID = sessionID
 		}
 	}
 }

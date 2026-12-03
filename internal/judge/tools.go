@@ -97,6 +97,7 @@ var tools = map[string]toolInfo{
 	// executor attests the exact built-in implementation and validated call.
 	"todo":                  {readOnly: true},
 	"memory_search":         {readOnly: true},
+	"session_search":        {readOnly: true},
 	"schedule_list":         {readOnly: true},
 	"get_context_remaining": {readOnly: true},
 	"new_context":           {readOnly: true},

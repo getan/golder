@@ -6,11 +6,15 @@ package run
 // the todo one.
 
 import (
+	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/cli/config"
 	"github.com/getan/golder/internal/memory"
 )
 
@@ -65,10 +69,8 @@ func TestMemoryRootFromToolsAbsent(t *testing.T) {
 	}
 }
 
-// TestTodoRemindersRegistersMemoryProvider verifies TodoReminders builds a
-// non-empty registry from a memory_search tool alone, and stays nil when no
-// provider-bearing tool is present.
 func TestTodoRemindersRegistersMemoryProvider(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
 	root := t.TempDir()
 	store, err := memory.Open(filepath.Join(root, "index.db"), root, "")
 	if err != nil {
@@ -76,9 +78,28 @@ func TestTodoRemindersRegistersMemoryProvider(t *testing.T) {
 	}
 	defer store.Close()
 
-	reg := TodoReminders([]agentcore.AgentTool{&agenttool.MemorySearchTool{Store: store}})
-	if reg == nil || reg.Empty() {
-		t.Fatal("TodoReminders with a memory_search tool should yield a non-empty registry")
+	tools := []agentcore.AgentTool{&agenttool.MemorySearchTool{Store: store}}
+	if TodoReminders(tools).SetMemoryRecall(true) {
+		t.Fatal("an unbound tool must not enable per-turn memory lookup")
+	}
+	ConfigureMemoryScopes(tools, root, "session-1")
+	input := agentcore.MessageList{agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("Follow the prior release convention")})}
+	dir := filepath.Join(root, "projects", memory.ProjectID(root), "notes")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.md"), []byte("Release convention: always sign the archive."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := TodoReminders(tools).Messages(context.Background(), input); len(got) != 0 {
+		t.Fatalf("recall should be off by default: %+v", got)
+	}
+	if err := config.SetMemoryRecall(true); err != nil {
+		t.Fatal(err)
+	}
+	got := TodoReminders(tools).Messages(context.Background(), input)
+	if len(got) != 1 || !strings.Contains(agentcore.ContentToText(got[0].(agentcore.UserMessage).Content), "sign the archive") {
+		t.Fatalf("configured recall did not inject a scoped match: %+v", got)
 	}
 
 	if reg := TodoReminders(nil); reg != nil {
@@ -94,7 +115,11 @@ func TestConfigureMemoryScopes(t *testing.T) {
 	}
 	defer store.Close()
 	tool := &agenttool.MemorySearchTool{Store: store}
-	ConfigureMemoryScopes([]agentcore.AgentTool{tool}, "/work/project-a", "session-1")
+	history := &agenttool.SessionSearchTool{}
+	ConfigureMemoryScopes([]agentcore.AgentTool{tool, history}, "/work/project-a", "session-1")
+	if history.CurrentSessionID != "session-1" || history.ProjectDir != "/work/project-a" {
+		t.Fatalf("history scope = %+v", history)
+	}
 	if len(tool.DefaultScopes) != 3 {
 		t.Fatalf("scopes = %+v, want global/project/session", tool.DefaultScopes)
 	}

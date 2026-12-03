@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS memory_index (
 
 CREATE INDEX IF NOT EXISTS memory_index_scope_idx ON memory_index (scope, scope_id);
 CREATE INDEX IF NOT EXISTS memory_index_type_idx ON memory_index (type);
+
+CREATE TABLE IF NOT EXISTS memory_recall_turn (
+  seq INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  input_id TEXT NOT NULL,
+  global_at INTEGER,
+  UNIQUE(session_id, input_id)
+);
+CREATE INDEX IF NOT EXISTS memory_recall_turn_session ON memory_recall_turn(session_id, seq);
+CREATE TABLE IF NOT EXISTS memory_recall_delivered (
+  session_id TEXT NOT NULL,
+  source_version TEXT NOT NULL,
+  PRIMARY KEY(session_id, source_version)
+);
 `
 
 const ftsDDL = `

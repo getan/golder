@@ -20,7 +20,7 @@ const (
 	DefaultMemoryReconcileOnSearch = true
 	DefaultMemorySearchScoreFloor  = 0.15
 	DefaultMemoryCCIndex           = false
-	// The per-turn recall (the memory reminder) ships on, but with guards: a
+	// Automatic recall is opt-in. When enabled it requires intent and budget; a
 	// query made of one unit ("继续", "ok") recalls nothing, and a hit has to
 	// share at least DefaultMemoryRecallMinOverlap of the query's units before
 	// it is injected. The relative score floor in the store keeps the top hit
@@ -48,7 +48,7 @@ type MemoryConfig struct {
 	ReconcileOnSearch *bool    `toml:"reconcile_on_search"`
 	SearchScoreFloor  *float64 `toml:"search_score_floor"`
 	CCIndex           bool     `toml:"cc_index"`
-	// Recall is the per-turn memory reminder. Absent means on.
+	// Recall opts into selective automatic memory reminders. Absent means off.
 	Recall *bool `toml:"recall"`
 	// RecallMinUnits is how many query units a reminder query must have before
 	// the store is even searched; a unit is a word or a CJK bigram, so one

@@ -33,6 +33,14 @@ func seedSession(t *testing.T) (string, string) {
 	return home, header.ID
 }
 
+func TestRunSessionSearch(t *testing.T) {
+	_, id := seedSession(t)
+	var out, errs bytes.Buffer
+	if got := Run("search", []string{"--limit", "1", id, "LEAK ME"}, &out, &errs); got != 0 || !strings.Contains(out.String(), "line 2") || strings.Contains(out.String(), "sk-") {
+		t.Fatalf("exit=%d output=%q errors=%q", got, out.String(), errs.String())
+	}
+}
+
 // TestRunExportRedactsByDefault drives the CLI path end to end: the exported
 // file must not contain the secret material even though the session does.
 func TestRunExportRedactsByDefault(t *testing.T) {

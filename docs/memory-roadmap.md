@@ -17,10 +17,10 @@ implementation phases.
 - `memory_search`: ranked snippets over the index.
 - `memory_core`: lazy list/read of small global and current-project blocks;
   core content is never injected into the system prompt.
-- Per-turn recall: off by default; when enabled, a small, budgeted, ephemeral
-  system reminder. Do not look up memory at routine task startup. For a known
-  gap in project or session history, prefer that scope; consult global memory
-  only when a cross-project fact or preference is relevant.
+- [Selective automatic recall](low-frequency-memory-recall.md): opt in with
+  `/memory recall on`. Ordinary prompts and tool-only steps do not search.
+  Dependency cues route an eligible input to project/session memory or narrowly
+  scoped global preferences; at most one short cited result is injected.
 - `/dream`: deterministic dedupe/path cleanup plus LLM merge/prune/distill.
 - Redaction runs at indexing and recall boundaries.
 
@@ -52,8 +52,15 @@ memory lookup results. Compaction itself never writes to global core memory.
 
 Current builds can resume v1–v3 sessions; previously discarded messages cannot
 be recovered from their inline summaries. Older binaries do not read v4 files.
-Preserving the transcript increases disk usage over time, and the current
-whole-session read limit still applies.
+Preserving the transcript increases disk usage over time, and the whole-session
+read limit still applies to resume. For an on-demand literal phrase search, use
+`golder session search <session-id> "phrase"` or the `session_search` tool.
+Search streams one JSONL, including sibling branches and pre-compaction entries,
+and returns redacted excerpts with entry IDs and line numbers. Older hits can be
+paged with `--before-line N` (CLI flags precede the positionals). The agent tool
+defaults to the active session and permits a named session in the launch project,
+not a cross-project scan. Search covers saved text and tool arguments/results,
+not image bytes, and explicitly reports malformed or oversized lines it skipped.
 
 [pi-compact]: https://cdn.jsdelivr.net/npm/open-pi-coding-agent@0.57.2/docs/compaction.md
 

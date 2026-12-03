@@ -126,8 +126,8 @@ func printRecallSection(out io.Writer, color bool) {
 	for _, p := range stats.LastPaths {
 		fmt.Fprintf(out, "      %s\n", ui.Colorize(color, ui.Dim, p))
 	}
-	fmt.Fprintf(out, "    %s %d injected, %d skipped\n",
-		ui.Colorize(color, ui.Dim, "this process:"), stats.Fires, stats.Skips)
+	fmt.Fprintf(out, "    %s %d automatic queries (%d global), %d injected, %d skipped\n",
+		ui.Colorize(color, ui.Dim, "this process:"), stats.Queries, stats.Global, stats.Fires, stats.Skips)
 }
 
 func recallIntervalLabel(d time.Duration) string {

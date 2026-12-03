@@ -21,6 +21,7 @@ type SearchResult struct {
 	Type    Type
 	// Importance is the normalized 0..1 frontmatter signal used in ranking.
 	Importance float64
+	Version    string `json:"-"` // index fingerprint, for recall deduplication
 }
 
 // SearchOptions tunes a Store.Search call. All fields are optional; the zero
@@ -35,6 +36,7 @@ type SearchOptions struct {
 	Scope   string
 	ScopeID string
 	Type    string
+	Types   []Type // optional allowlist, intersected with Type
 	// Limit caps the number of returned results; <=0 means the default of 10.
 	Limit int
 	// ReconcileFirst runs a lazy Store.Reconcile before searching so that
@@ -99,7 +101,7 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 SELECT mi.path, mi.scope, mi.scope_id, mi.type,
        snippet(memory_fts, 0, '<<', '>>', '...', 32) AS snippet,
        bm25(memory_fts) AS score, mi.body,
-       mi.access_count, mi.last_accessed_at, mi.modified_at, mi.importance
+       mi.access_count, mi.last_accessed_at, mi.modified_at, mi.importance, mi.fingerprint
 FROM memory_fts
 JOIN memory_index mi ON mi.id = memory_fts.rowid
 WHERE memory_fts MATCH ?`)
@@ -130,6 +132,12 @@ WHERE memory_fts MATCH ?`)
 		sb.WriteString(" AND mi.type = ?")
 		args = append(args, opts.Type)
 	}
+	if len(opts.Types) > 0 {
+		sb.WriteString(" AND mi.type IN (?" + strings.Repeat(",?", len(opts.Types)-1) + ")")
+		for _, typ := range opts.Types {
+			args = append(args, typ)
+		}
+	}
 	if opts.SkipCheckpoint {
 		sb.WriteString(` AND mi.type != 'checkpoint' AND NOT (mi.scope = 'sessions' AND (mi.path LIKE '%/checkpoint.md' OR mi.path LIKE '%\checkpoint.md'))`)
 	}
@@ -153,17 +161,17 @@ WHERE memory_fts MATCH ?`)
 	var candidates []candidate
 	for rows.Next() {
 		var (
-			path, scope, scopeID, typ string
-			snippet                   sql.NullString
-			bm25                      float64
-			body                      string
-			accessCount               int64
-			lastAccessed              int64
-			modified                  int64
-			importance                float64
+			path, scope, scopeID, typ, version string
+			snippet                            sql.NullString
+			bm25                               float64
+			body                               string
+			accessCount                        int64
+			lastAccessed                       int64
+			modified                           int64
+			importance                         float64
 		)
 		if err := rows.Scan(&path, &scope, &scopeID, &typ, &snippet, &bm25, &body,
-			&accessCount, &lastAccessed, &modified, &importance); err != nil {
+			&accessCount, &lastAccessed, &modified, &importance, &version); err != nil {
 			return nil, fmt.Errorf("memory: scan search row: %w", err)
 		}
 		snip := snippet.String
@@ -179,6 +187,7 @@ WHERE memory_fts MATCH ?`)
 				ScopeID:    scopeID,
 				Type:       Type(typ),
 				Importance: importance,
+				Version:    version,
 			},
 			accessCount:  accessCount,
 			lastAccessed: lastAccessed,

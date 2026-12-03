@@ -634,10 +634,7 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 		}
 		deps.reminders = pc.Reminders
 	}
-	deps.agentCtx.Messages = append(deps.agentCtx.Messages, agentcore.UserMessage{
-		RoleField: agentcore.RoleUser,
-		Content:   content,
-	})
+	deps.agentCtx.Messages = append(deps.agentCtx.Messages, agentcore.NewUserInput(content))
 	cfg := runtime.RunConfig{
 		LoopConfig: runtime.LoopConfig{
 			Model:         deps.live.Model,

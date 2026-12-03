@@ -671,7 +671,7 @@ func (s *runSession) steerPull(ch chan tea.Msg) func() []agentcore.AgentMessage 
 				// fall back to plain text, exactly like startRun.
 				content = agentcore.ContentList{agentcore.NewTextContent(text)}
 			}
-			msgs = append(msgs, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: content})
+			msgs = append(msgs, agentcore.NewUserInput(content))
 		}
 		return msgs
 	}
@@ -844,10 +844,7 @@ func (s *runSession) startRun(prompt string) (chan tea.Msg, tea.Cmd) {
 	// Save the restore point's cursor before the prompt advances it.
 	s.preTurnLeaf = s.curLeaf
 	s.preTurnLabel = prompt
-	s.agentCtx.Messages = append(s.agentCtx.Messages, agentcore.UserMessage{
-		RoleField: agentcore.RoleUser,
-		Content:   content,
-	})
+	s.agentCtx.Messages = append(s.agentCtx.Messages, agentcore.NewUserInput(content))
 	// Persist the prompt before the run starts: the first mid-run checkpoint
 	// lands only after the model's first reply, and a crash during that reply
 	// must not lose what the user typed. Best-effort — the run-end save retries

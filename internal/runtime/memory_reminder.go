@@ -51,6 +51,10 @@ type MemoryReminderProvider struct {
 	// takes precedence over Scope/ScopeID.
 	Scopes []memory.ScopeRef
 
+	// SessionID enables the frontend's conservative automatic policy. The
+	// unbound provider is retained for callers supplying their own recall policy.
+	SessionID string
+
 	// Disabled turns the reminder off without unwiring it: the shipped default
 	// (config.DefaultMemoryRecall is false), so the store and the memory_search
 	// tool stay available while no turn injects anything.
@@ -92,6 +96,9 @@ func (p *MemoryReminderProvider) Reminder(ctx context.Context, msgs agentcore.Me
 	}
 	if p.Disabled {
 		return "", false
+	}
+	if p.SessionID != "" {
+		return p.selectiveRecall(ctx, msgs, time.Now())
 	}
 
 	query := latestUserText(msgs)
@@ -214,6 +221,8 @@ func (p *MemoryReminderProvider) reconcileDue(now time.Time) bool {
 type RecallStats struct {
 	Fires      int
 	Skips      int
+	Queries    int
+	Global     int
 	LastQuery  string
 	LastReason string
 	LastPaths  []string
@@ -236,6 +245,8 @@ func recordRecall(s RecallStats) {
 	} else {
 		recallLog.stats.Skips++
 	}
+	recallLog.stats.Queries += s.Queries
+	recallLog.stats.Global += s.Global
 	recallLog.stats.LastQuery = s.LastQuery
 	recallLog.stats.LastReason = s.LastReason
 	recallLog.stats.LastPaths = append([]string(nil), s.LastPaths...)

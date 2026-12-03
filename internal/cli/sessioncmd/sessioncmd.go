@@ -16,6 +16,8 @@
 package sessioncmd
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -34,10 +36,38 @@ func Run(cmd string, args []string, out, errOut io.Writer) int {
 		return runList(out, errOut)
 	case "repair":
 		return runRepair(args, out, errOut)
+	case "search":
+		return runSearch(args, out, errOut)
 	default:
-		fmt.Fprintf(errOut, "golder session: unknown command %q (want export, list, repair, or resume)\n", cmd)
+		fmt.Fprintf(errOut, "golder session: unknown command %q (want export, list, repair, resume, or search)\n", cmd)
 		return 2
 	}
+}
+
+func runSearch(args []string, out, errOut io.Writer) int {
+	flags := flag.NewFlagSet("session search", flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	limit := flags.Int("limit", 8, "maximum matches (up to 20)")
+	before := flags.Int("before-line", 0, "exclusive cursor for older matches")
+	flags.Usage = func() {
+		fmt.Fprintln(errOut, "usage: golder session search [--limit N] [--before-line N] <session-id> <phrase>")
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() != 2 || *limit < 1 || *before < 0 {
+		flags.Usage()
+		return 2
+	}
+	store, err := headless.SessionStore()
+	if err != nil {
+		fmt.Fprintf(errOut, "golder session search: %v\n", err)
+		return 1
+	}
+	result, err := session.SearchHistory(context.Background(), store.Dir(), flags.Arg(0), flags.Arg(1), session.HistorySearchOptions{Limit: *limit, BeforeLine: *before}, nil)
+	if err != nil {
+		fmt.Fprintf(errOut, "golder session search: %v\n", err)
+		return 1
+	}
+	session.FormatHistorySearch(out, result)
+	return 0
 }
 
 // runRepair implements `golder session repair <id>`: replace each line over the

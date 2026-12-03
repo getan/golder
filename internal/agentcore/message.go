@@ -1,6 +1,7 @@
 package agentcore
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 )
@@ -51,6 +52,14 @@ type UserMessage struct {
 	RoleField string      `json:"role"`
 	Content   ContentList `json:"content"`
 	Timestamp int64       `json:"timestamp"`
+	// InputID identifies an actual frontend submission, not a synthetic user-role
+	// message. It survives session replay and does not go on the provider wire.
+	InputID string `json:"inputId,omitempty"`
+}
+
+// NewUserInput marks text or images submitted by a person to a durable session.
+func NewUserInput(content ContentList) UserMessage {
+	return UserMessage{RoleField: RoleUser, Content: content, InputID: rand.Text()}
 }
 
 func (UserMessage) isMessage()     {}

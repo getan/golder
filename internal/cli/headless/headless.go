@@ -65,7 +65,7 @@ func Run(ctx context.Context, p RunParams, out, errOut io.Writer) int {
 		return 1
 	}
 	defer hs.close()
-	messages := append(priorMsgs, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: promptContent})
+	messages := append(priorMsgs, agentcore.NewUserInput(promptContent))
 	agentCtx := &agentcore.AgentContext{
 		SystemPrompt: hs.header.SystemPrompt,
 		Messages:     messages,

@@ -184,7 +184,7 @@ func renderTranscript(h session.SessionHeader, msgs agentcore.MessageList, budge
 		case agentcore.AssistantMessage:
 			role, text = "assistant", agentcore.ContentToText(mm.Content)
 		case agentcore.ToolResultMessage:
-			if mm.ToolName == "memory_core" || mm.ToolName == "memory_search" {
+			if mm.ToolName == "memory_core" || mm.ToolName == "memory_search" || mm.ToolName == "session_search" {
 				continue
 			}
 			role, text = "tool", clip(agentcore.ContentToText(mm.Content), 500)

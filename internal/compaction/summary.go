@@ -276,7 +276,7 @@ func serializeConversation(msgs []agentcore.Message) string {
 				parts = append(parts, "[Assistant tool calls]: "+strings.Join(toolCalls, "; "))
 			}
 		case agentcore.ToolResultMessage:
-			if m.ToolName == "memory_core" || m.ToolName == "memory_search" {
+			if m.ToolName == "memory_core" || m.ToolName == "memory_search" || m.ToolName == "session_search" {
 				parts = append(parts, "[Tool result]: "+m.ToolName+" output omitted; use the lookup above again only if needed.")
 				continue
 			}
