@@ -1,6 +1,8 @@
 # golder
 
 > **Get a free one-month OpenCode Go key:** Star [Golder on GitHub](https://github.com/getan/golder) and send a screenshot showing your star to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). I’ll email you the key in return.
+>
+> **Shared usage quota:** The keys draw from a shared quota and are mainly for supporters to try OpenCode Go. As a solo developer, I can’t guarantee a smooth experience for heavy users. Thanks for understanding.
 
 **English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/)
 

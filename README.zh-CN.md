@@ -1,6 +1,8 @@
 # golder
 
 > **点 Star，免费领一个月的 OpenCode Go Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，把截图发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)。我会回邮件把 Key 发给你。
+>
+> **额度共享：** 赠送的 Key 使用共享额度，主要供支持者体验 OpenCode Go。个人开发不易，无法保证重度使用的体验，感谢理解。
 
 [English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/)
 
