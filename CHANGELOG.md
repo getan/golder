@@ -24,6 +24,11 @@ interactive REPL/TUI.
   mismatch now clears loading and reports an error instead of hanging.
 
 ### TUI
+- **Two-stage Ctrl+C survives background traffic and exits during a run.**
+  Git/status refreshes, resize, focus/blur and mouse motion no longer clear the
+  quit arm. The first Ctrl+C on a running turn interrupts and arms the exit;
+  the second quits even while the run is still unwinding. Malformed terminal
+  reports still clear the arm.
 - **Long work turns end with a Codex-style footer, and resumed sessions replay
   it.** A turn that used a tool and ran longer than a minute now ends with
   `Worked for 2m 05s · 14:32`; a turn crossing midnight adds the date

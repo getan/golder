@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/cli/ui"
 )
@@ -24,11 +26,10 @@ func abortedTurn() agentcore.AssistantMessage {
 	}
 }
 
-// TestModelInterruptIsIdempotent: the first press during a run cancels and says
-// so; further presses are absorbed. Before this, pressing again because the run
-// had not visibly stopped printed the notice a second time, which read as "the
-// key did nothing".
-func TestModelInterruptIsIdempotent(t *testing.T) {
+// TestModelSecondCtrlCQuitsDuringRun: the first press interrupts and arms the
+// exit; the second press quits even while the run is still unwinding. The
+// interrupt notice is still printed exactly once.
+func TestModelSecondCtrlCQuitsDuringRun(t *testing.T) {
 	m := NewModel(Options{})
 	calls := 0
 	m.interruptFn = func() { calls++ }
@@ -36,16 +37,28 @@ func TestModelInterruptIsIdempotent(t *testing.T) {
 
 	next, _ := m.Update(keyPress("ctrl+c"))
 	m = next.(Model)
-	next, _ = m.Update(keyPress("ctrl+c"))
-	m = next.(Model)
-	next, _ = m.Update(keyPress("esc"))
-	m = next.(Model)
-
 	if calls == 0 {
 		t.Fatal("the first press must request the interrupt")
 	}
+	if m.quitting || m.quitArmedAt.IsZero() {
+		t.Fatal("the first press should arm the second-press exit")
+	}
 	if got := strings.Count(strings.Join(blockTexts(m.transcript), "\n"), ui.InterruptingNotice); got != 1 {
 		t.Errorf("interrupt notice printed %d times, want exactly 1", got)
+	}
+	next, cmd := m.Update(keyPress("ctrl+c"))
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("the second Ctrl+C should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("the second Ctrl+C produced %T, want tea.QuitMsg", cmd())
+	}
+	if !m.quitting {
+		t.Error("the second Ctrl+C should mark the model quitting")
+	}
+	if got := strings.Count(strings.Join(blockTexts(m.transcript), "\n"), ui.InterruptingNotice); got != 1 {
+		t.Errorf("quit must not repeat the interrupt notice, got %d", got)
 	}
 }
 
@@ -66,8 +79,8 @@ func TestModelInterruptStateResetsPerRun(t *testing.T) {
 		t.Error("run end must clear the per-run interrupt state")
 	}
 
-	// The next run interrupts again rather than being absorbed.
-	m.running = true
+	// A new run clears the exit arm and interrupts again rather than quitting.
+	m.beginRun(nil)
 	next, _ = m.Update(keyPress("ctrl+c"))
 	m = next.(Model)
 	if !m.interruptRequested {
@@ -139,21 +152,24 @@ func TestModelRunEndKeepsRealErrors(t *testing.T) {
 	}
 }
 
-// TestModelInterruptPrintsWhileIdleAgain: after a run ends, an idle Ctrl+C goes
-// back to the arm/quit path (its own notice), not the interrupt path.
-func TestModelInterruptPrintsWhileIdleAgain(t *testing.T) {
+// TestModelCtrlCAfterInterruptQuits: the arm survives run end, so the second
+// Ctrl+C still quits instead of asking for a third press.
+func TestModelCtrlCAfterInterruptQuits(t *testing.T) {
 	m := NewModel(Options{})
 	m.running = true
 	m.interruptFn = func() {}
 	next, _ := m.Update(keyPress("ctrl+c"))
 	m = apply(t, next.(Model), runEndMsg{err: context.Canceled})
 
-	next, _ = m.Update(keyPress("ctrl+c"))
+	next, cmd := m.Update(keyPress("ctrl+c"))
 	m = next.(Model)
-	if m.quitArmedAt.IsZero() {
-		t.Error("an idle Ctrl+C after a run should arm the quit again")
+	if cmd == nil {
+		t.Fatal("the second Ctrl+C after run end should quit")
 	}
-	if joined := strings.Join(blockTexts(m.transcript), "\n"); !strings.Contains(joined, ui.QuitArmedNotice) {
-		t.Errorf("idle press should print the quit notice, got %q", joined)
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("the second Ctrl+C produced %T, want tea.QuitMsg", cmd())
+	}
+	if !m.quitting {
+		t.Error("the second Ctrl+C should mark the model quitting")
 	}
 }

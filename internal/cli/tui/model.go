@@ -1943,6 +1943,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// choice rather than a failure, so neither claims golder finished its
 		// work.
 		interrupted := wasInterrupted || errors.Is(msg.err, context.Canceled)
+		if interrupted && !m.quitArmedAt.IsZero() {
+			// Keep the second Ctrl+C reachable after a long unwind: the arm
+			// starts counting from the run's settlement, not from the press.
+			m.quitArmedAt = time.Now()
+		}
 		if interrupted || msg.err != nil {
 			m.browserUI.waitSession, m.browserUI.ready = "", false
 		}
@@ -3899,6 +3904,8 @@ func (m *Model) beginRun(ch chan tea.Msg) {
 	m.runCh = ch
 	m.running = true
 	m.runHadWork = false
+	m.quitArmedAt = time.Time{}
+	m.quitArmedKey = ""
 	m.interruptRequested = false
 	m.interruptNoticePrinted = false
 	m.toolCards = make(map[string]*toolCard)
@@ -4074,12 +4081,11 @@ func (m *Model) stepSeedMore(msg seedMoreMsg) tea.Cmd {
 	return seedMoreTick(m.seedMoreGen)
 }
 
-// disarmQuitOnInput cancels a pending two-stage quit on anything that is not
-// the same quit key again. This is deliberately a default-deny list: terminal
-// focus/blur reports, malformed reports and message types added later all
-// clear the arm without needing to be enumerated. Only periodic background
-// ticks are exempt, because they carry no person input and would otherwise
-// make a deliberate double press impossible.
+// disarmQuitOnInput cancels a pending two-stage quit only on person input that
+// is not the same quit key again. Background traffic — git/status refreshes,
+// history seeding, terminal resize/focus/blur reports and mouse motion — must
+// not break a deliberate double press. Malformed terminal reports still clear
+// the arm: they can be the tail of a split quit-key frame.
 func (m Model) disarmQuitOnInput(msg tea.Msg) Model {
 	if m.quitArmedAt.IsZero() {
 		return m
@@ -4090,12 +4096,18 @@ func (m Model) disarmQuitOnInput(msg tea.Msg) Model {
 		case "esc", "ctrl+c":
 			return m
 		}
-	case tea.KeyReleaseMsg:
-		// A release is not a new action; a terminal that reports event types
-		// sends the release of the very Escape that armed the quit.
+	case tea.KeyReleaseMsg, tea.FocusMsg, tea.BlurMsg, tea.MouseMotionMsg:
+		// These carry no new person action. A release is part of the very quit
+		// press that armed the arm, and focus/blur/motion can arrive at any time.
 		return m
-	case spinnerTickMsg, streamRenderTickMsg, selScrollTickMsg,
-		userShellTickMsg, gitRefreshTickMsg, updateTickMsg, logoFrameMsg:
+	case tea.PasteMsg, tea.MouseClickMsg, tea.MouseReleaseMsg, tea.MouseWheelMsg:
+		// Person input that is not the quit key: fall through and clear.
+	case uv.UnknownEvent:
+		// A cancelled/split report may be followed by its tail. Clear so that
+		// tail cannot complete a quit the person did not ask for.
+	default:
+		// Ticks, resize, git/status updates and message types added later are
+		// background traffic; they must not make a double press impossible.
 		return m
 	}
 	if _, ok := msg.(uv.UnknownEvent); ok {
@@ -4146,6 +4158,16 @@ func (m Model) clearDraft() Model {
 // user who pressed again because the run had not visibly stopped got a second
 // "(interrupting…)" line and read the pair as "the key did nothing".
 func (m Model) interruptOrQuit(source string) (tea.Model, tea.Cmd) {
+	// A quit armed by the first Ctrl+C/Esc completes on the same key again.
+	// While a run is still unwinding, the second press exits regardless of how
+	// long the cancellation took; the window only governs the idle case.
+	if !m.quitArmedAt.IsZero() && m.quitArmedKey == source &&
+		(m.running || time.Since(m.quitArmedAt) < quitArmWindow) {
+		m.traceExit("double_interrupt", true)
+		m.shutdownRemote()
+		m.quitting = true
+		return m, tea.Quit
+	}
 	if m.running {
 		diagtrace.Event("interrupt", "cancel requested session_op=%t run_cancel=%t already_requested=%t", m.sessionOpCancel != nil, m.interruptFn != nil, m.interruptRequested)
 		// A session op (/compact, /dream) has no run ctx of its own; cancel it
@@ -4160,6 +4182,10 @@ func (m Model) interruptOrQuit(source string) (tea.Model, tea.Cmd) {
 		if m.interruptFn != nil {
 			m.interruptFn()
 		}
+		// Arm the exit on the first press. Repeated presses then quit instead of
+		// being absorbed forever; the interrupt notice still appears once.
+		m.quitArmedAt = time.Now()
+		m.quitArmedKey = source
 		if m.interruptRequested {
 			return m, nil
 		}
@@ -4182,12 +4208,6 @@ func (m Model) interruptOrQuit(source string) (tea.Model, tea.Cmd) {
 		m.transcript.addSystem(ui.ShellInterruptingNotice)
 		m.relayout()
 		return m, nil
-	}
-	if !m.quitArmedAt.IsZero() && m.quitArmedKey == source && time.Since(m.quitArmedAt) < quitArmWindow {
-		m.traceExit("double_interrupt", true)
-		m.shutdownRemote()
-		m.quitting = true
-		return m, tea.Quit
 	}
 	m.quitArmedAt = time.Now()
 	m.quitArmedKey = source

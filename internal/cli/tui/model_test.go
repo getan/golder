@@ -99,10 +99,10 @@ func TestModelQuitArmClearedByOtherInput(t *testing.T) {
 	}
 }
 
-// TestModelQuitArmClearedByReports covers messages that are not key presses:
-// focus/blur reports and a malformed report that the decoder had to discard.
-// None of them may leave the quit armed for a later Escape to complete.
-func TestModelQuitArmClearedByReports(t *testing.T) {
+// TestModelQuitArmIgnoresNonInputMessages pins the regression: background
+// refreshes, resize and focus/blur/motion reports must not break a deliberate
+// double press. Only person input (or a malformed report) disarms.
+func TestModelQuitArmIgnoresNonInputMessages(t *testing.T) {
 	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 	for _, tc := range []struct {
 		name string
@@ -110,8 +110,9 @@ func TestModelQuitArmClearedByReports(t *testing.T) {
 	}{
 		{"focus", tea.FocusMsg{}},
 		{"blur", tea.BlurMsg{}},
-		{"malformed report", uv.UnknownEvent("input frame cancelled")},
 		{"mouse motion", tea.MouseMotionMsg{X: 1, Y: 1}},
+		{"resize", tea.WindowSizeMsg{Width: 80, Height: 24}},
+		{"background message", struct{ Kind string }{Kind: "git refresh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewModel(Options{})
@@ -119,15 +120,37 @@ func TestModelQuitArmClearedByReports(t *testing.T) {
 			if armed.(Model).quitArmedAt.IsZero() {
 				t.Fatal("first Esc should arm the quit")
 			}
-			cleared, _ := armed.Update(tc.msg)
-			if !cleared.(Model).quitArmedAt.IsZero() {
-				t.Fatalf("%s should clear the quit arm", tc.name)
+			kept, _ := armed.Update(tc.msg)
+			if kept.(Model).quitArmedAt.IsZero() {
+				t.Fatalf("%s should not clear the quit arm", tc.name)
 			}
-			again, cmd := cleared.Update(esc)
-			if cmd != nil || again.(Model).quitting {
-				t.Fatalf("%s then Esc must only re-arm, not quit", tc.name)
+			_, cmd := kept.Update(esc)
+			if cmd == nil {
+				t.Fatalf("the second Esc after %s should quit", tc.name)
+			}
+			if _, ok := cmd().(tea.QuitMsg); !ok {
+				t.Fatalf("the second Esc produced %T, want tea.QuitMsg", cmd())
 			}
 		})
+	}
+}
+
+// A malformed report can be the beginning of a split frame; its tail must not
+// complete a quit the person did not ask for.
+func TestModelQuitArmClearedByMalformedReport(t *testing.T) {
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+	m := NewModel(Options{})
+	armed, _ := m.Update(esc)
+	cleared, _ := armed.Update(uv.UnknownEvent("input frame cancelled"))
+	if !cleared.(Model).quitArmedAt.IsZero() {
+		t.Fatal("a malformed report should clear the quit arm")
+	}
+	again, cmd := cleared.Update(esc)
+	if cmd != nil || again.(Model).quitting {
+		t.Fatal("an Esc after a malformed report must only re-arm, not quit")
+	}
+	if again.(Model).quitArmedAt.IsZero() {
+		t.Fatal("the later Esc should arm a fresh quit")
 	}
 }
 
