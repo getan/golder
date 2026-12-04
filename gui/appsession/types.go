@@ -23,6 +23,8 @@ const (
 	// ItemNotice is a controller-level announcement (compaction, provider retry,
 	// interrupt, persistence failure).
 	ItemNotice ItemKind = "notice"
+	// ItemMeta is plain task metadata, such as the run completion time.
+	ItemMeta ItemKind = "meta"
 )
 
 // Item is one row of the transcript. The view renders it and never mutates it;

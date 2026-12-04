@@ -175,5 +175,5 @@ func renderMarkdown(src string, width int) string {
 	if width > 0 {
 		trimmed = ansi.Hardwrap(trimmed, width, false)
 	}
-	return trimmed
+	return linkifyOSC8(trimmed)
 }

@@ -27,6 +27,8 @@ func (a *App) itemView(c *ui.Context, it appsession.Item) {
 		a.toolCard(c, it)
 	case appsession.ItemNote:
 		a.noteLine(c, it)
+	case appsession.ItemMeta:
+		ui.Text(c.Key(it.ID), it.Text).FontSize(12).Selectable()
 	default:
 		a.noticeLine(c, it)
 	}

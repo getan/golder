@@ -1996,6 +1996,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		if !interrupted && msg.err == nil && !m.sideRun {
+			lang := "en"
+			if m.session != nil {
+				lang = m.conversationLang()
+			}
+			m.transcript.addMeta(completedAtText(lang))
+		}
 		m.sideRun = false
 		m.goalRun = false
 		if m.computerSuggested != "" {
@@ -3593,6 +3600,16 @@ func compactionNotice(msg compactionMsg, lang string) string {
 // runSession.lang), so a notice about the session is written in the language
 // the session is held in. A model with no session reads as English.
 func (m Model) conversationLang() string { return m.session.lang() }
+
+// completedAtText is the task-end time, not a per-step timestamp. It is plain
+// text: the caller renders it with the normal assistant style.
+func completedAtText(lang string) string {
+	now := time.Now().Format("15:04:05")
+	if lang == "zh" {
+		return "完成于 " + now
+	}
+	return "Completed at " + now
+}
 
 // refreshContextUsage seeds the status bar's context gauge from the messages
 // the session now holds: the inherited context at startup (a resumed session),

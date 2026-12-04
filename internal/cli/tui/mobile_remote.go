@@ -137,6 +137,8 @@ outer:
 			item.Role, item.Text = "user", block.text
 		case roleAssistant:
 			item.Role, item.Text = "assistant", block.text
+		case roleMeta:
+			item.Role, item.Text = "assistant", block.text
 		case roleTool:
 			if block.group != nil {
 				for j := len(block.group.cards) - 1; j >= 0; j-- {

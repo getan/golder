@@ -99,6 +99,12 @@ func (c *Controller) addNotice(text string, failed bool) {
 	})
 }
 
+// addMeta appends a plain task line, rendered without notice colors.
+func (c *Controller) addMeta(text string) {
+	now := time.Now()
+	c.addItem(Item{ID: fmt.Sprintf("meta-%d", now.UnixNano()), Kind: ItemMeta, Text: text, Done: true, Time: now})
+}
+
 // addNote records one permission-gate verdict as a transcript item.
 func (c *Controller) addNote(n judge.Note) {
 	// Match the TUI: routine approvals are diagnostic, while sandbox routing,

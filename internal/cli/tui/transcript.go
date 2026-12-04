@@ -55,6 +55,9 @@ const (
 	// approving a call on the user's behalf. Being muted, it was the line users
 	// scrolled past and then wondered why the context had changed size.
 	roleNotice
+	// roleMeta is a plain completion line (time), rendered in the normal
+	// assistant color rather than a muted system/notice color.
+	roleMeta
 )
 
 // transcriptBlock is one rendered turn in the transcript. text is the raw
@@ -328,6 +331,12 @@ func (t *transcript) addUser(text string) {
 // inline notes).
 func (t *transcript) addSystem(text string) {
 	t.blocks = append(t.blocks, transcriptBlock{role: roleSystem, text: text})
+	t.reflow()
+}
+
+// addMeta appends plain task metadata at the current end of the transcript.
+func (t *transcript) addMeta(text string) {
+	t.blocks = append(t.blocks, transcriptBlock{role: roleMeta, text: text})
 	t.reflow()
 }
 
@@ -1397,6 +1406,8 @@ func (t *transcript) renderBlock(i int) string {
 		// margin it was the one row that broke that column — most visibly for an
 		// interrupt, which lands directly under the card it stopped.
 		return t.theme.System.Render(indentBlock(WrapToWidth(blk.text, contentWidth(t.width)), contentIndent))
+	case roleMeta:
+		return t.theme.Assistant.Render(indentBlock(WrapToWidth(blk.text, contentWidth(t.width)), contentIndent))
 	default:
 		return t.renderAssistant(i, blk)
 	}

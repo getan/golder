@@ -731,6 +731,9 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	if perr := c.persist(); perr != nil {
 		c.addNotice("Session save failed: "+perr.Error(), true)
 	}
+	if err == nil && ctx.Err() == nil && !handoff && (final == nil || (final.StopReason != agentcore.StopReasonAborted && final.StopReason != agentcore.StopReasonError)) {
+		c.addMeta(completedAtText(c.conversationLanguage()))
+	}
 	c.mu.Lock()
 	c.status.ContextUsed = estimateTokens(c.agentCtx.Messages)
 	errText := c.status.Error
@@ -770,6 +773,14 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	c.emit(EventRunEnd, func(ev *Event) { ev.Error = errText })
 	c.emitStatus()
 	return nil, "", queuedPrompt{}, false
+}
+
+func completedAtText(lang string) string {
+	now := time.Now().Format("15:04:05")
+	if lang == "zh" {
+		return "完成于 " + now
+	}
+	return "Completed at " + now
 }
 
 // checkpointMidRun persists the conversation at turn boundaries so a crash
