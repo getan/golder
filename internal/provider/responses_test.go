@@ -1441,6 +1441,66 @@ func TestResponsesServerErrorIsRetriedBeforeContent(t *testing.T) {
 	}
 }
 
+// The exact failure reported by an OpenAI gateway: response.failed with
+// upstream_http2_stream_error before any output must use the same bounded retry
+// instead of ending the turn.
+func TestResponsesHTTP2StreamErrorIsRetriedBeforeContent(t *testing.T) {
+	fastRetryBackoff(t)
+	var calls int32
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return sseResponse(
+				`{"type":"response.failed","sequence_number":1,"response":{"id":"resp-h2","error":{"code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed"}}}`,
+			), nil
+		}
+		return sseResponse(completedFrame("recovered", "resp-2", "gpt-4o", 3, 4)), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	stream, err := withStreamRetry(d, WireResponses).StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion: %v", err)
+	}
+
+	var (
+		text    string
+		errText string
+		notices []StreamNoticeEvent
+	)
+	for ev := range stream.Events() {
+		switch e := ev.(type) {
+		case StreamDoneEvent:
+			text = agentcore.ContentToText(e.Message.Content)
+		case StreamErrorEvent:
+			errText = e.Message.ErrorMessage
+		case StreamNoticeEvent:
+			notices = append(notices, e)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Errorf("attempts = %d, want 2 (the HTTP/2 reset and one retry)", got)
+	}
+	if errText != "" {
+		t.Errorf("error = %q, want none: the retry answered", errText)
+	}
+	if text != "recovered" {
+		t.Errorf("text = %q, want the retry's answer", text)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("notices = %d (%+v), want exactly 1", len(notices), notices)
+	}
+	if notices[0].Reason != StreamCutUpstream {
+		t.Errorf("notice reason = %q, want %q", notices[0].Reason, StreamCutUpstream)
+	}
+	if !strings.Contains(notices[0].Detail, "upstream_http2_stream_error") {
+		t.Errorf("notice detail = %q, want the HTTP/2 code", notices[0].Detail)
+	}
+}
+
 // A deterministic failure code is not retryable: the wrapper must leave it
 // terminal even though response.failed is the same event the server_error path
 // uses.

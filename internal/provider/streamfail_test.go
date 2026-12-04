@@ -53,6 +53,7 @@ func TestIsStreamCutErrClassifiesUpstreamFailuresByCode(t *testing.T) {
 		want bool
 	}{
 		{"server_error", true},
+		{"upstream_http2_stream_error", true},
 		{"rate_limit_exceeded", true},
 		{"overloaded_error", true},
 		{"invalid_prompt", false},
@@ -64,6 +65,18 @@ func TestIsStreamCutErrClassifiesUpstreamFailuresByCode(t *testing.T) {
 		if got := isStreamCutErr(err); got != c.want {
 			t.Errorf("isStreamCutErr(%s) = %v, want %v", c.code, got, c.want)
 		}
+	}
+}
+
+// Some relays put the HTTP/2 reset in the message and leave the code empty.
+// The exact wording must still count as a retryable upstream cut.
+func TestIsStreamCutErrClassifiesHTTP2MessageFallback(t *testing.T) {
+	err := newUpstreamStreamError("", "response failed [resp_1]: upstream_http2_stream_error: Upstream HTTP/2 stream failed")
+	if !isStreamCutErr(err) {
+		t.Fatalf("isStreamCutErr(%v) = false, want a retryable upstream cut", err)
+	}
+	if got := streamCutReason(err); got != StreamCutUpstream {
+		t.Fatalf("streamCutReason(%v) = %q, want %q", err, got, StreamCutUpstream)
 	}
 }
 

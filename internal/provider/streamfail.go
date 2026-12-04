@@ -92,7 +92,17 @@ func (e *upstreamStreamError) Error() string { return e.text }
 // the code on purpose: errors.Is(err, errStreamUpstream) is the one question
 // isStreamCutErr asks, so a deterministic rejection must not answer yes.
 func (e *upstreamStreamError) Is(target error) bool {
-	return target == errStreamUpstream && retryableUpstreamCode(e.code)
+	if target != errStreamUpstream {
+		return false
+	}
+	if retryableUpstreamCode(e.code) {
+		return true
+	}
+	// Some OpenAI-compatible gateways flatten the code into the message instead
+	// of exposing it as response.error.code. Treat the exact HTTP/2 reset wording
+	// as retryable only when no code was supplied, so a deterministic rejection
+	// carrying an unrelated code cannot be re-issued by accident.
+	return strings.TrimSpace(e.code) == "" && retryableUpstreamText(e.text)
 }
 
 // newUpstreamStreamError builds the typed failure. text is the complete
@@ -117,10 +127,19 @@ func retryableUpstreamCode(code string) bool {
 		"api_error", "overloaded_error", "overloaded",
 		"rate_limit_exceeded", "rate_limit_error",
 		"service_unavailable", "temporarily_unavailable", "unavailable",
-		"timeout", "vector_store_timeout":
+		"timeout", "vector_store_timeout",
+		"upstream_http2_stream_error":
 		return true
 	}
 	return false
+}
+
+// retryableUpstreamText recognizes the exact OpenAI upstream HTTP/2 reset that
+// some gateways put in the message because they do not set response.error.code.
+func retryableUpstreamText(text string) bool {
+	msg := strings.ToLower(text)
+	return strings.Contains(msg, "upstream_http2_stream_error") ||
+		strings.Contains(msg, "upstream http/2 stream failed")
 }
 
 // Watchdog phases: the two windows are different questions, and a person reading

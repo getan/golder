@@ -90,6 +90,12 @@ interactive REPL/TUI.
   call resets the run.
 
 ### Provider
+- **Retry OpenAI's upstream HTTP/2 stream resets.** A Responses
+  `response.failed` carrying `upstream_http2_stream_error`
+  ("Upstream HTTP/2 stream failed") now belongs to the retryable upstream
+  class: a cut before output is re-issued and a cut after visible text
+  continues, within the existing bounded budget. The message-only variant some
+  gateways return is covered too.
 - Accept the legacy Chat Completions `delta.function_call` shape, and treat a
   repeated tool-call index carrying a new id as a new call. Gateways that omit
   `index` or use the pre-tool_calls shape no longer lose or merge calls.
