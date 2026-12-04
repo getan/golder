@@ -851,6 +851,61 @@ func (s *Store) AppendBranch(header SessionHeader, parentLeafID string, messages
 	return leaf, nil
 }
 
+// UpdateEntryMessage replaces one entry's message in place. It is used for
+// metadata that is only known after the assistant message was already
+// checkpointed (the completed-turn footer). The entry must currently hold an
+// assistant message; touching a tool result or user turn would corrupt the
+// conversation.
+func (s *Store) UpdateEntryMessage(id, entryID string, message agentcore.Message) error {
+	header, entries, err := s.LoadEntries(id)
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		if entries[i].ID != entryID {
+			continue
+		}
+		if _, ok := entries[i].Message.(agentcore.AssistantMessage); !ok {
+			return fmt.Errorf("session: entry %s is not an assistant message", entryID)
+		}
+		entries[i].Message = redactMessage(redact.SeamSession, message)
+		header.UpdatedAt = time.Now().UTC()
+		return s.writeEntries(header, entries)
+	}
+	return fmt.Errorf("session: entry %s not found", entryID)
+}
+
+// UpdateLastAssistant replaces the nearest assistant entry on the branch that
+// ends at leafID. It is the footer's write path: the final assistant may be
+// followed by a tool result or a settled `!` command, so the active leaf is not
+// necessarily the assistant entry that carries the stats.
+func (s *Store) UpdateLastAssistant(id, leafID string, message agentcore.Message) error {
+	if leafID == "" {
+		return fmt.Errorf("session: empty leaf id")
+	}
+	header, entries, err := s.LoadEntries(id)
+	if err != nil {
+		return err
+	}
+	index := make(map[string]int, len(entries))
+	for i := range entries {
+		index[entries[i].ID] = i
+	}
+	for cur := leafID; cur != ""; {
+		i, ok := index[cur]
+		if !ok {
+			break
+		}
+		if _, ok := entries[i].Message.(agentcore.AssistantMessage); ok {
+			entries[i].Message = redactMessage(redact.SeamSession, message)
+			header.UpdatedAt = time.Now().UTC()
+			return s.writeEntries(header, entries)
+		}
+		cur = entries[i].ParentID
+	}
+	return fmt.Errorf("session: no assistant entry on branch ending at %s", leafID)
+}
+
 func extendEntries(entries []Entry, parent string, messages agentcore.MessageList) ([]Entry, string) {
 	now := time.Now().UTC()
 	for _, m := range messages {

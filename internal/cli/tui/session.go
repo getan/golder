@@ -1028,6 +1028,18 @@ func (s *runSession) persist() error {
 	return err
 }
 
+// updateTurnFooter rewrites the last persisted assistant entry with the
+// completed-turn stats. The final assistant is often checkpointed before run
+// end, so appending alone cannot carry the footer into a resumed session.
+func (s *runSession) updateTurnFooter(msg agentcore.AssistantMessage) {
+	if s == nil || s.store == nil || s.header.ID == "" || s.curLeaf == "" {
+		return
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	_ = s.store.UpdateLastAssistant(s.header.ID, s.curLeaf, msg)
+}
+
 // mergePendingUserShell appends the passthrough records buffered while a run
 // was in flight to the shared context. The caller is the tea goroutine, and
 // only after the run has fully drained (runEndMsg), so the agentCtx write does
@@ -1114,6 +1126,9 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 					res = &r
 				}
 				t.addToolCard(replayToolCard(c, res, bashSessions))
+			}
+			if footer := recordedWorkedForText(msg); footer != "" {
+				t.addMeta(footer)
 			}
 		}
 	}

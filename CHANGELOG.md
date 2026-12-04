@@ -24,6 +24,12 @@ interactive REPL/TUI.
   mismatch now clears loading and reports an error instead of hanging.
 
 ### TUI
+- **Long work turns end with a Codex-style footer, and resumed sessions replay
+  it.** A turn that used a tool and ran longer than a minute now ends with
+  `Worked for 2m 05s · 14:32`; a turn crossing midnight adds the date
+  (`12-05 00:05`), and a new year adds the year. The stats are stored on the
+  final assistant message, so `resume` shows the same footer. Short turns and
+  pure conversation stay quiet.
 - **A split Esc no longer turns a mouse/key report into typed text or an
   accidental double-Esc exit.** The shared terminal reader holds a lone Esc
   for a short report-joining window, releases it immediately when the next

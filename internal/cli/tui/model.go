@@ -294,6 +294,10 @@ type Model struct {
 	// spinner is the animated "working" indicator (verb + elapsed/token/effort
 	// stats) shown on the row above the input while a run is in flight.
 	spinner spinner
+	// runHadWork records whether the current run started a tool. The completed
+	// turn footer follows Codex: only a turn that did concrete work gets a
+	// duration, so a pure conversation never grows a divider.
+	runHadWork bool
 
 	// streamRenderArmed is true while a coalescing render tick is in flight:
 	// provider deltas keep growing the live assistant block, but no reflow runs
@@ -1609,6 +1613,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpNext()
 
 	case toolAnnounceMsg:
+		m.runHadWork = true
 		// A call seen live in a streaming partial opens its card immediately
 		// (codex Running order: call row above the text it produces). The
 		// transcript seals the in-progress text so later deltas render after
@@ -1639,6 +1644,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpNext()
 
 	case toolStartMsg:
+		m.runHadWork = true
 		// The executor phase completes what the live announce skipped (full
 		// args, echo, sub-agent row) without adding a second transcript block;
 		// a call never announced takes the full legacy create path (#389).
@@ -1703,6 +1709,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpNext()
 
 	case toolEndMsg:
+		m.runHadWork = true
 		if browser, generation, ok := browsercontinuation.WaitingTarget(msg.details); ok && m.session != nil && m.running && !m.interruptRequested {
 			m.browserUI.waitSession = m.session.header.ID
 			m.browserUI.waitBrowser, m.browserUI.waitGeneration = browser, generation
@@ -1950,6 +1957,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.err != nil:
 			m.transcript.addSystem("Run ended: " + msg.err.Error())
 		}
+		var footer string
+		var stamped agentcore.AssistantMessage
+		var stampedOK bool
+		if !interrupted && msg.err == nil && !m.sideRun && !m.spinner.start.IsZero() {
+			completedAt := time.Now()
+			duration := completedAt.Sub(m.spinner.start)
+			footer = workedForText(m.runHadWork, m.spinner.start, completedAt)
+			if m.session != nil && m.session.agentCtx != nil && m.runHadWork && duration > 0 {
+				stamped, stampedOK = stampTurnFooter(m.session.agentCtx.Messages, completedAt, duration)
+			}
+		}
 		// Persist the turn's new messages as a branch so the conversation survives
 		// exit and can be resumed (FR-16). This is race-free: the pump goroutine
 		// owns agentCtx.Messages during the run and only sends runEndMsg after
@@ -1978,6 +1996,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if err := m.session.persist(); err != nil {
 					m.transcript.addSystem("Session save failed: " + err.Error())
 				}
+				if stampedOK {
+					m.session.updateTurnFooter(stamped)
+				}
 				// Group this turn's file mutations into a rewind restore point.
 				m.session.commitRewindPoint()
 				if m.goalRun {
@@ -1996,12 +2017,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		if !interrupted && msg.err == nil && !m.sideRun {
-			lang := "en"
-			if m.session != nil {
-				lang = m.conversationLang()
-			}
-			m.transcript.addMeta(completedAtText(lang))
+		if footer != "" {
+			m.transcript.addMeta(footer)
 		}
 		m.sideRun = false
 		m.goalRun = false
@@ -3601,16 +3618,6 @@ func compactionNotice(msg compactionMsg, lang string) string {
 // the session is held in. A model with no session reads as English.
 func (m Model) conversationLang() string { return m.session.lang() }
 
-// completedAtText is the task-end time, not a per-step timestamp. It is plain
-// text: the caller renders it with the normal assistant style.
-func completedAtText(lang string) string {
-	now := time.Now().Format("15:04:05")
-	if lang == "zh" {
-		return "完成于 " + now
-	}
-	return "Completed at " + now
-}
-
 // refreshContextUsage seeds the status bar's context gauge from the messages
 // the session now holds: the inherited context at startup (a resumed session),
 // and the rebuilt context after /resume, /clone, /fork, /import, or /rewind.
@@ -3891,6 +3898,7 @@ func labelBashSession(card *toolCard, sessions map[string]string) {
 func (m *Model) beginRun(ch chan tea.Msg) {
 	m.runCh = ch
 	m.running = true
+	m.runHadWork = false
 	m.interruptRequested = false
 	m.interruptNoticePrinted = false
 	m.toolCards = make(map[string]*toolCard)

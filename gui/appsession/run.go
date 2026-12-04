@@ -446,6 +446,8 @@ func (c *Controller) run(ctx context.Context, runID, prompt string) {
 // runOnce folds one agent-loop run's ordered events into the transcript.
 func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentcore.AssistantMessage, error, bool) {
 	c.mu.Lock()
+	c.runStartedAt = time.Now()
+	c.runHadWork = false
 	notes := c.notes
 	agentCtx := c.agentCtx
 	c.preTurnLeaf = c.curLeaf
@@ -728,11 +730,31 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 		}
 		c.setError(errors.New(reason))
 	}
+	completedOK := err == nil && ctx.Err() == nil && !handoff && (final == nil || (final.StopReason != agentcore.StopReasonAborted && final.StopReason != agentcore.StopReasonError))
+	c.mu.Lock()
+	started, worked := c.runStartedAt, c.runHadWork
+	c.runStartedAt, c.runHadWork = time.Time{}, false
+	c.mu.Unlock()
+	completedAt := time.Now()
+	var footer string
+	var stamped agentcore.AssistantMessage
+	var stampedOK bool
+	if completedOK && worked && !started.IsZero() {
+		footer = workedForText(worked, started, completedAt)
+		c.mu.Lock()
+		if c.agentCtx != nil {
+			stamped, stampedOK = stampTurnFooter(c.agentCtx.Messages, completedAt, completedAt.Sub(started))
+		}
+		c.mu.Unlock()
+	}
 	if perr := c.persist(); perr != nil {
 		c.addNotice("Session save failed: "+perr.Error(), true)
 	}
-	if err == nil && ctx.Err() == nil && !handoff && (final == nil || (final.StopReason != agentcore.StopReasonAborted && final.StopReason != agentcore.StopReasonError)) {
-		c.addMeta(completedAtText(c.conversationLanguage()))
+	if stampedOK {
+		c.updateTurnFooter(stamped)
+	}
+	if footer != "" {
+		c.addMeta(footer)
 	}
 	c.mu.Lock()
 	c.status.ContextUsed = estimateTokens(c.agentCtx.Messages)
@@ -773,14 +795,6 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	c.emit(EventRunEnd, func(ev *Event) { ev.Error = errText })
 	c.emitStatus()
 	return nil, "", queuedPrompt{}, false
-}
-
-func completedAtText(lang string) string {
-	now := time.Now().Format("15:04:05")
-	if lang == "zh" {
-		return "完成于 " + now
-	}
-	return "Completed at " + now
 }
 
 // checkpointMidRun persists the conversation at turn boundaries so a crash

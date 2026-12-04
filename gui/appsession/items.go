@@ -59,6 +59,9 @@ func (c *Controller) addItem(it Item) {
 	if c.index == nil {
 		c.index = map[string]int{}
 	}
+	if it.Kind == ItemTool {
+		c.runHadWork = true
+	}
 	c.index[it.ID] = len(c.items)
 	c.items = append(c.items, it)
 	if it.Kind == ItemUser && c.header.DisplayName == "" && (c.title == "" || c.title == "New session") {
@@ -206,6 +209,9 @@ func (c *Controller) seed(history []agentcore.Message) {
 					Tool:   st,
 					Failed: st.Error,
 				})
+			}
+			if footer := recordedWorkedForText(msg); footer != "" {
+				c.appendChild(Item{ID: next("h-meta"), Kind: ItemMeta, Text: footer, Done: true})
 			}
 		case agentcore.CompactionMessage:
 			summary := strings.TrimSpace(msg.Summary)

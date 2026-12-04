@@ -89,6 +89,14 @@ type AssistantMessage struct {
 	// these items, and only when replaying to the same provider and requested
 	// model (the gateway's ResponseModel diagnostic may be a different alias).
 	ReasoningItems []json.RawMessage `json:"reasoningItems,omitempty"`
+
+	// Completed-turn footer metadata. These describe the run the assistant
+	// message ended, not the model response itself; session replay uses them to
+	// restore the "Worked for ..." footer after resume. Zero values mean an older
+	// session (or a run that did not produce a footer).
+	TurnDurationMS  int64 `json:"turnDurationMs,omitempty"`
+	TurnHadWork     bool  `json:"turnHadWork,omitempty"`
+	TurnCompletedAt int64 `json:"turnCompletedAt,omitempty"`
 }
 
 func (AssistantMessage) isMessage()     {}

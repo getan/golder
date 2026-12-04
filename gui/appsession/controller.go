@@ -172,6 +172,8 @@ type Controller struct {
 	preTurnLabel string
 
 	running               bool
+	runStartedAt          time.Time
+	runHadWork            bool
 	privateAuthorization  bool
 	extensionMutation     bool
 	gitMutation           bool
