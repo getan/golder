@@ -101,6 +101,7 @@ const tuiosReadSchema = `{
     "action":{"type":"string","enum":["list","capture","wait"]},
     "window":{"type":"string","description":"Window id or name; omit for the focused pane."},
     "source":{"type":"string","enum":["visible","recent"],"description":"For capture: visible screen or recent scrollback."},
+    "scrollback":{"type":"boolean","description":"For capture: same as source recent; for screenshot: put the pane's history above the screen."},
     "lines":{"type":"integer","minimum":1,"maximum":2000,"description":"For capture: last N rows; default 80."},
     "condition":{"type":"string","enum":["window-output","window-idle","window-exit","command-finished","agent-state"]},
     "pattern":{"type":"string","description":"For wait window-output: RE2 regex."},
@@ -146,7 +147,7 @@ const tuiosControlSchema = `{
     "frame":{"type":"string","enum":["window","plain","none"],"description":"For screenshot: window chrome, plain frame or none."},
     "theme":{"type":"string","description":"For screenshot: render in this theme instead of the session's."},
     "out":{"type":"string","description":"For screenshot: write here instead of a generated path. Relative paths resolve under the workspace."},
-    "scrollback":{"type":"boolean","description":"For screenshot: put the pane's history above the screen."},
+    "scrollback":{"type":"boolean","description":"For capture: same as source recent; for screenshot: put the pane's history above the screen."},
     "cursor":{"type":"boolean","description":"For screenshot: draw the cursor cell."},
     "expect":{"type":"string","description":"For run: return as soon as pane output matches this RE2 regex."},
     "name":{"type":"string","description":"For new: pane name; for rename: new pane name."},
@@ -464,6 +465,12 @@ func (t *TuiosTool) list(ctx context.Context) (agentcore.AgentToolResult, error)
 
 func (t *TuiosTool) capture(ctx context.Context, a tuiosArgs) (agentcore.AgentToolResult, error) {
 	source := a.Source
+	if a.Scrollback {
+		// tuios-mini's capture-pane accepts scrollback as an alias for
+		// source=recent. Golder used to expose the field only for screenshots,
+		// so a capture carrying it silently stayed on the visible screen.
+		source = "recent"
+	}
 	if source == "" {
 		source = "visible"
 	}

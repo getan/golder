@@ -181,6 +181,43 @@ func TestTuiosRunUsesEventWaitForExpect(t *testing.T) {
 	}
 }
 
+func TestTuiosCaptureScrollbackAlias(t *testing.T) {
+	f, sock := startTuiosFake(t)
+	useTuiosFake(t, sock)
+	tool := newTuiosTool(t, false)
+	res, err := tool.Execute(context.Background(), "1",
+		json.RawMessage(`{"action":"capture","window":"w2","scrollback":true,"lines":40}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("capture failed: %s", agentcore.ContentToText(res.Content))
+	}
+
+	f.mu.Lock()
+	var params map[string]any
+	for i, verb := range f.verbs {
+		if verb == "capture-pane" {
+			params = f.params[i]
+			break
+		}
+	}
+	f.mu.Unlock()
+	if params == nil {
+		t.Fatal("capture-pane was not called")
+	}
+	if got := params["source"]; got != "recent" {
+		t.Fatalf("capture-pane source = %v, want recent (scrollback alias)", got)
+	}
+	if got := params["lines"]; got != float64(40) {
+		t.Fatalf("capture-pane lines = %v, want 40", got)
+	}
+	details, _ := res.Details.(map[string]any)
+	if got := details["source"]; got != "recent" {
+		t.Fatalf("capture details source = %v, want recent", got)
+	}
+}
+
 func TestTuiosRunNeverResendsAfterAmbiguousShellError(t *testing.T) {
 	f, sock := startTuiosFake(t)
 	useTuiosFake(t, sock)

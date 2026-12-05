@@ -24,6 +24,10 @@ interactive REPL/TUI.
   mismatch now clears loading and reports an error instead of hanging.
 
 ### TUI
+- **Pane capture accepts tuios-mini's `scrollback` alias.** `scrollback: true`
+  on the `tuios` capture action now reads recent scrollback
+  (`source: "recent"`), matching `capture-pane`, instead of silently staying on
+  the visible screen.
 - **Two-stage Ctrl+C survives background traffic and exits during a run.**
   Git/status refreshes, resize, focus/blur and mouse motion no longer clear the
   quit arm. The first Ctrl+C on a running turn interrupts and arms the exit;
