@@ -166,27 +166,17 @@ func (r *ReminderRegistry) wrapTransform(
 // web_search calls execute server-side inside the provider call, so there is
 // no pre-execution hook to block a repeat; the lever left is a just-in-time
 // reminder on the next turn's request (ephemeral: never persisted, never
-// compacted). It covers three stop conditions in priority order:
+// compacted). It covers two stop conditions in priority order:
 //
 //  1. exact query repeat (hosted web_search search actions plus local
 //     websearch calls, normalized lower-case/whitespace-collapsed),
 //  2. exact page repeat (hosted web_search open_page URLs plus local webfetch
 //     calls, normalized), including the common misuse of passing an
 //     already-opened URL back into a search query — open it with webfetch or
-//     reuse the fetched content instead,
-//  3. search budget: 6+ searches without an exact repeat still get a
-//     synthesize-now nudge (stern at 10+), so open-ended "one more query"
-//     loops terminate.
+//     reuse the fetched content instead.
 //
-// Near-dupes still run; exact loops and runaway budgets do not.
+// Near-dupes and additional distinct searches still run; exact loops do not.
 type SearchRepeatReminderProvider struct{}
-
-// searchBudgetWarnAt nudges the model to synthesize once this many web
-// searches have accumulated; searchBudgetStopAt reads sterner.
-const (
-	searchBudgetWarnAt = 6
-	searchBudgetStopAt = 10
-)
 
 // Name implements ReminderProvider.
 func (p *SearchRepeatReminderProvider) Name() string { return "search-repeat" }
@@ -276,17 +266,6 @@ func (p *SearchRepeatReminderProvider) Reminder(_ context.Context, msgs agentcor
 				return body, true
 			}
 		}
-	}
-	// 3. Budget: many searches, no exact repeat — still time to answer.
-	if n := len(queries); n >= searchBudgetStopAt {
-		return "Stop: " + strconv.Itoa(n) + " web searches have run this session with cited results. " +
-			"Do not issue more queries: synthesize the answer from what is already cited, " +
-			"or ask the user which thread to deepen.", true
-	}
-	if n := len(queries); n >= searchBudgetWarnAt {
-		return "Budget: " + strconv.Itoa(n) + " web searches have run this session. " +
-			"Prefer synthesizing the answer from the cited results over issuing more queries; " +
-			"one refined query at most, then answer.", true
 	}
 	return "", false
 }

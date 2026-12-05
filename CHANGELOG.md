@@ -86,6 +86,10 @@ interactive REPL/TUI.
   risk-judge results now state that the decision is one-shot.
 
 ### Runtime loop
+- **Web research no longer has a per-session search-count ceiling.** The
+  search-repeat guard still stops exact duplicate queries and page re-opens,
+  but the old 6-query nudge and 10-query stop are gone; a long research turn
+  may issue as many distinct queries as the task needs.
 - Cut a turn that streams only reasoning for 90 seconds without text or a
   tool call. The partial is returned as a stall, so the existing recovery
   lowers effort and asks for one concrete next step instead of waiting

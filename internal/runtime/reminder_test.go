@@ -317,7 +317,9 @@ func TestSearchRepeatReminderFiresOnURLAsQuery(t *testing.T) {
 	}
 }
 
-func TestSearchRepeatReminderFiresOnBudget(t *testing.T) {
+// A long research turn may issue as many distinct queries as it needs. Only
+// exact repeats and page re-opens are stopped.
+func TestSearchRepeatReminderHasNoSearchBudget(t *testing.T) {
 	search := func(id string, query string) agentcore.ToolCallContent {
 		args, _ := json.Marshal(map[string]any{"query": query})
 		return agentcore.NewServerToolCallContent(id, "web_search", args)
@@ -325,18 +327,14 @@ func TestSearchRepeatReminderFiresOnBudget(t *testing.T) {
 	msgs := agentcore.MessageList{
 		agentcore.UserMessage{RoleField: agentcore.RoleUser},
 	}
-	for i := 0; i < searchBudgetWarnAt; i++ {
+	for i := 0; i < 20; i++ {
 		msgs = append(msgs, agentcore.AssistantMessage{
 			RoleField: agentcore.RoleAssistant,
-			Content:   agentcore.ContentList{search("ws-"+strings.Repeat("x", 0)+string(rune('a'+i)), "distinct topic "+strings.Repeat("y", i+1))},
+			Content:   agentcore.ContentList{search("ws-"+strings.Repeat("x", i+1), "distinct topic "+strings.Repeat("y", i+1))},
 		})
 	}
-	body, ok := (&SearchRepeatReminderProvider{}).Reminder(context.Background(), msgs)
-	if !ok {
-		t.Fatal("search budget should fire the reminder")
-	}
-	if !strings.Contains(body, "synthesi") {
-		t.Errorf("reminder body = %q, want synthesize steering", body)
+	if body, ok := (&SearchRepeatReminderProvider{}).Reminder(context.Background(), msgs); ok {
+		t.Fatalf("distinct searches must stay open, got reminder %q", body)
 	}
 }
 
