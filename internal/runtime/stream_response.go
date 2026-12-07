@@ -94,7 +94,7 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 		msgs = cfg.ConvertToLlm(msgs)
 	}
 	// 3. shape the LLM context.
-	systemPrompt := agentCtx.SystemPrompt
+	systemPrompt := provider.SystemPromptFor(cfg.Provider, agentCtx.SystemPrompt)
 	if r := redact.Default(); r != nil {
 		systemPrompt = r.Text(redact.SeamSession, "", systemPrompt)
 	}

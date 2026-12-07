@@ -119,6 +119,11 @@ interactive REPL/TUI.
   call resets the run.
 
 ### Provider
+- **Command Code turns no longer stop after a plain-text "now I'll…"
+  narration.** Its DeepSeek route sometimes ended a turn with an announced
+  action and no tool call, which the loop correctly treated as a final answer.
+  A provider-scoped system rule now requires the matching tool call in the same
+  turn; other providers are unchanged.
 - **Retry OpenAI's upstream HTTP/2 stream resets.** A Responses
   `response.failed` carrying `upstream_http2_stream_error`
   ("Upstream HTTP/2 stream failed") now belongs to the retryable upstream
