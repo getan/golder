@@ -39,6 +39,12 @@ interactive REPL/TUI.
   (`12-05 00:05`), and a new year adds the year. The stats are stored on the
   final assistant message, so `resume` shows the same footer. Short turns and
   pure conversation stay quiet.
+- **A resumed session's "Worked for …" footer no longer pins the rest of the
+  transcript in the live tail.** The footer is immutable once written, but it
+  was missing from the stable-block roles: the first replayed footer made every
+  later block re-render on each reflow. A long session with many completed
+  turns could spend hundreds of milliseconds per frame and starve input. The
+  footer now commits with the history, and reflow drops back to milliseconds.
 - **A split Esc no longer turns a mouse/key report into typed text or an
   accidental double-Esc exit.** The shared terminal reader holds a lone Esc
   for a short report-joining window, releases it immediately when the next

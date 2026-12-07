@@ -1354,7 +1354,7 @@ func stableBlock(blk transcriptBlock, streaming bool) bool {
 		return false
 	}
 	switch blk.role {
-	case roleUser, roleSystem, roleBanner, roleNotice:
+	case roleUser, roleSystem, roleBanner, roleNotice, roleMeta:
 		return true
 	case roleReview:
 		return true
