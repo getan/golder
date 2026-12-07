@@ -3,6 +3,7 @@ package tui
 import (
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,38 +24,167 @@ type urlSpan struct {
 // a hard-wrap fragment, so it is left unlinked rather than opening a truncated
 // destination; a URL before a blank line or at the end is complete.
 func linkifyOSC8(s string) string {
+	return linkifyOSC8Targets(s, nil)
+}
+
+// linkifyOSC8FromSource links the rendered text using the complete URLs from
+// its Markdown source. The renderer word-wraps a URL that does not fit on one
+// line, so the rendered lines hold fragments ("https://example." followed by
+// "com/path"): linking a fragment alone would open a truncated destination.
+// Matching the fragments back to a complete source URL lets every line of the
+// wrap carry the full destination, which is what a terminal click needs.
+func linkifyOSC8FromSource(rendered, src string) string {
+	return linkifyOSC8Targets(rendered, sourceWebURLs(src))
+}
+
+// sourceWebURLs returns the complete web URLs written in Markdown source.
+func sourceWebURLs(src string) []string {
+	var targets []string
+	seen := make(map[string]bool)
+	for _, span := range webURLSpans(src) {
+		if seen[span.dest] {
+			continue
+		}
+		seen[span.dest] = true
+		targets = append(targets, span.dest)
+	}
+	return targets
+}
+
+func linkifyOSC8Targets(s string, targets []string) string {
 	if s == "" || !strings.Contains(s, "http") {
 		return s
 	}
+	if len(targets) > 1 {
+		targets = append([]string(nil), targets...)
+		sort.SliceStable(targets, func(i, j int) bool { return len(targets[i]) > len(targets[j]) })
+	}
 	lines := strings.Split(s, "\n")
 	plains := make([]string, len(lines))
+	origs := make([][]int, len(lines))
 	for i, line := range lines {
-		plains[i], _ = visibleWithOrigins(line)
+		plains[i], origs[i] = visibleWithOrigins(line)
 	}
-	for i, line := range lines {
+	spans := make([][]urlSpan, len(lines))
+	for i := range lines {
 		next := ""
 		if i+1 < len(lines) {
 			next = plains[i+1]
 		}
-		lines[i] = linkifyOSC8Line(line, next)
+		if len(targets) > 0 {
+			for _, loc := range webURLPattern.FindAllStringIndex(plains[i], -1) {
+				start := loc[0]
+				if !urlStartBoundary(plains[i], start) {
+					continue
+				}
+				wrapped, ok := matchWrappedURL(plains, i, start, targets)
+				if !ok {
+					continue
+				}
+				for _, span := range wrapped {
+					spans[span.line] = append(spans[span.line],
+						urlSpan{start: span.start, end: span.end, dest: span.dest})
+				}
+			}
+		}
+		for _, span := range webURLSpans(plains[i]) {
+			if span.end == len(plains[i]) && strings.TrimSpace(next) != "" {
+				// The URL reaches the wrap boundary; linking it could open a
+				// truncated destination if the wrap split the URL itself.
+				continue
+			}
+			if overlapsURLSpan(spans[i], span) {
+				continue
+			}
+			spans[i] = append(spans[i], span)
+		}
 	}
-	return strings.Join(lines, "\n")
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(applyURLSpans(line, plains[i], origs[i], spans[i]))
+	}
+	return b.String()
 }
 
-func linkifyOSC8Line(line, nextPlain string) string {
-	plain, orig := visibleWithOrigins(line)
-	spans := webURLSpans(plain)
+// wrappedURLSpan is one rendered line's fragment of a URL that wraps.
+type wrappedURLSpan struct {
+	line       int
+	start, end int
+	dest       string
+}
+
+// matchWrappedURL reassembles a URL the renderer hard-wrapped: the first
+// fragment starts at a scheme on line and runs to the trimmed end of that
+// line, and the following lines continue it. It returns one span per line,
+// but only when the fragments join into a URL present in the source followed
+// by a real boundary: a line that merely looks like a continuation cannot
+// invent a link, and a shorter URL cannot claim a longer one's prefix.
+func matchWrappedURL(plains []string, line, start int, targets []string) ([]wrappedURLSpan, bool) {
+	if line < 0 || line >= len(plains) || start < 0 || start >= len(plains[line]) {
+		return nil, false
+	}
+	longest := 0
+	for _, target := range targets {
+		longest = max(longest, len(target))
+	}
+	if longest == 0 {
+		return nil, false
+	}
+	var fragments []wrappedURLSpan
+	var joined strings.Builder
+	for cur := line; cur < len(plains); cur++ {
+		offset := start
+		if cur > line {
+			offset = len(plains[cur]) - len(strings.TrimLeft(plains[cur], " \t"))
+		}
+		frag := strings.TrimRight(plains[cur][offset:], " \t")
+		if frag == "" {
+			break
+		}
+		fragments = append(fragments, wrappedURLSpan{line: cur, start: offset, end: offset + len(frag)})
+		joined.WriteString(frag)
+		accum := joined.String()
+		for _, target := range targets {
+			if !strings.HasPrefix(accum, target) {
+				continue
+			}
+			remainder := accum[len(target):]
+			if remainder != "" {
+				r, _ := utf8.DecodeRuneInString(remainder)
+				if !urlBoundary(r) {
+					continue
+				}
+				fragments[len(fragments)-1].end -= len(remainder)
+			}
+			for i := range fragments {
+				fragments[i].dest = target
+			}
+			return fragments, true
+		}
+		if joined.Len() > longest {
+			break
+		}
+	}
+	return nil, false
+}
+
+// urlBoundary reports whether r can follow a URL rather than continue it.
+func urlBoundary(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune(".,;:!?'\")]}>", r)
+}
+
+// applyURLSpans writes the hyperlinks over one rendered line.
+func applyURLSpans(line, plain string, orig []int, spans []urlSpan) string {
 	if len(spans) == 0 {
 		return line
 	}
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var b strings.Builder
 	last := 0
 	for _, span := range spans {
-		if span.end == len(plain) && strings.TrimSpace(nextPlain) != "" {
-			// The URL reaches the wrap boundary; linking it could open a
-			// truncated destination if the wrap split the URL itself.
-			continue
-		}
 		start, end := orig[span.start], orig[span.end]
 		if start < last || end <= start {
 			continue
@@ -69,6 +199,25 @@ func linkifyOSC8Line(line, nextPlain string) string {
 	}
 	b.WriteString(line[last:])
 	return b.String()
+}
+
+func overlapsURLSpan(spans []urlSpan, span urlSpan) bool {
+	for _, existing := range spans {
+		if span.start < existing.end && existing.start < span.end {
+			return true
+		}
+	}
+	return false
+}
+
+// urlStartBoundary reports whether text[start] begins a URL rather than the
+// middle of a word that happens to contain "http".
+func urlStartBoundary(text string, start int) bool {
+	if start <= 0 {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRuneInString(text[:start])
+	return unicode.IsSpace(prev) || strings.ContainsRune("([{<'\"", prev)
 }
 
 // visibleWithOrigins returns the line without ANSI control sequences and a map

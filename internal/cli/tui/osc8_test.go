@@ -76,3 +76,41 @@ func TestLinkifyOSC8LinksURLBeforeBlankLine(t *testing.T) {
 		t.Fatalf("complete URL before a blank line was not linked: %q", got)
 	}
 }
+
+// A long URL is split across lines by the renderer. Every fragment must carry
+// the complete destination: linking only the first fragment opens a truncated
+// URL, and leaving the continuation unlinked makes half the URL dead.
+func TestLinkifyOSC8FromSourceLinksEveryWrappedFragment(t *testing.T) {
+	target := "https://example.com/a/very/long/path/that/does/not/fit"
+	src := "See " + target + "."
+	rendered := "See https://example.com/a/very/long/path/that/does/\nnot/fit."
+	got := linkifyOSC8FromSource(rendered, src)
+	link := "\x1b]8;;" + target + "\x07"
+	if strings.Count(got, link) != 2 {
+		t.Fatalf("want both fragments to carry the complete destination, got %q", got)
+	}
+	if plain := ansi.Strip(got); plain != rendered {
+		t.Fatalf("stripped = %q, want %q", plain, rendered)
+	}
+}
+
+// A wrapped fragment ending before trailing punctuation keeps the punctuation
+// outside the link, and a URL that fits inside the last line stops there.
+func TestLinkifyOSC8FromSourceTrimsWrappedTail(t *testing.T) {
+	target := "https://example.com/a/much/longer/path"
+	rendered := "https://example.com/a/much/\nlonger/path."
+	got := linkifyOSC8FromSource(rendered, "see "+target+".")
+	if want := "\x1b]8;;" + target + "\x07longer/path\x1b]8;;\x07."; !strings.HasSuffix(got, want) {
+		t.Fatalf("continuation tail = %q, want suffix %q", got, want)
+	}
+}
+
+// A line that merely looks like the continuation of a URL cannot borrow one:
+// the joined fragments must actually spell a source URL.
+func TestLinkifyOSC8FromSourceRejectsInventedExtension(t *testing.T) {
+	rendered := "see https://example.com/a\nb/not-the-same"
+	got := linkifyOSC8FromSource(rendered, "see https://example.com/a/b")
+	if strings.Contains(got, "\x1b]8;;") {
+		t.Fatalf("invented a link from unrelated lines: %q", got)
+	}
+}

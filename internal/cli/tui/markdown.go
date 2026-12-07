@@ -175,5 +175,7 @@ func renderMarkdown(src string, width int) string {
 	if width > 0 {
 		trimmed = ansi.Hardwrap(trimmed, width, false)
 	}
-	return linkifyOSC8(trimmed)
+	// Link against the URLs still intact in src: glamour and Hardwrap may have
+	// split one URL across lines, and a fragment alone is a truncated target.
+	return linkifyOSC8FromSource(trimmed, src)
 }

@@ -45,6 +45,10 @@ interactive REPL/TUI.
   later block re-render on each reflow. A long session with many completed
   turns could spend hundreds of milliseconds per frame and starve input. The
   footer now commits with the history, and reflow drops back to milliseconds.
+- **A wrapped URL keeps its whole destination on every line.** A URL longer
+  than the content width is still wrapped, but each fragment now carries the
+  complete OSC 8 target, so Ctrl+click on any line opens the full URL instead
+  of a truncated first fragment with dead continuation lines.
 - **A split Esc no longer turns a mouse/key report into typed text or an
   accidental double-Esc exit.** The shared terminal reader holds a lone Esc
   for a short report-joining window, releases it immediately when the next
