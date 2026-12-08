@@ -219,6 +219,26 @@ func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, backe
 	}
 }
 
+// Prepare parses and resolves one workspace invocation without starting,
+// stopping or removing anything. It is shared with the manager backend so the
+// same name, path, record and endpoint rules apply to both CLIs.
+func Prepare(args []string, deps Deps) (Options, error) {
+	if deps.Getenv == nil {
+		deps.Getenv = os.Getenv
+	}
+	if deps.Getwd == nil {
+		deps.Getwd = os.Getwd
+	}
+	p, err := parse(args)
+	if err != nil {
+		return Options{}, err
+	}
+	if p.help {
+		return Options{}, errors.New("workspace: help has no executable options")
+	}
+	return resolve(p, deps)
+}
+
 // runStart starts a workspace and, in headless mode, prints the readiness
 // document. A visible start prints nothing on success: its output is the
 // workspace itself, and a line typed before the client attaches would land in

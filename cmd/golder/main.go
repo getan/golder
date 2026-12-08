@@ -39,6 +39,8 @@ import (
 	"github.com/getan/golder/internal/cli/headless"
 	"github.com/getan/golder/internal/cli/hostcmd"
 	"github.com/getan/golder/internal/cli/launchcfg"
+	"github.com/getan/golder/internal/cli/managercmd"
+	"github.com/getan/golder/internal/cli/managerworker"
 	"github.com/getan/golder/internal/cli/repl"
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/cli/sessioncmd"
@@ -275,6 +277,12 @@ func main() {
 		case "workspace":
 			diagtrace.Event("main", "mode workspace")
 			exit(runWorkspace(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "manager":
+			diagtrace.Event("main", "mode manager")
+			exit(managercmd.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr, version))
+		case "manager-worker":
+			diagtrace.Event("main", "mode manager-worker")
+			exit(managerworker.Run(context.Background(), os.Args[2:], os.Stderr))
 		case "browse":
 			// Internal pane entry point, launched by the browser tool's
 			// open action. It is intentionally not advertised in usage:
@@ -387,6 +395,7 @@ func main() {
 		out := flag.CommandLine.Output()
 		fmt.Fprintf(out, "Usage of %s:\n", os.Args[0])
 		fmt.Fprintln(out, "  golder workspace [run|status|stop] [flags]  integrated terminal workspace")
+		fmt.Fprintln(out, "  golder manager status|list|create|assign|review manager control plane")
 		fmt.Fprintln(out, "  golder workspace --help                   workspace options")
 		fmt.Fprintln(out, "  golder extensions list|doctor             extension and Skills overview")
 		fmt.Fprintln(out, "  golder plugin --help                      CLI and legacy plugin management")
