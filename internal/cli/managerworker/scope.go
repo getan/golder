@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/patch"
 	"github.com/getan/golder/internal/permissions"
@@ -42,6 +43,12 @@ func scopedTools(tools []agentcore.AgentTool, scope manager.WriteScope) []agentc
 }
 
 func scopeGate(scope manager.WriteScope, project string, next agentcore.BeforeToolCallFunc) agentcore.BeforeToolCallFunc {
+	return scopeGateForTask(manager.Task{WriteScope: scope}, project, next)
+}
+
+func scopeGateForTask(task manager.Task, project string, next agentcore.BeforeToolCallFunc) agentcore.BeforeToolCallFunc {
+	scope := task.WriteScope
+	enforcePathGrants := len(task.PathGrants) > 0
 	deny := func(reason string) *agentcore.BeforeToolCallDecision {
 		content := agentcore.ContentList{agentcore.NewTextContent(reason)}
 		return &agentcore.BeforeToolCallDecision{Block: true, Content: &content}
@@ -53,6 +60,9 @@ func scopeGate(scope manager.WriteScope, project string, next agentcore.BeforeTo
 		if call.Name == "apply_patch" {
 			if scope.Mode != "write" || validateWriteScope(scope, project) != nil {
 				return deny("No active repository write lease.")
+			}
+			if enforcePathGrants && !grants.Allows(project, grants.Execute) {
+				return deny("The project is not trusted; ask the manager to grant execute/trust for this path.")
 			}
 			var args struct{ Patch, Input string }
 			if err := json.Unmarshal(call.Arguments, &args); err != nil {
@@ -73,6 +83,9 @@ func scopeGate(scope manager.WriteScope, project string, next agentcore.BeforeTo
 					target, err := permissions.AbsAgainst(project, path)
 					if err != nil || !permissions.InsideResolved(scope.Repo, target) || !permissions.InsideResolved(project, target) {
 						return deny("The patch targets a path outside the project or the leased repository.")
+					}
+					if enforcePathGrants && !grants.Allows(target, grants.Write) {
+						return deny("The patch target has no manager write grant.")
 					}
 				}
 			}

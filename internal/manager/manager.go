@@ -28,6 +28,16 @@ type Backend interface {
 	Send(ctx context.Context, worker Worker, method string, params json.RawMessage) error
 }
 
+var ErrWorkerReadOnly = errors.New("manager: worker is read-only; create an opted-in worker")
+
+// WorkerRejectedError means the worker received the request and definitively
+// refused it before accepting the task. Transport failures must not use this
+// type: their outcome is unknown and the attempt must remain fenced.
+type WorkerRejectedError struct{ Err error }
+
+func (e *WorkerRejectedError) Error() string { return "worker rejected dispatch: " + e.Err.Error() }
+func (e *WorkerRejectedError) Unwrap() error { return e.Err }
+
 // Manager owns the control-plane state. It is safe for concurrent use.
 type Manager struct {
 	root     string
@@ -35,6 +45,7 @@ type Manager struct {
 	registry *Registry
 	tasks    *TaskStore
 	leases   *LeaseStore
+	paths    *PathPolicy
 
 	mu        sync.Mutex
 	replayMu  sync.Mutex
@@ -72,12 +83,21 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
+	paths, err := OpenPathPolicy(filepath.Join(root, "paths.json"))
+	if err != nil {
+		unlock()
+		return nil, err
+	}
 	m := &Manager{
-		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(),
+		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(), paths: paths,
 		auditPath: filepath.Join(root, "audit.jsonl"),
 		events:    make(chan Event, 256), wake: make(chan Event, 64), unlock: unlock,
 	}
 	if err := m.restoreLeases(); err != nil {
+		unlock()
+		return nil, err
+	}
+	if err := m.repairLegacyDispatchFailures(); err != nil {
 		unlock()
 		return nil, err
 	}
@@ -530,6 +550,9 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 	if !ok {
 		return Task{}, ErrWorkerNotFound
 	}
+	if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
+		return Task{}, fmt.Errorf("%w: %s", ErrWorkerReadOnly, workerID)
+	}
 	if worker.Status == WorkerStopped {
 		started, err := m.backend.StartWorker(ctx, worker)
 		if err != nil {
@@ -551,6 +574,11 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", workerID, active.ID)
 		}
 	}
+	priorTask := cloneTask(task)
+	if priorTask.WriteScope.LeaseID != "" && priorTask.WorkerInstance != worker.WorkerInstance {
+		priorTask.WriteScope.LeaseID, priorTask.WriteScope.LeaseExpiresAt = "", time.Time{}
+	}
+	priorWorker := worker
 	if task.WriteScope.LeaseID != "" && task.WorkerInstance != worker.WorkerInstance {
 		m.leases.Release(task.WriteScope.LeaseID)
 		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
@@ -571,6 +599,7 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
+	task.PathGrants = m.paths.Snapshot(workerID)
 	task.Status, task.BlockedReason = TaskRunning, ""
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
@@ -584,6 +613,14 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 	}
 	payload, _ := json.Marshal(assigned)
 	if err := m.backend.Send(ctx, worker, "task.assign", payload); err != nil {
+		var rejected *WorkerRejectedError
+		if errors.As(err, &rejected) {
+			rolledBack, rollbackErr := m.rollbackDispatchLocked(ctx, priorTask, priorWorker, task.WriteScope.LeaseID)
+			if rollbackErr != nil {
+				return Task{}, rollbackErr
+			}
+			return rolledBack, fmt.Errorf("manager: task %s dispatch rejected: %w", task.ID, err)
+		}
 		latest, _ := m.tasks.Get(task.ID)
 		latest.Status, latest.BlockedReason = TaskBlocked, "dispatch_unknown"
 		blocked, saveErr := m.appendTaskLocked(EventTaskBlocked, latest)
@@ -732,6 +769,9 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	if !ok {
 		return Task{}, ErrWorkerNotFound
 	}
+	if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
+		return Task{}, fmt.Errorf("%w: %s", ErrWorkerReadOnly, task.Assignee)
+	}
 	if m.backend == nil {
 		return Task{}, errors.New("manager: no backend")
 	}
@@ -750,6 +790,11 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", task.Assignee, active.ID)
 		}
 	}
+	priorTask := cloneTask(task)
+	if priorTask.WriteScope.LeaseID != "" && priorTask.WorkerInstance != worker.WorkerInstance {
+		priorTask.WriteScope.LeaseID, priorTask.WriteScope.LeaseExpiresAt = "", time.Time{}
+	}
+	priorWorker := worker
 	if task.WriteScope.LeaseID != "" && task.WorkerInstance != worker.WorkerInstance {
 		m.leases.Release(task.WriteScope.LeaseID)
 		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
@@ -769,6 +814,7 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
+	task.PathGrants = m.paths.Snapshot(task.Assignee)
 	task.Status, task.BlockedReason = TaskRunning, ""
 	task.Progress = TaskProgress{}
 	worker.Status = WorkerBusy
@@ -783,6 +829,14 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	}
 	payload, _ := json.Marshal(running)
 	if err := m.backend.Send(ctx, worker, "task.reopen", payload); err != nil {
+		var rejected *WorkerRejectedError
+		if errors.As(err, &rejected) {
+			rolledBack, rollbackErr := m.rollbackDispatchLocked(ctx, priorTask, priorWorker, task.WriteScope.LeaseID)
+			if rollbackErr != nil {
+				return Task{}, rollbackErr
+			}
+			return rolledBack, fmt.Errorf("manager: task %s reopen rejected: %w", task.ID, err)
+		}
 		latest, _ := m.tasks.Get(task.ID)
 		latest.Status, latest.BlockedReason = TaskBlocked, "dispatch_unknown"
 		reverted, saveErr := m.appendTaskLocked(EventTaskBlocked, latest)
@@ -793,6 +847,15 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	}
 	latest, _ := m.tasks.Get(task.ID)
 	return latest, nil
+}
+
+func (m *Manager) rollbackDispatchLocked(ctx context.Context, priorTask Task, priorWorker Worker, attemptedLeaseID string) (Task, error) {
+	if priorTask.WriteScope.LeaseID == "" && attemptedLeaseID != "" {
+		m.leases.Release(attemptedLeaseID)
+	}
+	workerErr := m.registry.setStatus(ctx, priorWorker.ID, priorWorker.Status)
+	rolledBack, taskErr := m.appendTaskLocked(EventTaskDispatchRejected, priorTask)
+	return rolledBack, errors.Join(workerErr, taskErr)
 }
 
 // AskWorker sends a manager question to a worker.

@@ -105,13 +105,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 }
 
 type snapshot struct {
-	Workers []manager.Worker `json:"workers"`
-	Tasks   []manager.Task   `json:"tasks"`
-	Leases  []manager.Lease  `json:"leases"`
+	Workers []manager.Worker    `json:"workers"`
+	Tasks   []manager.Task      `json:"tasks"`
+	Leases  []manager.Lease     `json:"leases"`
+	Paths   []manager.PathGrant `json:"paths"`
 }
 
 func currentSnapshot(m *manager.Manager) snapshot {
-	return snapshot{Workers: m.Workers(), Tasks: m.Tasks(), Leases: m.Leases()}
+	return snapshot{Workers: m.Workers(), Tasks: m.Tasks(), Leases: m.Leases(), Paths: m.AllPathGrants()}
 }
 
 func runStatus(ctx context.Context, m *manager.Manager, args []string, stdout, stderr io.Writer) int {
@@ -129,7 +130,7 @@ func runStatus(ctx context.Context, m *manager.Manager, args []string, stdout, s
 		return writeJSON(stdout, currentSnapshot(m), stderr)
 	}
 	s := currentSnapshot(m)
-	fmt.Fprintf(stdout, "Workers: %d  Tasks: %d  Leases: %d\n", len(s.Workers), len(s.Tasks), len(s.Leases))
+	fmt.Fprintf(stdout, "Workers: %d  Tasks: %d  Leases: %d  Path grants: %d\n", len(s.Workers), len(s.Tasks), len(s.Leases), len(s.Paths))
 	if len(s.Workers) > 0 {
 		fmt.Fprintln(stdout)
 		writeWorkerTable(stdout, s.Workers)

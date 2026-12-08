@@ -57,6 +57,14 @@ func (a *App) managerDashboardModal(c *ui.Context) {
 							name = row.ID
 						}
 						state := string(row.Status)
+						switch {
+						case row.ReadOnly:
+							state += "/read-only"
+						case !row.Dispatchable:
+							state += "/unavailable"
+						default:
+							state += "/managed"
+						}
 						if row.TaskStatus != "" {
 							state += " · " + string(row.TaskStatus)
 						}
@@ -70,7 +78,7 @@ func (a *App) managerDashboardModal(c *ui.Context) {
 						if d.selected == row.ID {
 							ui.Text(c, row.Project).Wrap()
 							ui.Text(c, row.Goal).Wrap()
-							ui.Text(c, fmt.Sprintf("%s · %s · %d files · %d tokens", row.Step, row.LastTool, row.Files, row.Tokens)).Wrap()
+							ui.Text(c, fmt.Sprintf("%s · %s · %d files · %d tokens · dispatchable=%t", row.Step, row.LastTool, row.Files, row.Tokens, row.Dispatchable)).Wrap()
 							ui.Text(c, row.Tests+" "+row.Reason+" "+row.QuestionID+" "+row.Question+" "+row.Verdict).Wrap()
 							if row.Recommendation != "" {
 								ui.Text(c, "Advisory: "+row.Recommendation).Wrap()

@@ -434,6 +434,10 @@ func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method strin
 		// not retry this one, because a mutating request whose outcome is unknown
 		// must not be replayed.
 		b.closePeer(worker.ID)
+		var rpcErr *workerproto.RPCError
+		if errors.As(err, &rpcErr) {
+			return &manager.WorkerRejectedError{Err: err}
+		}
 		return err
 	}
 	return nil

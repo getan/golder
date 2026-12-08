@@ -189,6 +189,52 @@ func TestUncertainDispatchReconcilesBeforeRetry(t *testing.T) {
 	}
 }
 
+func TestManagerRepairsLegacyReadOnlyDispatchFailure(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	backend := newFakeBackend()
+	m, err := NewManager(root, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "observed", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.registry.mu.Lock()
+	stored := m.registry.workers[w.ID]
+	stored.GWPSocket, stored.GWPTokenFile = "", ""
+	m.registry.workers[w.ID] = stored
+	m.registry.mu.Unlock()
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "legacy residue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Assignee, task.WorkerInstance, task.SessionID = w.ID, w.WorkerInstance, w.SessionID
+	task.Attempt = 1
+	task.Status, task.BlockedReason = TaskBlocked, "dispatch_unknown"
+	if _, err := m.tasks.Append(EventTaskBlocked, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.registry.setStatus(ctx, w.ID, WorkerBusy); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err = NewManager(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if got, _ := m.Task(task.ID); got.Status != TaskQueued || got.Attempt != 0 || got.Assignee != "" || got.BlockedReason != "" {
+		t.Fatalf("legacy task was not repaired: %+v", got)
+	}
+	if got, _ := m.registry.Get(w.ID); got.Status != WorkerReady {
+		t.Fatalf("legacy worker was not repaired: %+v", got)
+	}
+}
+
 func TestManagerRepairsOnlyIncompleteLogTail(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "tasks.jsonl")

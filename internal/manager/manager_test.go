@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/getan/golder/internal/permissions"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ type fakeBackend struct {
 	mu      sync.Mutex
 	workers map[string]Worker
 	sends   []sendRecord
+	sendErr error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -52,6 +54,7 @@ func (b *fakeBackend) CreateWorker(_ context.Context, req CreateWorkerRequest) (
 		SessionID: "sess-" + req.Name, Project: req.Project, Provider: req.Provider,
 		Model: req.Model, Thinking: req.Thinking, Role: req.Role,
 		Capabilities: req.Capabilities, Status: WorkerReady, StartedAt: time.Now().UTC(),
+		GWPSocket: "socket-" + req.Name, GWPTokenFile: "token-" + req.Name,
 	}
 	b.workers[worker.ID] = worker
 	return worker, nil
@@ -95,7 +98,7 @@ func (b *fakeBackend) Send(_ context.Context, worker Worker, method string, para
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sends = append(b.sends, sendRecord{WorkerID: worker.ID, Method: method, Params: params})
-	return nil
+	return b.sendErr
 }
 
 func TestManagerWorkerLifecycleAndLease(t *testing.T) {
@@ -147,6 +150,176 @@ func TestManagerWorkerLifecycleAndLease(t *testing.T) {
 	}
 	if len(m.Leases()) != 0 {
 		t.Fatalf("leases not released: %+v", m.Leases())
+	}
+}
+
+func TestAssignRejectsReadOnlyWorkerWithoutMutation(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewManager(t.TempDir(), newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "observed", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.GWPSocket, w.GWPTokenFile = "", ""
+	m.registry.mu.Lock()
+	stored := m.registry.workers[w.ID]
+	stored.GWPSocket, stored.GWPTokenFile = "", ""
+	m.registry.workers[w.ID] = stored
+	m.registry.mu.Unlock()
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "do not dispatch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AssignTask(ctx, task.ID, w.ID); !errors.Is(err, ErrWorkerReadOnly) {
+		t.Fatalf("assign error = %v, want ErrWorkerReadOnly", err)
+	}
+	if got, _ := m.Task(task.ID); got.Status != TaskQueued || got.Attempt != 0 || got.Assignee != "" {
+		t.Fatalf("read-only assign mutated task: %+v", got)
+	}
+	if got, _ := m.registry.Get(w.ID); got.Status != WorkerReady {
+		t.Fatalf("read-only assign mutated worker: %+v", got)
+	}
+	if row := m.View(time.Now()).Workers[0]; !row.ReadOnly || row.Dispatchable {
+		t.Fatalf("read-only projection = %+v", row)
+	}
+}
+
+func TestAssignmentSnapshotsManagerPathGrants(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewManager(t.TempDir(), newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "worker", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := t.TempDir()
+	if _, err := m.GrantPath(w.ID, external, "r", "dir"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "read granted path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.AssignTask(ctx, task.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(task.PathGrants) != 1 || task.PathGrants[0].Path != permissions.Canonical(external) || task.PathGrants[0].WorkerID != w.ID {
+		t.Fatalf("assignment path grants = %+v", task.PathGrants)
+	}
+}
+
+func TestDispatchRejectionRollsBackTaskWorkerAndLease(t *testing.T) {
+	ctx := t.Context()
+	backend := newFakeBackend()
+	m, err := NewManager(t.TempDir(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	repo := t.TempDir()
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "writer", Project: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "write", Repo: repo, Mode: "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	backend.sendErr = &WorkerRejectedError{Err: errors.New("busy")}
+	backend.mu.Unlock()
+	if _, err := m.AssignTask(ctx, task.ID, w.ID); err == nil {
+		t.Fatal("rejected dispatch succeeded")
+	}
+	if got, _ := m.Task(task.ID); got.Status != TaskQueued || got.Attempt != 0 || got.WriteScope.LeaseID != "" {
+		t.Fatalf("rejected dispatch did not roll back task: %+v", got)
+	}
+	if got, _ := m.registry.Get(w.ID); got.Status != WorkerReady {
+		t.Fatalf("rejected dispatch did not roll back worker: %+v", got)
+	}
+	if len(m.Leases()) != 0 {
+		t.Fatalf("rejected dispatch retained lease: %+v", m.Leases())
+	}
+}
+
+func TestUnknownDispatchFailureRemainsFenced(t *testing.T) {
+	ctx := t.Context()
+	backend := newFakeBackend()
+	m, err := NewManager(t.TempDir(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "worker", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "unknown outcome"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	backend.sendErr = errors.New("connection lost")
+	backend.mu.Unlock()
+	if _, err := m.AssignTask(ctx, task.ID, w.ID); err == nil {
+		t.Fatal("unknown dispatch failure succeeded")
+	}
+	if got, _ := m.Task(task.ID); got.Status != TaskBlocked || got.BlockedReason != "dispatch_unknown" || got.Attempt != 1 {
+		t.Fatalf("unknown dispatch was not fenced: %+v", got)
+	}
+	if got, _ := m.registry.Get(w.ID); got.Status != WorkerBusy {
+		t.Fatalf("unknown dispatch worker = %+v", got)
+	}
+}
+
+func TestReopenRejectionRollsBack(t *testing.T) {
+	ctx := t.Context()
+	backend := newFakeBackend()
+	m, err := NewManager(t.TempDir(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "worker", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "revise"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.AssignTask(ctx, task.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SubmitReview(ctx, task.ID, task.Attempt, task.WorkerInstance); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReviewTask(ctx, task.ID, ReviewRequest{Verdict: "needs_changes", Comments: []string{"fix"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.registry.setStatus(ctx, w.ID, WorkerReady); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	backend.sendErr = &WorkerRejectedError{Err: errors.New("busy")}
+	backend.mu.Unlock()
+	if _, err := m.ReopenTask(ctx, task.ID); err == nil {
+		t.Fatal("rejected reopen succeeded")
+	}
+	if got, _ := m.Task(task.ID); got.Status != TaskChangesRequested || got.Attempt != task.Attempt {
+		t.Fatalf("rejected reopen did not roll back task: %+v", got)
+	}
+	if got, _ := m.registry.Get(w.ID); got.Status != WorkerReady {
+		t.Fatalf("rejected reopen did not roll back worker: %+v", got)
 	}
 }
 

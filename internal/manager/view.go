@@ -13,6 +13,7 @@ type WorkerView struct {
 	Instance                                               string
 	Status                                                 WorkerStatus
 	ReadOnly                                               bool
+	Dispatchable                                           bool
 	LastSeenAt                                             time.Time
 	TaskID, Goal                                           string
 	TaskStatus                                             TaskStatus
@@ -70,6 +71,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
 			row.Status = WorkerUnknown
 		}
+		row.Dispatchable = !row.ReadOnly && row.Status != WorkerStopped && row.Status != WorkerUnknown && row.Status != WorkerFailed
 		if task, ok := byWorker[row.ID]; ok {
 			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 160), task.Status
 			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)

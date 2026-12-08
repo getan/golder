@@ -22,6 +22,12 @@ func TestManagerPanelShowsAttentionAndDetails(t *testing.T) {
 		t.Fatal("ordinary session displays the manager panel")
 	}
 	m.opts.Manager = &ManagerOptions{}
+	compact := strings.Join(m.managerLines(100), "\n")
+	for _, want := range []string{"1 need attention", "ws/worker", "blocked", "42 tokens", "dispatchable"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("missing %q in compact panel %s", want, compact)
+		}
+	}
 	if !m.managerKey("f6") || !m.managerKey("enter") {
 		t.Fatal("manager panel did not accept selection")
 	}

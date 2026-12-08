@@ -24,9 +24,11 @@ import (
 	"github.com/getan/golder/internal/cli/launchcfg"
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/golderhome"
+	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissionruntime"
+	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
@@ -142,6 +144,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
 	}
+	baseGrants := grants.Process().Entries()
 	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), cfg.NoTools, cfg.NoSkills, cfg.SystemPrompt, nil, false, run.NewToolPolicy(cfg.AllowedTools, cfg.DisallowedTools), run.SetupOptions{Cwd: project, NoTuios: true, NoExtensions: true})
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
@@ -158,6 +161,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	w := &worker{
 		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
 		writeEnabled: strings.Contains(","+*capabilities+",", ",write,"),
+		baseGrants:   baseGrants,
 		steering:     make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
 	}
@@ -204,6 +208,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 type worker struct {
 	env          run.Env
 	tools        []agentcore.AgentTool
+	baseGrants   grants.Entries
 	model        string
 	thinking     string
 	project      string
@@ -448,6 +453,22 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		return
 	}
 	creds := w.env.Credentials
+	trustMgr, err := w.applyTaskPathGrants(task)
+	if err != nil {
+		w.failTask(ctx, task, err.Error())
+		return
+	}
+	perms := w.env.Permissions
+	if perms == nil {
+		perms = permissions.New(permissions.Ask)
+	}
+	if len(task.PathGrants) > 0 {
+		// Manager path grants are an explicit boundary. Anything outside them
+		// must wait for the operator instead of being auto-approved by the reviewer.
+		previousMode := perms.Mode()
+		perms.Set(permissions.Ask)
+		defer perms.Set(previousMode)
+	}
 	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(tools), run.TodoReminders(tools), nil, w.env.Budget)
 	runCfg.ContextWindow = cli.ResolveContextWindow(w.env.ProviderName, w.model)
 	// A worker is not a resumable golder session; scope its checkpoint keys to
@@ -465,15 +486,29 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	})
 	defer w.env.ReviewNotes.Set(nil)
 	gates := run.NewGates(run.GatesOpts{
-		Cwd: w.project, Perms: w.env.Permissions, Notes: w.env.ReviewNotes,
+		Cwd: w.project, Trust: trustMgr, Perms: perms, Notes: w.env.ReviewNotes,
 		Sandboxed: run.SandboxGate(),
 		Classifier: func() judge.Classifier {
 			return run.NewReviewer(w.model, w.env.ProviderName, w.env.Provider, creds, runCfg.SessionID, w.project, run.Trusted(w.project))
 		},
 	})
+	scopedGate := scopeGateForTask(task, w.project, gates.Chain())
+	gate := scopedGate
+	if len(task.PathGrants) > 0 {
+		gate = func(ctx context.Context, call agentcore.AgentToolCall) *agentcore.BeforeToolCallDecision {
+			decision := scopedGate(ctx, call)
+			if decision != nil && decision.Block && decision.Content != nil {
+				text := agentcore.ContentToText(*decision.Content)
+				if strings.Contains(text, "not trusted") || strings.Contains(text, "no manager write grant") {
+					needsOperator.Store(true)
+				}
+			}
+			return decision
+		}
+	}
 	// Project hooks and managed extensions can execute arbitrary code outside
 	// the task's lease. Use the ordinary consent gate, but no executable hooks.
-	gates.InstallWith(&runCfg, scopeGate(task.WriteScope, w.project, gates.Chain()), nil, run.HookDeps{})
+	gates.InstallWith(&runCfg, gate, nil, run.HookDeps{})
 
 	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 	stream := runtime.StartRun(ctx, agentCtx, runCfg)

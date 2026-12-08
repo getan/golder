@@ -218,6 +218,7 @@ type Task struct {
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`
 	WriteScope         WriteScope        `json:"writeScope"`
+	PathGrants         []PathGrant       `json:"pathGrants,omitempty"`
 	Progress           TaskProgress      `json:"progress"`
 	Evidence           []Evidence        `json:"evidence,omitempty"`
 	Review             Review            `json:"review"`
@@ -241,6 +242,7 @@ const (
 	EventWorkerDestroyed      EventKind = "worker.destroyed"
 	EventTaskCreated          EventKind = "task.created"
 	EventTaskAssigned         EventKind = "task.assigned"
+	EventTaskDispatchRejected EventKind = "task.dispatch_rejected"
 	EventTaskProgress         EventKind = "task.progress"
 	EventTaskBlocked          EventKind = "task.blocked"
 	EventTaskEvidence         EventKind = "task.evidence"

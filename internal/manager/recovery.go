@@ -54,6 +54,40 @@ func (m *Manager) restoreLeases() error {
 	return nil
 }
 
+// repairLegacyDispatchFailures cleans records written by the older manager,
+// which mutated task/worker state before discovering that a discovered pane had
+// no GWP endpoint. No request could have reached a worker in that case, so the
+// rollback is definitive rather than an uncertain-dispatch retry.
+func (m *Manager) repairLegacyDispatchFailures() error {
+	for _, task := range m.tasks.List() {
+		if task.Status != TaskBlocked || task.BlockedReason != "dispatch_unknown" || task.Attempt != 1 || task.Assignee == "" {
+			continue
+		}
+		worker, ok := m.registry.Get(task.Assignee)
+		if !ok || worker.GWPSocket != "" || worker.GWPTokenFile != "" {
+			continue
+		}
+		if task.WriteScope.LeaseID != "" {
+			m.leases.Release(task.WriteScope.LeaseID)
+		}
+		task.Assignee, task.WorkerInstance, task.SessionID, task.RunID = "", "", "", ""
+		task.Attempt = 0
+		task.Status, task.BlockedReason = TaskQueued, ""
+		task.Progress = TaskProgress{}
+		task.WorkerCursors, task.ReplayGap, task.PathGrants = nil, false, nil
+		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+		if _, err := m.appendTaskLocked(EventTaskDispatchRejected, task); err != nil {
+			return err
+		}
+		if worker.Status == WorkerBusy {
+			if err := m.registry.setStatus(context.Background(), worker.ID, WorkerReady); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Manager) expireLeaseLocked(task Task) error {
 	id := task.WriteScope.LeaseID
 	task.WriteScope.LeaseID = ""

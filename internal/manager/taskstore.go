@@ -179,6 +179,7 @@ func (s *TaskStore) Append(kind EventKind, task Task) (Task, error) {
 
 func cloneTask(task Task) Task {
 	task.WorkerCursors = maps.Clone(task.WorkerCursors)
+	task.PathGrants = slices.Clone(task.PathGrants)
 	task.Progress.FilesChanged = slices.Clone(task.Progress.FilesChanged)
 	task.Evidence = slices.Clone(task.Evidence)
 	task.Review = cloneReview(task.Review)

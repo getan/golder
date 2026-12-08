@@ -174,32 +174,27 @@ func (m Model) managerLines(width int) []string {
 	lines := []string{fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto", len(p.view.Workers), len(p.view.Attention), mode)}
 	if len(p.view.Workers) == 0 {
 		lines = append(lines, "No workers discovered")
+		return lines
 	}
-	rows := min(4, max(1, m.height/6))
-	start := max(0, p.selected-rows+1)
-	end := min(len(p.view.Workers), start+rows)
-	for i := start; i < end; i++ {
-		r := p.view.Workers[i]
-		marker := "  "
-		if p.focused && i == p.selected {
-			marker = "> "
+	if !p.focused {
+		selected := min(p.selected, len(p.view.Workers)-1)
+		lines = append(lines, managerCompactWorkerLine(p.view.Workers[selected]))
+	} else {
+		rows := min(4, max(1, m.height/6))
+		start := max(0, p.selected-rows+1)
+		end := min(len(p.view.Workers), start+rows)
+		for i := start; i < end; i++ {
+			r := p.view.Workers[i]
+			marker := "  "
+			if i == p.selected {
+				marker = "> "
+			}
+			lines = append(lines, fmt.Sprintf("%s%s  %s  %s", marker, managerWorkerName(r), managerWorkerState(r), r.Goal))
 		}
-		name := r.Name
-		if name == "" {
-			name = r.ID
-		}
-		state := string(r.Status)
-		if r.ReadOnly {
-			state += "/read-only"
-		}
-		if r.TaskStatus != "" {
-			state += " · " + string(r.TaskStatus)
-		}
-		lines = append(lines, fmt.Sprintf("%s%s  %s  %s", marker, name, state, r.Goal))
 	}
 	if p.details && p.selected < len(p.view.Workers) {
 		r := p.view.Workers[p.selected]
-		lines = append(lines, fmt.Sprintf("%s · %s · %d files · %d tokens · %s", r.Step, r.LastTool, r.Files, r.Tokens, r.Tests))
+		lines = append(lines, fmt.Sprintf("%s · %s · %d files · %d tokens · %s · dispatchable=%t", r.Step, r.LastTool, r.Files, r.Tokens, r.Tests, r.Dispatchable))
 		lines = append(lines, strings.Join([]string{r.TaskID, r.Reason, r.QuestionID, r.Question, r.Verdict}, " "))
 		if r.Recommendation != "" && m.height >= 20 {
 			lines = append(lines, "Advisory: "+r.Recommendation)
@@ -209,4 +204,38 @@ func (m Model) managerLines(width int) []string {
 		lines[i] = ansi.Truncate(manager.Brief(lines[i], 400), max(1, width), "…")
 	}
 	return lines
+}
+
+func managerWorkerName(row manager.WorkerView) string {
+	if row.Name != "" {
+		return row.Name
+	}
+	return row.ID
+}
+
+func managerWorkerState(row manager.WorkerView) string {
+	state := string(row.Status)
+	switch {
+	case row.ReadOnly:
+		state += "/read-only"
+	case !row.Dispatchable:
+		state += "/unavailable"
+	default:
+		state += "/managed"
+	}
+	if row.TaskStatus != "" {
+		state += " · " + string(row.TaskStatus)
+	}
+	return state
+}
+
+func managerCompactWorkerLine(row manager.WorkerView) string {
+	progress := []string{row.Step, row.LastTool}
+	if row.Files > 0 {
+		progress = append(progress, fmt.Sprintf("%d files", row.Files))
+	}
+	if row.Tokens > 0 {
+		progress = append(progress, fmt.Sprintf("%d tokens", row.Tokens))
+	}
+	return fmt.Sprintf("> %s  %s  %s  %s · dispatchable=%t", managerWorkerName(row), managerWorkerState(row), row.Goal, strings.Join(progress, " · "), row.Dispatchable)
 }

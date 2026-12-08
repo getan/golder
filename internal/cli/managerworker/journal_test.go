@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/workerproto"
 )
@@ -54,5 +55,34 @@ func TestWorkerPatchScopeRejectsReadAndOutsideWrites(t *testing.T) {
 	}
 	if dec := scopeGate(manager.WriteScope{Mode: "read"}, project, nil)(t.Context(), call("in.txt")); dec == nil || !dec.Block {
 		t.Fatal("read task could patch")
+	}
+}
+
+func TestWorkerPatchScopeEnforcesManagerPathGrants(t *testing.T) {
+	previous := grants.Process()
+	t.Cleanup(func() { grants.SetProcess(previous) })
+	store, err := grants.New(grants.Options{Path: filepath.Join(t.TempDir(), "grants.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants.SetProcess(store)
+	project := t.TempDir()
+	scope := manager.WriteScope{Mode: "write", Repo: project, LeaseID: "fixture", LeaseExpiresAt: time.Now().Add(time.Minute)}
+	task := manager.Task{WriteScope: scope, PathGrants: []manager.PathGrant{{Path: project, Allow: "e", Scope: "dir"}}}
+	call := agentcore.AgentToolCall{Name: "apply_patch", Arguments: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: in.txt\n+ok\n*** End Patch"}`)}
+	if decision := scopeGateForTask(task, project, nil)(t.Context(), call); decision == nil || !decision.Block {
+		t.Fatal("write without a manager write grant was allowed")
+	}
+	if _, err := store.Add(grants.Grant{Path: project, Allow: grants.Full, Lifetime: grants.Session}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := scopeGateForTask(task, project, nil)(t.Context(), call); decision != nil {
+		t.Fatalf("granted write was blocked: %+v", decision)
+	}
+	if _, err := store.Remove(project); err != nil {
+		t.Fatal(err)
+	}
+	if decision := scopeGateForTask(task, project, nil)(t.Context(), call); decision == nil || !decision.Block {
+		t.Fatal("write without execute/trust was allowed")
 	}
 }
