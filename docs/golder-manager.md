@@ -1,6 +1,6 @@
 # Golder Manager：workspace 级 Manager / Worker 设计
 
-- Status: CLI MVP；实施范围见 §19
+- Status: 本地 Manager v1，含 TUI 评审和桌面只读总览；实际行为与边界见 §19
 - Date: 2026-12-07
 - Scope: Manager + 现有 workspace worker + 评审/建议 + task 进度展示
 
@@ -1106,55 +1106,34 @@ internal/cli/tui/managerpanel.go
 ## 18. 附录：CLI 形态
 
 ```bash
-golder manager                 # 启动 manager 会话（默认 default workspace）
-golder manager -s manager      # 指定命名 workspace
-golder manager --model ...     # manager 使用比 worker 更强的模型
-golder manager status --json   # 只读输出 registry/task 快照
+golder manager                 # 在 TTY 中打开 Manager，发现本地命名 workspace
+golder manager tui --auto-review=false
+golder manager status --json   # 输出 registry/task 快照
+golder manager create --name reviewer --project "$PWD" --template read-only
+golder manager assign --worker WORKER_ID --goal 'Summarize the test coverage'
+golder manager advise --task TASK_ID --body 'Check the failure paths'
+golder manager review --task TASK_ID --verdict needs_changes
+golder manager reopen TASK_ID
+golder manager destroy --instance INSTANCE WORKER_ID
 ```
 
-首个 demo：
-
-```text
-$ golder manager
-Manager: workspace 里有 3 个 worker:
-  auth   running   修复登录 401     bash · 2 files · 1 failed
-  ui     blocked   waiting approval
-  tests  review    all green
-
-You: 让 auth 先做登录，ui 等 auth 的接口；tests 跑全量。
-Manager: 已记录。auth 继续；ui 已排队；tests 等待 auth 完成。
-
-Manager: tests 提交 review 后，我发现只覆盖 happy path，已要求补 401 用例。
-Manager: auth 和 ui 都改同一个仓库；已给 auth 写 lease，ui 暂为只读，避免冲突。
-```
-
-这不是 Kanban，也不是工单系统；它只是 manager 对现有 golder worker 的
-可观测 + 可控制层。
+自动评审只提出建议，例如指出“现有证据只覆盖成功路径，建议补负例”；由操作者确认是否要求修订、重新派发或接受结果。没有证据时不会把测试状态标成通过。
 
 ## 19. 实施记录（2026-12-08）
 
-本文件从 Draft 推进到可运行的 MVP control plane。落点：
+前文保留设计目标，本节记录当前产品行为：
 
-| 模块 | 内容 |
+| 路径 | 实际行为 |
 | --- | --- |
-| `internal/workerproto` | GWP 帧编解码（magic/version/CRC32C）、smux 多路复用、channel-open token 鉴权、请求/响应关联、notification、心跳、Unix socket / Windows named pipe |
-| `internal/manager` | Worker registry（`workers.json`）、task store（append-only JSONL + snapshot）、task 状态机、attempt/workerInstance fencing、review/Q&A、repo write lease、audit log、`WorkspaceBackend` |
-| `internal/cli/managercmd` | `golder manager` CLI：`status`/`list`/`sync`/`create`/`start`/`stop`/`destroy`/`assign`/`answer`/`review`/`reopen`/`tasks` |
-| `internal/cli/managerworker` | 隐藏的 `golder manager-worker`：复用 `run.SetupEnv`/`runtime`，通过 GWP 接收 task，回报 progress/evidence/review/question；注册 `manager_ask`/`manager_explain`/`manager_answer` 工具 |
-| `cmd/golder` | 分发 `manager` 与隐藏 `manager-worker`；`workspacecmd.Prepare` 作为两者共享的 workspace 解析入口 |
+| Manager TUI | `golder manager` 在终端中启动实时面板；F6 切到总览，方向键选 worker，Enter 展开摘要；F7 切换自动评审。空闲时为待评审或阻塞的任务生成建议，不自动派任务、应用 verdict 或授权工具。 |
+| 桌面 GUI | 导航栏 `Mgr` 打开只读快照，可刷新和展开单个 worker。桌面不会成为第二个 manager 写入进程。 |
+| 生命周期 | 只有 opted-in worker 可控。创建、重启需通过认证的 `worker.hello` 并匹配已验证 workspace 的 pane；销毁需指定精确的 instance。`read-only`/`coding` 是内置模板；自定义 JSON 位于 `$GOLDER_HOME/manager/templates/`，文件限 0600。模板只接受 provider、model、thinking、role、capabilities。 |
+| 评审与消息 | `send`、`advise`、`ask`、`evidence` 走 GWP。对已提交评审的任务，建议和补证据请求在下一次显式 `reopen` 时带入。保存评审历史、建议和 Q&A。 |
+| 恢复 | task 日志持久化 attempt、租约和重放序号。`worker.subscribe` 通过有界日志补齐断线事件；缺口时回传进度快照和仍保留的关键事件，并标注 `replayGap`。不重放结果不明的写操作。 |
+| 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。只读任务没有编辑工具；写任务仅能在项目和有效租约共同覆盖的路径内调用 `apply_patch`，仍走常规权限检查。受管 worker 不开放 shell、浏览器、外部扩展和可执行 hooks。需要人工授权的调用在 headless worker 内拒绝，Manager 只显示 `operator_required`。 |
 
-已实现的关键语义：
+Manager 独立配置位于 `$GOLDER_HOME/manager/config.toml`，支持 `model`、`provider`、`thinking`、`auto_review` 和 `metadata_only`；不接受凭据字段。自动评审使用有界输入和一次短模型调用。`metadata_only` 不向评审模型提供任务目标、问题正文或证据。
 
-- 同一 worker 一次只跑一个 task；`assign` 在 manager 侧拒绝 busy worker，避免 lease 泄漏。
-- `attempt`/`workerInstance` 随 assign/reopen 变化，旧事件被丢弃。
-- 写任务在派发前获取 repo lease；发送失败/阻塞/销毁时释放。
-- 一次性的 manager CLI 断开后，worker 把事件留在有界缓冲；`golder manager sync` 重新连接并排空，`assign --wait`/`answer --wait` 在任务期间保持连接。
-- worker 证据必须经 `redact` 才能标 `redacted`；没有 redactor 时宁可不发证据。
-- 发现式 registry 不会把 busy worker 降级为 ready，也不会抹掉 provider/model 等元数据。
+一个状态根同一时间只允许一个 Manager 写入进程。`golder manager sync` 手动补齐事件；互动 TUI 持续同步。网络断开或进程丢失不代表任务完成，也不立即释放可能仍在使用的租约。已停止或已过期的任务可显式重新派发；新 attempt 不继承旧事件。崩溃后的未同步事件只存在于 worker 进程内，不能在 worker 进程消失后补回。
 
-尚未实现（与 §12 的后续阶段对应）：
-
-- Manager 自身的 TUI/GUI 会话与 wake queue 自动 review（当前通过 CLI + `sync` 驱动）。
-- `workers_advise` 的独立协议方法与 GUI 下钻展示。
-- worker 进程级崩溃后的自动重连/lease 过期回收（当前需 `manager sync`/重新 assign）。
-- `manager start` 对已停止 workspace 的重建在 real tuios 下的端到端回归（单元层已覆盖状态重写；需要 macOS 本地 daemon 才能验证）。
+当前边界：GUI 仅显示持久化摘要，不提供任务变更、完整 transcript 或 diff 查看器；受管 worker 不自动执行测试命令；同仓库并发写、跨机器接入及自动重新派发未启用。workspace 生命周期沿用嵌入式 workspace 的平台支持，Windows named pipe 并不意味着 Windows workspace 生命周期已支持。

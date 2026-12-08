@@ -11,12 +11,15 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/manager/workspacebackend"
 )
 
 const usage = `usage: golder manager <command> [flags]
 
+  tui [--model M] [--provider P]   open the interactive manager (default on a TTY)
   status [--json]                 show workers, tasks and leases
   list [--json]                   list discovered workers
   sync                            drain buffered worker progress/review events
@@ -25,13 +28,14 @@ const usage = `usage: golder manager <command> [flags]
          [--workspace W] [--role R] [--template T]
   start <worker-id>               start a stopped worker
   stop <worker-id>                stop a worker but keep its identity
-  destroy <worker-id> [--force]    destroy a worker runtime and registry entry
+  destroy --instance INSTANCE [--force] <worker-id>
   assign --worker ID (--goal TEXT | --task ID)
          [--repo DIR] [--mode read|write] [--wait=false] [--timeout 30m]
   answer --task ID --question ID --answer TEXT [--reject] [--wait=false]
   review --task ID --verdict approve|needs_changes|reject
          [--comments CSV] [--requested-evidence CSV]
   reopen <task-id> [--wait=false]   send review comments back to the worker
+  send|advise|ask|evidence --task ID --body TEXT
   tasks [--json]                  list tasks
 `
 
@@ -48,18 +52,26 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 	}
 	if len(args) == 0 {
 		args = []string{"status"}
+		if ui.StdoutIsTerminal() {
+			args = []string{"tui"}
+		}
+	} else if strings.HasPrefix(args[0], "--") && args[0] != "--help" {
+		args = append([]string{"tui"}, args...)
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		_, _ = io.WriteString(stdout, usage)
+		return 0
 	}
 	root := golderhome.File("manager")
-	m, err := manager.NewManager(root, manager.NewWorkspaceBackend(version))
+	m, err := manager.NewManager(root, workspacebackend.NewWorkspaceBackend(version))
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager:", err)
 		return 1
 	}
 	defer m.Close()
 	switch args[0] {
-	case "help", "-h", "--help":
-		_, _ = io.WriteString(stdout, usage)
-		return 0
+	case "tui":
+		return runInteractive(ctx, m, root, version, args[1:], stderr)
 	case "status":
 		return runStatus(ctx, m, args[1:], stdout, stderr)
 	case "list":
@@ -82,6 +94,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 		return runReview(ctx, m, args[1:], stdout, stderr)
 	case "reopen":
 		return runReopen(ctx, m, args[1:], stdout, stderr)
+	case "send", "advise", "ask", "evidence":
+		return runMessage(ctx, m, args[0], args[1:], stdout, stderr)
 	case "tasks":
 		return runTasks(m, args[1:], stdout, stderr)
 	default:
@@ -333,24 +347,11 @@ func waitForTask(ctx context.Context, m *manager.Manager, taskID string, timeout
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		for _, task := range m.Tasks() {
-			if task.ID != taskID {
-				continue
-			}
-			switch task.Status {
-			case manager.TaskReview, manager.TaskDone, manager.TaskFailed, manager.TaskBlocked:
-				return task, nil
-			}
-		}
-		select {
-		case <-waitCtx.Done():
-			return manager.Task{}, fmt.Errorf("waiting for task %s: %w", taskID, waitCtx.Err())
-		case <-ticker.C:
-		}
+	task, err := m.Wait(waitCtx, taskID)
+	if err != nil {
+		return task, fmt.Errorf("waiting for task %s: %w", taskID, err)
 	}
+	return task, nil
 }
 
 func printTask(stdout, stderr io.Writer, task manager.Task, jsonOut bool) int {
@@ -399,14 +400,15 @@ func runDestroy(ctx context.Context, m *manager.Manager, args []string, stdout, 
 	fs := flag.NewFlagSet("manager destroy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	force := fs.Bool("force", false, "destroy even when tasks are active")
+	instance := fs.String("instance", "", "exact worker instance from manager list --json")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "golder manager destroy: worker id required")
+	if fs.NArg() != 1 || *instance == "" {
+		fmt.Fprintln(stderr, "golder manager destroy: --instance and worker id are required; see manager list --json")
 		return 2
 	}
-	if err := m.DestroyWorker(ctx, fs.Arg(0), *force); err != nil {
+	if err := m.DestroyWorkerInstance(ctx, fs.Arg(0), *instance, *force); err != nil {
 		fmt.Fprintln(stderr, "golder manager:", err)
 		return 1
 	}

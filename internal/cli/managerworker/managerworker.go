@@ -26,6 +26,8 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/permissionruntime"
+	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
 	"github.com/getan/golder/internal/runtime"
@@ -53,6 +55,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs.StringVar(&providerName, "provider", "", "provider name")
 	fs.StringVar(&model, "model", "", "model")
 	fs.StringVar(&thinking, "thinking-level", "", "thinking level")
+	capabilities := fs.String("capabilities", "read,write", "approved worker capabilities")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -60,7 +63,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "golder manager-worker: --socket, --token-file and --project are required")
 		return 2
 	}
-	tokenBytes, err := os.ReadFile(tokenFile)
+	tokenBytes, err := privatepath.ReadFile(tokenFile, 0o600, 256)
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
@@ -88,6 +91,9 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	if thinking == "" {
 		thinking = cfg.ThinkingLevel
 	}
+	if model == "" && providerName == "" && cfg.BaseURL == "" {
+		providerName = "opencode-go"
+	}
 	if model == "" {
 		if spec, ok := provider.LookupProviderSpec(providerName); ok {
 			model = spec.DefaultModel
@@ -106,6 +112,9 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
 	}
+	if redactMode == redact.Observe {
+		redactMode = redact.Redact
+	}
 	if redactMode != redact.Off {
 		audit := cfg.Redact.Audit
 		if audit == "" {
@@ -119,10 +128,21 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		if key := credential.ResolvedValue(); key != "" {
 			r.AddKnown(key)
 		}
+		r.AddKnown(token)
+		for _, entry := range os.Environ() {
+			name, value, _ := strings.Cut(entry, "=")
+			if strings.HasSuffix(name, "_API_KEY") || strings.HasSuffix(name, "_TOKEN") || strings.HasSuffix(name, "_SECRET") {
+				r.AddKnown(value)
+			}
+		}
 		redact.SetDefault(r)
 	}
 
-	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), false, false, "", nil, true, run.ToolPolicy{}, run.SetupOptions{Cwd: project, NoTuios: true})
+	if _, err := permissionruntime.Initialize(os.Getenv); err != nil {
+		fmt.Fprintln(stderr, "golder manager-worker:", err)
+		return 1
+	}
+	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), cfg.NoTools, cfg.NoSkills, cfg.SystemPrompt, nil, false, run.NewToolPolicy(cfg.AllowedTools, cfg.DisallowedTools), run.SetupOptions{Cwd: project, NoTuios: true, NoExtensions: true})
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
@@ -136,11 +156,15 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	defer run.KillShellSessions(env.Tools)
 
 	w := &worker{
-		env: env, model: model, thinking: thinking, project: project, token: token,
-		steering: make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
+		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
+		writeEnabled: strings.Contains(","+*capabilities+",", ",write,"),
+		steering:     make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
 	}
 	w.tools = append(w.env.Tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})
+	for _, name := range []string{"task_progress", "task_evidence", "task_submit_review"} {
+		w.tools = append(w.tools, taskReportTool{worker: w, name: name})
+	}
 	w.env.Tools = w.tools
 	w.runTask = w.runRuntimeTask
 
@@ -177,31 +201,33 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 }
 
-type pendingEvent struct {
-	channel workerproto.Channel
-	method  string
-	params  json.RawMessage
-}
-
 type worker struct {
-	env      run.Env
-	tools    []agentcore.AgentTool
-	model    string
-	thinking string
-	project  string
-	token    string
+	env          run.Env
+	tools        []agentcore.AgentTool
+	model        string
+	thinking     string
+	project      string
+	token        string
+	writeEnabled bool
 
-	mu         sync.Mutex
-	peers      map[*workerproto.Peer]struct{}
-	current    manager.Task
-	running    bool
-	cancel     context.CancelFunc
-	messages   agentcore.MessageList
-	pending    map[string]chan manager.Question
-	events     []pendingEvent
-	steering   chan agentcore.AgentMessage
-	questionID atomic.Uint64
-	runTask    func(context.Context, manager.Task, bool)
+	mu           sync.Mutex
+	peers        map[*workerproto.Peer]struct{}
+	current      manager.Task
+	running      bool
+	stopping     bool
+	runDone      chan struct{}
+	cancel       context.CancelFunc
+	messages     agentcore.MessageList
+	pending      map[string]chan manager.Question
+	events       []manager.WorkerEvent
+	critical     []manager.WorkerEvent
+	settlement   *manager.WorkerEvent // published with the transition to idle
+	progress     manager.TaskProgress
+	seq          uint64
+	steering     chan agentcore.AgentMessage
+	questionID   atomic.Uint64
+	submitReview atomic.Bool
+	runTask      func(context.Context, manager.Task, bool)
 }
 
 func (w *worker) serveConn(conn net.Conn) {
@@ -215,30 +241,36 @@ func (w *worker) serveConn(conn net.Conn) {
 	}))
 	w.mu.Lock()
 	w.peers[peer] = struct{}{}
-	events := w.events
-	w.events = nil
 	w.mu.Unlock()
-	go peer.Serve()
-	go func() {
-		<-peer.Done()
-		w.mu.Lock()
-		delete(w.peers, peer)
-		w.mu.Unlock()
-	}()
-	for _, event := range events {
-		if err := peer.Notify(context.Background(), event.channel, event.method, event.params); err != nil {
-			w.mu.Lock()
-			w.bufferEventLocked(event.channel, event.method, event.params)
-			w.mu.Unlock()
-			break
-		}
-	}
+	peer.Serve()
+	_ = peer.Close()
+	w.mu.Lock()
+	delete(w.peers, peer)
+	w.mu.Unlock()
 }
 
 func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
 	switch method {
 	case "ping":
 		return json.RawMessage(`{"pong":true}`), nil
+	case "worker.subscribe":
+		return w.subscribe(params)
+	case "worker.cancel":
+		w.mu.Lock()
+		w.stopping = true
+		cancel, done := w.cancel, w.runDone
+		w.mu.Unlock()
+		if cancel != nil {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(4 * time.Second):
+				return nil, errors.New("manager-worker: run has not stopped")
+			}
+		}
+		return json.RawMessage(`{"stopped":true}`), nil
+	case "worker.hello":
+		return json.Marshal(manager.WorkerHello{PID: os.Getpid(), PaneID: os.Getenv("TUIOS_PANE_ID"), Project: w.project, Provider: w.env.ProviderName, Model: w.model})
 	case "worker.status":
 		w.mu.Lock()
 		status := struct {
@@ -257,12 +289,40 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 			return nil, errors.New("manager-worker: task id is required")
 		}
 		w.mu.Lock()
-		if w.running {
+		if w.running || w.stopping {
 			w.mu.Unlock()
 			return nil, errors.New("manager-worker: busy")
 		}
-		runCtx, cancel := context.WithCancel(context.Background())
+		if w.current.ID == task.ID && w.current.Attempt >= task.Attempt {
+			w.mu.Unlock()
+			return nil, errors.New("manager-worker: attempt already accepted")
+		}
+		if task.WriteScope.Mode == "write" && !w.writeEnabled {
+			w.mu.Unlock()
+			return nil, errors.New("manager-worker: template does not permit writing")
+		}
+		if err := validateWriteScope(task.WriteScope, w.project); err != nil {
+			w.mu.Unlock()
+			return nil, err
+		}
+		var runCtx context.Context
+		var cancel context.CancelFunc
+		if task.WriteScope.Mode == "write" {
+			runCtx, cancel = context.WithDeadline(context.Background(), task.WriteScope.LeaseExpiresAt)
+		} else {
+			runCtx, cancel = context.WithCancel(context.Background())
+		}
+		if w.current.ID != task.ID {
+			w.messages = nil
+		}
+		w.events, w.critical, w.seq = nil, nil, 0
+		w.settlement = nil
+		w.progress = manager.TaskProgress{}
+		w.submitReview.Store(false)
+		w.drainSteering()
 		w.cancel = cancel
+		done := make(chan struct{})
+		w.runDone = done
 		w.running = true
 		w.current = task
 		w.mu.Unlock()
@@ -274,6 +334,11 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 				w.mu.Lock()
 				w.running = false
 				w.cancel = nil
+				if result := w.settlement; result != nil {
+					w.recordEventLocked(result.Method, result.Params)
+					w.settlement = nil
+				}
+				close(done)
 				w.mu.Unlock()
 			}()
 			defer cancel()
@@ -281,89 +346,74 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 		}()
 		return json.RawMessage(`{"accepted":true}`), nil
 	case "worker.question":
-		var question manager.Question
+		var question manager.TaskQuestion
 		if err := json.Unmarshal(params, &question); err != nil {
 			return nil, err
 		}
 		w.mu.Lock()
-		ready := w.running && w.current.ID != ""
-		w.mu.Unlock()
-		if !ready {
-			return nil, errors.New("manager-worker: worker is not running")
+		defer w.mu.Unlock()
+		if !w.matches(question.TaskID, question.Attempt, question.WorkerInstance) {
+			return nil, errors.New("manager-worker: question does not match the active run")
 		}
 		// Carry the id so the worker can answer through manager_answer instead of
 		// leaving the manager's question open forever.
-		w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(
+		return nil, w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(
 			fmt.Sprintf("Manager question %s: %s", question.ID, question.Body),
 		)}))
-		return nil, nil
 	case "manager.answer":
-		var question manager.Question
+		var question manager.TaskQuestion
 		if err := json.Unmarshal(params, &question); err != nil {
 			return nil, err
 		}
 		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.matches(question.TaskID, question.Attempt, question.WorkerInstance) {
+			return nil, errors.New("manager-worker: answer does not match the active run")
+		}
 		waiting := w.pending[question.ID]
 		if waiting != nil {
 			delete(w.pending, question.ID)
 		}
-		w.mu.Unlock()
 		if waiting != nil {
 			select {
-			case waiting <- question:
+			case waiting <- question.Question:
 			default:
 			}
 		} else {
-			w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("Manager answer: " + question.Answer)}))
+			if question.Blocking {
+				return nil, errors.New("manager-worker: question is no longer waiting")
+			}
+			return nil, w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("Manager answer: " + question.Answer)}))
 		}
 		return nil, nil
+	case "task.advise", "task.request_evidence", "worker.send":
+		var msg manager.TaskMessage
+		if err := json.Unmarshal(params, &msg); err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.matches(msg.TaskID, msg.Attempt, msg.WorkerInstance) || len(msg.Body) > 4096 {
+			return nil, errors.New("manager-worker: message does not match the active run or exceeds the size limit")
+		}
+		return nil, w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(method + ": " + msg.Body)}))
 	default:
 		return nil, fmt.Errorf("manager-worker: unknown method %q", method)
 	}
 }
 
-func (w *worker) enqueueSteering(message agentcore.AgentMessage) {
+// matches requires the worker lock.
+func (w *worker) matches(taskID string, attempt int, instance string) bool {
+	return w.running && taskID != "" && taskID == w.current.ID && attempt == w.current.Attempt && instance == w.current.WorkerInstance
+}
+
+func (w *worker) enqueueSteering(message agentcore.AgentMessage) error {
 	select {
 	case w.steering <- message:
-	default:
-	}
-}
-
-func (w *worker) notify(ctx context.Context, channel workerproto.Channel, method string, params json.RawMessage) error {
-	// Several manager commands may be attached at once: assign --wait holds a
-	// connection for the whole task, while `manager answer`/`manager sync` opens
-	// their own. Broadcast, and only buffer when nobody is attached (or every
-	// send failed), so a later sync drains instead of losing the event.
-	w.mu.Lock()
-	peers := make([]*workerproto.Peer, 0, len(w.peers))
-	for peer := range w.peers {
-		peers = append(peers, peer)
-	}
-	if len(peers) == 0 {
-		w.bufferEventLocked(channel, method, params)
-		w.mu.Unlock()
 		return nil
+	default:
+		return errors.New("manager-worker: steering queue is full")
 	}
-	w.mu.Unlock()
-	sent := 0
-	for _, peer := range peers {
-		if err := peer.Notify(ctx, channel, method, params); err == nil {
-			sent++
-		}
-	}
-	if sent == 0 {
-		w.mu.Lock()
-		w.bufferEventLocked(channel, method, params)
-		w.mu.Unlock()
-	}
-	return nil
-}
-
-func (w *worker) bufferEventLocked(channel workerproto.Channel, method string, params json.RawMessage) {
-	if len(w.events) >= 512 {
-		return
-	}
-	w.events = append(w.events, pendingEvent{channel: channel, method: method, params: append(json.RawMessage(nil), params...)})
 }
 
 func (w *worker) currentTask() manager.Task {
@@ -374,14 +424,23 @@ func (w *worker) currentTask() manager.Task {
 
 func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen bool) {
 	prompt := task.Goal
-	if reopen && len(task.Review.Comments) > 0 {
+	if (reopen || task.Attempt > 1) && len(task.Review.Comments) > 0 {
 		prompt += "\n\nManager review comments:\n- " + strings.Join(task.Review.Comments, "\n- ")
+	}
+	if reopen || task.Attempt > 1 {
+		for _, advice := range task.Advice {
+			prompt += "\nManager " + advice.Kind + ": " + advice.Body
+		}
+		if len(task.Review.RequestedEvidence) > 0 {
+			prompt += "\nRequested evidence: " + strings.Join(task.Review.RequestedEvidence, "; ")
+		}
 	}
 	w.mu.Lock()
 	w.messages = append(w.messages, agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(prompt)}))
 	messages := append(agentcore.MessageList(nil), w.messages...)
 	w.mu.Unlock()
-	agentCtx := &agentcore.AgentContext{SystemPrompt: w.env.SysPrompt, Messages: messages, Tools: w.tools}
+	tools := scopedTools(w.tools, task.WriteScope)
+	agentCtx := &agentcore.AgentContext{SystemPrompt: w.env.SysPrompt, Messages: messages, Tools: tools}
 
 	thinking, err := run.ResolveThinkingLevel(w.thinking)
 	if err != nil {
@@ -389,24 +448,22 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		return
 	}
 	creds := w.env.Credentials
-	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(w.tools), run.TodoReminders(w.tools), w.env.Schedule, w.env.Budget)
+	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(tools), run.TodoReminders(tools), nil, w.env.Budget)
 	runCfg.ContextWindow = cli.ResolveContextWindow(w.env.ProviderName, w.model)
 	// A worker is not a resumable golder session; scope its checkpoint keys to
 	// the task so it can never collide with a real session id.
 	runCfg.SessionID = "manager-worker-" + task.ID
-	run.InstallExtensions(&runCfg, w.env.Extensions, w.env.Prompt)
-	run.ConfigureMemoryScopes(w.tools, w.project, runCfg.SessionID)
 	runCfg.GetSteeringMessages = func(context.Context) []agentcore.AgentMessage {
-		var out []agentcore.AgentMessage
-		for {
-			select {
-			case message := <-w.steering:
-				out = append(out, message)
-			default:
-				return out
-			}
-		}
+		return w.drainSteering()
 	}
+	runCfg.ShouldStopAfterTurn = func(context.Context, *agentcore.AgentContext) bool { return w.submitReview.Load() }
+	var needsOperator atomic.Bool
+	w.env.ReviewNotes.Set(func(note judge.Note) {
+		if note.Kind == judge.NoteBlockedNoPrompt || note.Kind == judge.NoteBoundaryNoPrompt {
+			needsOperator.Store(true)
+		}
+	})
+	defer w.env.ReviewNotes.Set(nil)
 	gates := run.NewGates(run.GatesOpts{
 		Cwd: w.project, Perms: w.env.Permissions, Notes: w.env.ReviewNotes,
 		Sandboxed: run.SandboxGate(),
@@ -414,16 +471,9 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 			return run.NewReviewer(w.model, w.env.ProviderName, w.env.Provider, creds, runCfg.SessionID, w.project, run.Trusted(w.project))
 		},
 	})
-	hookSet, err := run.ResolveHookSet(w.project, run.Trusted(w.project))
-	if err != nil {
-		w.failTask(ctx, task, err.Error())
-		return
-	}
-	// Chain the hook notifier onto whatever the extension installer already
-	// published; replacing it would stop extension lifecycle events.
-	priorObserve := runCfg.ObserveEvent
-	_, onEvent := gates.InstallDriver(ctx, &runCfg, hookSet, run.HookDeps{SessionID: runCfg.SessionID, ProjectDir: w.project, WarnLog: os.Stderr}, "startup", priorObserve)
-	runCfg.ObserveEvent = onEvent
+	// Project hooks and managed extensions can execute arbitrary code outside
+	// the task's lease. Use the ordinary consent gate, but no executable hooks.
+	gates.InstallWith(&runCfg, scopeGate(task.WriteScope, w.project, gates.Chain()), nil, run.HookDeps{})
 
 	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 	stream := runtime.StartRun(ctx, agentCtx, runCfg)
@@ -443,6 +493,14 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 			reason = last.StopReason
 		}
 		w.failTask(ctx, task, reason)
+		return
+	}
+	if needsOperator.Load() {
+		payload, _ := json.Marshal(struct {
+			manager.Subscription
+			Reason string `json:"reason"`
+		}{manager.Subscription{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance}, "operator_required"})
+		_ = w.notify(ctx, workerproto.ChannelEvents, "task.blocked", payload)
 		return
 	}
 	text := ""
@@ -484,6 +542,33 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 	case agentcore.ToolExecutionStartEvent:
 		progress.Step = "Running " + e.ToolName
 		progress.LastTool = e.ToolName
+	case agentcore.ToolExecutionEndEvent:
+		if e.ToolName != "apply_patch" || e.IsError || redact.Default() == nil {
+			return
+		}
+		data, err := json.Marshal(e.Result.Details)
+		var detail struct {
+			Files []string `json:"files"`
+		}
+		if err != nil || json.Unmarshal(data, &detail) != nil {
+			return
+		}
+		w.mu.Lock()
+		progress.FilesChanged = append([]manager.FileChange(nil), w.progress.FilesChanged...)
+		w.mu.Unlock()
+		for _, name := range detail.Files {
+			name = workerText(name, 160)
+			if len(progress.FilesChanged) >= 32 {
+				break
+			}
+			found := false
+			for _, file := range progress.FilesChanged {
+				found = found || file.Path == name
+			}
+			if !found {
+				progress.FilesChanged = append(progress.FilesChanged, manager.FileChange{Path: name, Source: "apply_patch", Confidence: 1})
+			}
+		}
 	case agentcore.ContextUsageEvent:
 		progress.Tokens = e.Tokens
 	default:
@@ -499,7 +584,7 @@ func (w *worker) failTask(ctx context.Context, task manager.Task, reason string)
 		Attempt        int    `json:"attempt"`
 		WorkerInstance string `json:"workerInstance"`
 		Reason         string `json:"reason"`
-	}{task.ID, task.Attempt, task.WorkerInstance, reason})
+	}{task.ID, task.Attempt, task.WorkerInstance, workerText(reason, 160)})
 	_ = w.notify(ctx, workerproto.ChannelEvents, "task.failed", payload)
 }
 

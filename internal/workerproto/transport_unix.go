@@ -14,7 +14,6 @@ func Listen(endpoint string) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(endpoint), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(endpoint)
 	listener, err := net.Listen("unix", endpoint)
 	if err != nil {
 		return nil, err

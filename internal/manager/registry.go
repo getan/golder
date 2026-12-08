@@ -103,6 +103,19 @@ func (r *Registry) Get(id string) (Worker, bool) {
 	return worker, ok
 }
 
+// A failed probe must not refresh the last successful observation.
+func (r *Registry) setStatus(_ context.Context, id string, status WorkerStatus) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	worker, ok := r.workers[id]
+	if !ok || worker.Status == status {
+		return nil
+	}
+	worker.Status = status
+	r.workers[id] = worker
+	return r.persistLocked()
+}
+
 func (r *Registry) List() []Worker {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

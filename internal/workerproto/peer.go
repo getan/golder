@@ -37,6 +37,8 @@ type Peer struct {
 	closed   bool
 	nextID   atomic.Uint64
 	wg       sync.WaitGroup
+	requests chan struct{}
+	control  chan struct{}
 }
 
 // NewPeer creates a peer. The caller must call Serve or OpenChannel.
@@ -46,6 +48,8 @@ func NewPeer(session *Session, handler Handler) *Peer {
 		handler:  handler,
 		channels: make(map[Channel]*ChannelConn),
 		pending:  make(map[string]*pendingCall),
+		requests: make(chan struct{}, 8),
+		control:  make(chan struct{}, 4),
 	}
 }
 
@@ -58,6 +62,7 @@ func (p *Peer) Serve() {
 		cc, err := p.session.AcceptChannel()
 		if err != nil {
 			p.failAll(fmt.Errorf("accept channel: %w", err))
+			_ = p.session.Close()
 			return
 		}
 		p.mu.Lock()
@@ -204,34 +209,52 @@ func (p *Peer) readLoop(cc *ChannelConn) {
 	}
 }
 
-// dispatch runs a request handler on its own goroutine and reports whether the
-// peer is still open. The wait-group Add happens under the peer lock: Close sets
-// closed under the same lock before waiting, so no Add can race a Wait.
+// Dispatch off the reader, but reserve capacity for control and Q&A so an
+// events backlog cannot prevent a cancellation or answer from being handled.
 func (p *Peer) dispatch(cc *ChannelConn, frame Frame) bool {
+	lane := p.requests
+	if cc.Channel() == ChannelControl || cc.Channel() == ChannelQA {
+		lane = p.control
+	}
+	select {
+	case lane <- struct{}{}:
+	default:
+		payload, _ := encodeResponse(nil, &RPCError{Code: -32001, Message: "workerproto: busy"})
+		return cc.WriteFrame(Frame{Kind: KindResponse, RequestID: frame.RequestID, Payload: payload}) == nil
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		<-lane
 		return false
 	}
 	p.wg.Add(1)
 	p.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
+		defer func() { <-lane }()
 		p.handleRequest(cc, frame)
 	}()
 	return true
 }
 
 func (p *Peer) dispatchNotification(cc *ChannelConn, method string, params json.RawMessage) bool {
+	select {
+	case p.requests <- struct{}{}:
+	default:
+		return true // one-way messages are best effort; replay uses requests
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		<-p.requests
 		return false
 	}
 	p.wg.Add(1)
 	p.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
+		defer func() { <-p.requests }()
 		_, _ = p.handler.Handle(context.Background(), cc.Channel(), method, params)
 	}()
 	return true

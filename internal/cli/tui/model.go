@@ -319,7 +319,8 @@ type Model struct {
 	// records its start time), subagentProgressMsg refreshes activity/tokens, and
 	// the task's toolEndMsg removes it. View renders it as a multi-line panel just
 	// above the spinner; it contributes zero rows when empty.
-	subagents subagentPanel
+	subagents    subagentPanel
+	managerPanel managerPanel
 
 	// pastes stores the full text of collapsed multi-line pastes, keyed by the id
 	// shown in the "[Pasted text #N · M lines · size]" placeholder left in the
@@ -1048,6 +1049,9 @@ func (m Model) resumeSession(arg string) (tea.Model, tea.Cmd) {
 // requested declaratively via the AltScreen field on the View returned by View.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{func() tea.Msg { return gitRefreshStartMsg{} }, m.input.Focus(), browserContinuationTickCmd()}
+	if m.opts.Manager != nil {
+		cmds = append(cmds, managerRefresh(m.opts.Manager, true))
+	}
 	if cmd := m.waitUpdateTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -1090,6 +1094,26 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// it points at before this event reads or moves its endpoints.
 	m.syncSeedShift()
 	switch msg := msg.(type) {
+	case managerRefreshMsg:
+		return m.updateManager(msg)
+	case managerReviewMsg:
+		if m.opts.Manager == nil {
+			return m, nil
+		}
+		m.managerPanel.reviewing = false
+		if msg.err != nil {
+			delete(m.managerPanel.seen, msg.key)
+			m.managerPanel.reviewRetryAt = time.Now().Add(30 * time.Second)
+			m.transcript.addSystem("Manager advisory review did not finish; the task still needs a decision.")
+		} else if err := m.opts.Manager.Core.RecordRecommendation(msg.input, msg.text); err != nil {
+			delete(m.managerPanel.seen, msg.key)
+			m.managerPanel.reviewRetryAt = time.Now().Add(30 * time.Second)
+			m.transcript.addSystem("Manager advisory review could not be saved; the task still needs a decision.")
+		} else {
+			m.transcript.addSystem("Advisory review · " + msg.input.ID + ": " + msg.text)
+		}
+		m.relayout()
+		return m, nil
 	case mobileStartMsg:
 		return m.finishMobileRemote(msg)
 	case mobileActionMsg:
@@ -1486,6 +1510,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.settleLogo()
 		if m.resume.pending && msg.String() == "esc" {
 			return m.cancelResume(), nil
+		}
+		if m.opts.Manager != nil && !m.approval.active && !m.pendingTrust && m.managerKey(msg.String()) {
+			m.relayout()
+			return m, nil
 		}
 		return m.handleKey(msg)
 
@@ -4509,6 +4537,11 @@ func (m Model) renderContent() (string, int) {
 		}
 		inputRow += rows
 	}
+	for _, line := range m.managerLines(width) {
+		b.WriteString(line)
+		b.WriteByte('\n')
+		inputRow++
+	}
 	// The working spinner sits on its own row just above the input while a run is
 	// in flight (relayout reserves the row so the transcript shrinks to fit). The
 	// sub-agent status panel, when any `task` sub-agents are live, renders on the
@@ -4896,6 +4929,7 @@ func (m *Model) relayout() {
 	}
 	rows := m.height - 1 - m.input.Height() - len(m.composerExtraLines(m.width)) -
 		overlayRows - m.histSearchRows() - len(m.browserCardLines(m.width))
+	rows -= len(m.managerLines(m.width))
 	if m.running {
 		rows-- // the working spinner occupies the row just above the input
 		// The sub-agent panel reserves one status row per live sub-agent, plus the

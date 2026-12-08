@@ -379,6 +379,79 @@ func TestReopenBumpsAttemptAndRejectsOldEvents(t *testing.T) {
 	}
 }
 
+func TestWorkerAnswerRequiresAttemptFence(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewManager(t.TempDir(), newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "auth", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "fix auth"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.AssignTask(ctx, task.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.AskWorker(ctx, QuestionRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, Body: "Which case?", Blocking: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	questionID := task.Questions[len(task.Questions)-1].ID
+	if _, err := m.WorkerAnswer(ctx, AnswerRequest{TaskID: task.ID, QuestionID: questionID, Answer: "failure cases"}); err == nil {
+		t.Fatal("worker answer without attempt fencing was accepted")
+	}
+	if _, err := m.WorkerAnswer(ctx, AnswerRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, QuestionID: questionID, Answer: "failure cases"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReopenStartsStoppedWorker(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewManager(t.TempDir(), newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "auth", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "fix auth"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.AssignTask(ctx, task.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SubmitReview(ctx, task.ID, task.Attempt, task.WorkerInstance); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReviewTask(ctx, task.ID, ReviewRequest{Verdict: "needs_changes", Comments: []string{"add a test"}}); err != nil {
+		t.Fatal(err)
+	}
+	w.Status = WorkerStopped
+	if err := m.registry.Upsert(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	task, err = m.ReopenTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != TaskRunning || task.Attempt != 2 {
+		t.Fatalf("reopened task = %+v", task)
+	}
+	if worker, _ := m.registry.Get(w.ID); worker.Status != WorkerBusy {
+		t.Fatalf("worker status = %s, want busy", worker.Status)
+	}
+}
+
 func TestSyncRegistryKeepsBusyAndMetadata(t *testing.T) {
 	ctx := context.Background()
 	backend := newFakeBackend()

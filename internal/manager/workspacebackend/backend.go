@@ -1,10 +1,9 @@
-package manager
+package workspacebackend
 
 import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,10 +19,28 @@ import (
 
 	"github.com/getan/golder/internal/cli/workspacecmd"
 	"github.com/getan/golder/internal/golderhome"
+	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/tuiosctl"
 	"github.com/getan/golder/internal/workerproto"
 	workspacehost "github.com/getan/golder/internal/workspace"
 )
+
+type (
+	Worker              = manager.Worker
+	CreateWorkerRequest = manager.CreateWorkerRequest
+	Subscription        = manager.Subscription
+	WorkerReplay        = manager.WorkerReplay
+	WorkerHello         = manager.WorkerHello
+)
+
+const (
+	WorkerReady   = manager.WorkerReady
+	WorkerStopped = manager.WorkerStopped
+	WorkerUnknown = manager.WorkerUnknown
+)
+
+var _ manager.Backend = (*WorkspaceBackend)(nil)
 
 // WorkspaceBackend adapts the existing named-workspace daemon to manager's
 // Backend. New workspaces run in a detached headless child so they outlive the
@@ -34,25 +51,12 @@ type WorkspaceBackend struct {
 
 	mu        sync.Mutex
 	processes map[string]*exec.Cmd
-	specs     map[string]workerEndpoint
 	peers     map[string]*workerproto.Peer
-	sink      WorkerEventSink
-}
-
-type workerEndpoint struct {
-	socket string
-	token  string
+	closed    bool
 }
 
 func NewWorkspaceBackend(version string) *WorkspaceBackend {
-	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), specs: make(map[string]workerEndpoint), peers: make(map[string]*workerproto.Peer)}
-}
-
-// SetWorkerEventSink installs the manager event sink before any worker is used.
-func (b *WorkspaceBackend) SetWorkerEventSink(sink WorkerEventSink) {
-	b.mu.Lock()
-	b.sink = sink
-	b.mu.Unlock()
+	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), peers: make(map[string]*workerproto.Peer)}
 }
 
 // Close releases persistent GWP connections.
@@ -60,6 +64,7 @@ func (b *WorkspaceBackend) Close() error {
 	b.mu.Lock()
 	peers := b.peers
 	b.peers = make(map[string]*workerproto.Peer)
+	b.closed = true
 	b.mu.Unlock()
 	var first error
 	for _, peer := range peers {
@@ -120,6 +125,10 @@ func (b *WorkspaceBackend) ListWorkers(ctx context.Context) ([]Worker, error) {
 }
 
 func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Worker, error) {
+	req, err := resolveTemplate(req)
+	if err != nil {
+		return Worker{}, err
+	}
 	workspace := req.Workspace
 	if workspace == "" {
 		workspace = req.Name
@@ -128,7 +137,8 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	if err != nil {
 		return Worker{}, err
 	}
-	socketPath, tokenFile, err := createWorkerEndpoint(opts, req)
+	req.Project = opts.Cwd
+	socketPath, tokenFile, err := createWorkerEndpoint(opts)
 	if err != nil {
 		return Worker{}, err
 	}
@@ -168,20 +178,20 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	if err != nil {
 		return Worker{}, err
 	}
-	var windows tuiosctl.WindowList
-	if len(status.Panes) > 0 {
-		_ = json.Unmarshal(status.Panes, &windows)
-	}
-	agents := agentWindows(windows)
 	var paneID string
-	if startedNow && len(agents) > 0 {
-		paneID = agents[0].WindowID
-	} else {
+	if !startedNow {
 		created, err := b.createPane(ctx, statusOpts, req.Project, agentArgs)
 		if err != nil {
 			return Worker{}, err
 		}
 		paneID = created.WindowID
+		status, err = b.status(ctx, statusOpts)
+		if err != nil {
+			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = b.closePane(cleanup, statusOpts, paneID)
+			return Worker{}, err
+		}
 	}
 	worker := Worker{
 		ID: workspace + "/" + paneID, Workspace: workspace, PaneID: paneID,
@@ -191,23 +201,28 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		Capabilities: req.Capabilities, Status: WorkerReady, PID: status.PID,
 		Template: req.Template, GWPSocket: socketPath, GWPTokenFile: tokenFile, StartedAt: time.Now().UTC(),
 	}
-	b.mu.Lock()
-	b.specs[worker.ID] = workerEndpoint{socket: socketPath, token: tokenFile}
-	b.mu.Unlock()
+	worker, err = b.bindWorker(ctx, worker, status)
+	if err != nil {
+		// Only close a pane returned by our own NewWindow call. On a failed
+		// workspace bootstrap, do not guess which pane belongs to us.
+		if paneID != "" {
+			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = b.closePane(cleanup, statusOpts, paneID)
+		}
+		return Worker{}, err
+	}
+	worker.ID = workspace + "/" + worker.PaneID
 	ok = true
 	return worker, nil
 }
 
 func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Worker, error) {
-	workspace, paneID, err := splitWorkerID(worker.ID)
-	if err != nil {
-		return Worker{}, err
+	if worker.GWPSocket == "" || worker.PaneID == "" {
+		return Worker{}, errors.New("manager: discovered panes are read-only; create an opted-in worker")
 	}
+	workspace, paneID := worker.Workspace, worker.PaneID
 	opts, err := workspacecmd.Prepare([]string{"status", workspace}, workspacecmd.Deps{})
-	if err != nil {
-		return Worker{}, err
-	}
-	worker.GWPSocket, worker.GWPTokenFile, err = b.ensureEndpoint(opts, worker)
 	if err != nil {
 		return Worker{}, err
 	}
@@ -216,43 +231,65 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		return Worker{}, err
 	}
 	if status.Running {
-		if paneID == "" {
-			return b.refreshWorker(ctx, worker, status)
-		}
 		var windows tuiosctl.WindowList
 		if len(status.Panes) > 0 {
 			_ = json.Unmarshal(status.Panes, &windows)
 		}
 		for _, window := range windows.Windows {
-			if window.WindowID == paneID {
-				return b.refreshWorker(ctx, worker, status)
+			if window.WindowID == paneID && worker.WorkerInstance == status.Instance+":"+paneID {
+				return b.bindWorker(ctx, worker, status)
 			}
 		}
+	}
+	// Bootstrap a new endpoint after an exited pane; a stale socket is never
+	// unlinked by a listener, and cannot be mistaken for the new process.
+	oldSocket, oldToken := worker.GWPSocket, worker.GWPTokenFile
+	worker.GWPSocket, worker.GWPTokenFile, err = createWorkerEndpoint(opts)
+	if err != nil {
+		return Worker{}, err
+	}
+	bound := false
+	defer func() {
+		if bound {
+			removeEndpointFiles(oldSocket, oldToken)
+		} else {
+			removeEndpointFiles(worker.GWPSocket, worker.GWPTokenFile)
+		}
+	}()
+	b.closePeer(worker.ID)
+	if status.Running {
 		// The workspace is up but the pane is gone (a plain stop closes the
 		// pane). Recreate it with the worker's own GWP endpoint so the worker
 		// identity stays stable while its pane/instance metadata changes.
 		created, err := b.createPane(ctx, opts, worker.Project, workerAgentArgs(CreateWorkerRequest{
 			Name: worker.ID, Project: worker.Project, Provider: worker.Provider,
-			Model: worker.Model, Thinking: worker.Thinking,
+			Model: worker.Model, Thinking: worker.Thinking, Capabilities: worker.Capabilities,
 		}, worker.GWPSocket, worker.GWPTokenFile))
 		if err != nil {
 			return Worker{}, err
 		}
 		worker.PaneID = created.WindowID
-		worker.ConversationID = created.WindowID
-		worker.WorkerInstance = status.Instance + ":" + created.WindowID
-		worker.Status = WorkerReady
-		worker.PID = status.PID
-		worker.StartedAt = time.Now().UTC()
-		return worker, nil
+		status, err = b.status(ctx, opts)
+		if err == nil {
+			var started Worker
+			started, err = b.bindWorker(ctx, worker, status)
+			if err == nil {
+				bound = true
+				return started, nil
+			}
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = b.closePane(cleanup, opts, created.WindowID)
+		return Worker{}, err
 	}
-	startOpts, err := workspacecmd.Prepare([]string{"run", workspace, "--headless"}, workspacecmd.Deps{})
+	startOpts, err := workspacecmd.Prepare([]string{"run", "--session", workspace, "--headless"}, workspacecmd.Deps{})
 	if err != nil {
 		return Worker{}, err
 	}
 	if err := b.startWorkspaceProcess(ctx, startOpts, workerAgentArgs(CreateWorkerRequest{
 		Name: worker.ID, Project: worker.Project, Provider: worker.Provider,
-		Model: worker.Model, Thinking: worker.Thinking,
+		Model: worker.Model, Thinking: worker.Thinking, Capabilities: worker.Capabilities,
 	}, worker.GWPSocket, worker.GWPTokenFile)); err != nil {
 		return Worker{}, err
 	}
@@ -264,48 +301,85 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 	if err != nil {
 		return Worker{}, err
 	}
-	return b.refreshWorker(ctx, worker, status)
+	worker.PaneID = ""
+	started, err := b.bindWorker(ctx, worker, status)
+	bound = err == nil
+	return started, err
 }
 
-func (b *WorkspaceBackend) refreshWorker(ctx context.Context, worker Worker, status workspaceStatus) (Worker, error) {
+func (b *WorkspaceBackend) bindWorker(ctx context.Context, worker Worker, status workspaceStatus) (Worker, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Initial startup may not yet have assigned the logical id. Key the hello
+	// connection separately from the eventual control connection.
+	probe := worker
+	probe.ID = worker.GWPSocket
+	peer, err := b.ensurePeer(ctx, probe)
+	if err != nil {
+		return Worker{}, err
+	}
+	defer b.closePeer(probe.ID)
+	var hello WorkerHello
+	if err := peer.Call(ctx, workerproto.ChannelControl, "worker.hello", nil, &hello); err != nil {
+		return Worker{}, fmt.Errorf("manager: worker hello: %w", err)
+	}
+	if hello.PaneID == "" || worker.PaneID != "" && hello.PaneID != worker.PaneID {
+		return Worker{}, errors.New("manager: hello does not identify the expected pane")
+	}
 	var windows tuiosctl.WindowList
-	if len(status.Panes) > 0 {
-		_ = json.Unmarshal(status.Panes, &windows)
+	if !status.Running || status.Instance == "" || json.Unmarshal(status.Panes, &windows) != nil {
+		return Worker{}, errors.New("manager: workspace ownership could not be verified")
 	}
-	agents := agentWindows(windows)
-	if len(agents) > 0 {
-		worker.PaneID = agents[0].WindowID
-		worker.ConversationID = agents[0].WindowID
-		worker.WorkerInstance = status.Instance + ":" + agents[0].WindowID
+	for _, window := range windows.Windows {
+		if window.WindowID == hello.PaneID {
+			worker.PaneID, worker.ConversationID = hello.PaneID, hello.PaneID
+			worker.WorkerInstance = status.Instance + ":" + hello.PaneID
+			worker.Status, worker.PID = WorkerReady, hello.PID
+			worker.Project, worker.Provider, worker.Model = hello.Project, hello.Provider, hello.Model
+			worker.StartedAt = time.Now().UTC()
+			return worker, nil
+		}
 	}
-	worker.Status = WorkerReady
-	worker.PID = status.PID
-	return worker, nil
+	return Worker{}, errors.New("manager: hello pane is not in the named workspace")
 }
 
 func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error {
+	if worker.GWPSocket == "" || worker.PaneID == "" {
+		return errors.New("manager: discovered panes are read-only")
+	}
+	if worker.Status == WorkerStopped {
+		return nil
+	}
+	opts, err := workspacecmd.Prepare([]string{"status", worker.Workspace}, workspacecmd.Deps{})
+	if err != nil {
+		return err
+	}
+	status, err := b.status(ctx, opts)
+	if err != nil || !status.Running {
+		return err
+	}
+	if status.Instance+":"+worker.PaneID != worker.WorkerInstance {
+		return errors.New("manager: workspace instance changed; refusing to close the pane")
+	}
+	var listed tuiosctl.WindowList
+	if err := json.Unmarshal(status.Panes, &listed); err != nil {
+		return err
+	}
+	present := false
+	for _, window := range listed.Windows {
+		present = present || window.WindowID == worker.PaneID
+	}
+	if !present {
+		return nil
+	}
+	if err := b.Send(ctx, worker, "worker.cancel", nil); err != nil {
+		return fmt.Errorf("manager: worker cancellation not confirmed: %w", err)
+	}
 	b.closePeer(worker.ID)
-	workspace, paneID, err := splitWorkerID(worker.ID)
-	if err != nil {
-		return err
-	}
-	// The pane id can change when a stopped worker is restarted; the registry's
-	// metadata is newer than the id the worker was created under.
-	if worker.PaneID != "" {
-		paneID = worker.PaneID
-	}
-	if paneID == "" {
-		opts, err := workspacecmd.Prepare([]string{"stop", workspace}, workspacecmd.Deps{})
-		if err != nil {
-			return err
-		}
-		backend := &workspacehost.Backend{Version: b.Version}
-		return backend.Stop(ctx, opts)
-	}
-	opts, err := workspacecmd.Prepare([]string{"status", workspace}, workspacecmd.Deps{})
-	if err != nil {
-		return err
-	}
+	return b.closePane(ctx, opts, worker.PaneID)
+}
+
+func (b *WorkspaceBackend) closePane(ctx context.Context, opts workspacecmd.Options, paneID string) error {
 	client, err := tuiosctl.Dial(ctx, tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-manager"})
 	if err != nil {
 		return err
@@ -326,62 +400,30 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 func (b *WorkspaceBackend) DestroyWorker(ctx context.Context, worker Worker, force bool) error {
 	// Destroying a worker closes its agent pane. The named workspace and its
 	// record are retained; StopWhenEmpty handles an empty daemon.
-	err := b.StopWorker(ctx, worker)
-	b.removeWorkerEndpoint(worker)
-	return err
-}
-
-// ensureEndpoint returns the worker's GWP endpoint, creating one for a worker
-// that was discovered rather than created by this manager. The token file is
-// owner-only, and the endpoint is idempotent so a restart reuses it.
-func (b *WorkspaceBackend) ensureEndpoint(opts workspacecmd.Options, worker Worker) (string, string, error) {
-	if worker.GWPSocket != "" && worker.GWPTokenFile != "" {
-		b.mu.Lock()
-		b.specs[worker.ID] = workerEndpoint{socket: worker.GWPSocket, token: worker.GWPTokenFile}
-		b.mu.Unlock()
-		return worker.GWPSocket, worker.GWPTokenFile, nil
+	if err := b.StopWorker(ctx, worker); err != nil {
+		return err
 	}
-	b.mu.Lock()
-	existing, ok := b.specs[worker.ID]
-	b.mu.Unlock()
-	if !ok {
-		socket, token, err := createWorkerEndpoint(opts, CreateWorkerRequest{Name: worker.ID, Project: worker.Project})
-		if err != nil {
-			return "", "", err
-		}
-		b.mu.Lock()
-		b.specs[worker.ID] = workerEndpoint{socket: socket, token: token}
-		b.mu.Unlock()
-		return socket, token, nil
-	}
-	return existing.socket, existing.token, nil
-}
-
-func (b *WorkspaceBackend) removeWorkerEndpoint(worker Worker) {
-	b.mu.Lock()
-	entry, ok := b.specs[worker.ID]
-	delete(b.specs, worker.ID)
-	b.mu.Unlock()
-	socket, token := worker.GWPSocket, worker.GWPTokenFile
-	if ok {
-		socket, token = entry.socket, entry.token
-	}
-	removeEndpointFiles(socket, token)
+	removeEndpointFiles(worker.GWPSocket, worker.GWPTokenFile)
+	return nil
 }
 
 func removeEndpointFiles(socket, token string) {
-	_ = os.Remove(socket)
+	if info, err := os.Lstat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
+		_ = os.Remove(socket)
+	}
 	_ = os.Remove(token)
 }
 
 func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method string, params json.RawMessage) error {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
 	peer, err := b.ensurePeer(ctx, worker)
 	if err != nil {
 		return err
 	}
 	channel := workerproto.ChannelControl
 	switch method {
-	case "task.assign", "task.reopen":
+	case "task.assign", "task.reopen", "task.advise", "task.request_evidence", "worker.send":
 		channel = workerproto.ChannelTask
 	case "worker.question", "manager.answer":
 		channel = workerproto.ChannelQA
@@ -397,90 +439,22 @@ func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method strin
 	return nil
 }
 
-// SyncWorker dials a worker and keeps the connection just long enough to drain
-// notifications it buffered while no manager was attached (a finished review,
-// progress after the one-shot CLI exited). Events arrive immediately after the
-// channel open; the wait continues until the stream has been quiet for a short
-// interval so a worker that sends several events is fully drained.
-func (b *WorkspaceBackend) SyncWorker(ctx context.Context, worker Worker) error {
-	if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
-		return errors.New("manager: worker has no GWP endpoint")
-	}
-	token, err := os.ReadFile(worker.GWPTokenFile)
+// Replay sends an authenticated, read-only subscription request. No mutating
+// request is retried when a connection goes away.
+func (b *WorkspaceBackend) Replay(ctx context.Context, worker Worker, req Subscription) (WorkerReplay, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	peer, err := b.ensurePeer(ctx, worker)
 	if err != nil {
-		return fmt.Errorf("manager: read worker token: %w", err)
+		return WorkerReplay{}, err
 	}
-	conn, err := workerproto.Dial(ctx, worker.GWPSocket)
-	if err != nil {
-		return err
+	params, _ := json.Marshal(req)
+	var result WorkerReplay
+	if err := peer.Call(ctx, workerproto.ChannelEvents, "worker.subscribe", params, &result); err != nil {
+		b.closePeer(worker.ID)
+		return WorkerReplay{}, err
 	}
-	session, err := workerproto.NewClientSessionWithToken(conn, strings.TrimSpace(string(token)))
-	if err != nil {
-		_ = conn.Close()
-		return err
-	}
-	activity := make(chan struct{}, 1)
-	peer := workerproto.NewPeer(session, workerproto.HandlerFunc(func(ctx context.Context, _ workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
-		select {
-		case activity <- struct{}{}:
-		default:
-		}
-		b.mu.Lock()
-		sink := b.sink
-		b.mu.Unlock()
-		if sink != nil {
-			return nil, sink.HandleWorkerEvent(ctx, worker.ID, method, params)
-		}
-		return nil, nil
-	}))
-	go peer.Serve()
-	defer peer.Close()
-
-	quiet := 400 * time.Millisecond
-	timer := time.NewTimer(quiet)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-peer.Done():
-			return nil
-		case <-timer.C:
-			return nil
-		case <-activity:
-			if !timer.Stop() {
-				<-timer.C
-			}
-			timer.Reset(quiet)
-		}
-	}
-}
-
-// SyncPending drains buffered worker events. It returns the number of workers
-// contacted and the first error; a worker that cannot be reached does not stop
-// the others.
-func (m *Manager) SyncPending(ctx context.Context) (int, error) {
-	syncer, ok := m.backend.(interface {
-		SyncWorker(context.Context, Worker) error
-	})
-	if !ok {
-		return 0, nil
-	}
-	synced := 0
-	var first error
-	for _, worker := range m.registry.List() {
-		if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
-			continue
-		}
-		if err := syncer.SyncWorker(ctx, worker); err != nil {
-			if first == nil {
-				first = fmt.Errorf("%s: %w", worker.ID, err)
-			}
-			continue
-		}
-		synced++
-	}
-	return synced, first
+	return result, nil
 }
 
 func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*workerproto.Peer, error) {
@@ -493,7 +467,7 @@ func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*work
 	if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
 		return nil, errors.New("manager: worker has no GWP endpoint")
 	}
-	token, err := os.ReadFile(worker.GWPTokenFile)
+	token, err := privatepath.ReadFile(worker.GWPTokenFile, 0o600, 256)
 	if err != nil {
 		return nil, fmt.Errorf("manager: read worker token: %w", err)
 	}
@@ -506,16 +480,13 @@ func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*work
 		_ = conn.Close()
 		return nil, err
 	}
-	peer := workerproto.NewPeer(session, workerproto.HandlerFunc(func(ctx context.Context, _ workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
-		b.mu.Lock()
-		sink := b.sink
-		b.mu.Unlock()
-		if sink != nil {
-			return nil, sink.HandleWorkerEvent(ctx, worker.ID, method, params)
-		}
-		return nil, nil
-	}))
+	peer := workerproto.NewPeer(session, nil)
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		_ = peer.Close()
+		return nil, errors.New("manager: worker backend closed")
+	}
 	if existing := b.peers[worker.ID]; existing != nil {
 		b.mu.Unlock()
 		_ = peer.Close()
@@ -563,15 +534,18 @@ func dialWorker(ctx context.Context, endpoint string) (net.Conn, error) {
 	}
 }
 
-func createWorkerEndpoint(opts workspacecmd.Options, req CreateWorkerRequest) (socketPath, tokenFile string, err error) {
+func createWorkerEndpoint(opts workspacecmd.Options) (socketPath, tokenFile string, err error) {
 	if opts.SocketDir == "" {
 		return "", "", errors.New("manager: workspace has no socket directory")
 	}
-	sum := sha256.Sum256([]byte(opts.Session + "\x00" + req.Name))
-	name := hex.EncodeToString(sum[:12])
-	socketPath = filepath.Join(opts.SocketDir, "manager-"+name+".sock")
+	var nonce [6]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", "", err
+	}
+	name := hex.EncodeToString(nonce[:])
+	socketPath = filepath.Join(opts.SocketDir, "gw-"+name+".sock")
 	tokenDir := filepath.Join(golderhome.Dir(), "manager", "workers")
-	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
+	if err := privatepath.EnsureDir(tokenDir); err != nil {
 		return "", "", err
 	}
 	tokenFile = filepath.Join(tokenDir, name+".token")
@@ -579,7 +553,13 @@ func createWorkerEndpoint(opts workspacecmd.Options, req CreateWorkerRequest) (s
 	if _, err := rand.Read(buf); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(tokenFile, []byte(hex.EncodeToString(buf)+"\n"), 0o600); err != nil {
+	f, err := os.OpenFile(tokenFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", "", err
+	}
+	_, err = f.WriteString(hex.EncodeToString(buf) + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(tokenFile)
 		return "", "", err
 	}
 	return socketPath, tokenFile, nil
@@ -607,7 +587,7 @@ func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Opt
 	command := append([]string{b.executable()}, agentArgs...)
 	return client.NewWindow(ctx, tuiosctl.NewWindowParams{
 		Name: "manager-worker", Cwd: project, Command: command,
-		Grants: []string{"read", "write", "fan"}, Focus: false, CloseOnExit: true,
+		Focus: false, CloseOnExit: true,
 	})
 }
 
@@ -616,13 +596,18 @@ func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts works
 	if opts.Command == workspacecmd.CommandNew && opts.Cwd != "" {
 		args = append(args, "-C", opts.Cwd)
 	}
+	if opts.Command == workspacecmd.CommandRun {
+		args = []string{"workspace", "run", "--session", opts.Session, "--headless"}
+	}
 	if len(agentArgs) > 0 {
 		args = append(args, "--")
 		args = append(args, agentArgs...)
 	}
 	cmd := exec.Command(b.executable(), args...)
 	cmd.Stdin = nil
-	cmd.Stderr = os.Stderr
+	// The daemon outlives this command. It must not inherit the caller's
+	// stderr pipe, otherwise a caller collecting output waits for daemon exit.
+	cmd.Stderr = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -646,8 +631,8 @@ func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts works
 		reader := bufio.NewReader(stdout)
 		line, err := reader.ReadString('\n')
 		if err == nil {
-			var doc map[string]any
-			if json.Unmarshal([]byte(line), &doc) != nil || doc["running"] != true {
+			var doc workspacecmd.StartResult
+			if json.Unmarshal([]byte(line), &doc) != nil || doc.Session != opts.Session || doc.Socket != opts.Socket || doc.Instance == "" {
 				err = errors.New("workspace returned invalid readiness document")
 			}
 		}
@@ -678,6 +663,9 @@ func (b *WorkspaceBackend) executable() string {
 
 func workerAgentArgs(req CreateWorkerRequest, socketPath, tokenFile string) []string {
 	args := []string{"manager-worker", "--socket", socketPath, "--token-file", tokenFile, "--project", req.Project}
+	if len(req.Capabilities) != 0 {
+		args = append(args, "--capabilities", strings.Join(req.Capabilities, ","))
+	}
 	if req.Provider != "" {
 		args = append(args, "--provider", req.Provider)
 	}
@@ -693,8 +681,8 @@ func workerAgentArgs(req CreateWorkerRequest, socketPath, tokenFile string) []st
 func agentWindows(list tuiosctl.WindowList) []tuiosctl.Window {
 	var out []tuiosctl.Window
 	for _, window := range list.Windows {
-		command := strings.ToLower(window.ForegroundCmd + " " + window.Title)
-		if strings.Contains(command, "golder") {
+		command := strings.Fields(window.ForegroundCmd)
+		if (len(command) > 0 && strings.TrimSuffix(filepath.Base(command[0]), ".exe") == "golder" && (len(command) == 1 || command[1] != "browse")) || window.AgentState != "" && window.AgentState != "none" {
 			out = append(out, window)
 		}
 	}

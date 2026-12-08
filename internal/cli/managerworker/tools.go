@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/redact"
 	"github.com/getan/golder/internal/workerproto"
 )
 
@@ -38,10 +40,19 @@ func (t *managerAskTool) Execute(ctx context.Context, _ string, args json.RawMes
 	if task.ID == "" {
 		return agentcore.AgentToolResult{}, errors.New("manager_ask: no active task")
 	}
-	id := fmt.Sprintf("q-worker-%d", t.worker.questionID.Add(1))
+	id := fmt.Sprintf("q-worker-%d-%d", task.Attempt, t.worker.questionID.Add(1))
+	expires := time.Now().Add(15 * time.Minute)
+	if req.Blocking {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, expires)
+		defer cancel()
+	}
+	for i := range req.Options {
+		req.Options[i] = workerText(req.Options[i], 120)
+	}
 	payload, _ := json.Marshal(manager.QuestionRequest{
 		ID: id, TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance,
-		Body: req.Body, Options: req.Options, Blocking: req.Blocking, Urgency: req.Urgency, Context: req.Context,
+		Body: workerText(req.Body, 1000), Options: req.Options[:min(8, len(req.Options))], Blocking: req.Blocking, Urgency: workerText(req.Urgency, 24), Context: workerText(req.Context, 500), ExpiresAt: expires,
 	})
 	var waiting chan manager.Question
 	if req.Blocking {
@@ -100,7 +111,7 @@ func (t *managerExplainTool) Execute(ctx context.Context, _ string, args json.Ra
 		Attempt        int    `json:"attempt"`
 		WorkerInstance string `json:"workerInstance"`
 		Body           string `json:"body"`
-	}{task.ID, task.Attempt, task.WorkerInstance, req.Body})
+	}{task.ID, task.Attempt, task.WorkerInstance, workerText(req.Body, 1000)})
 	if err := t.worker.notify(ctx, workerproto.ChannelEvents, "worker.explanation", payload); err != nil {
 		return agentcore.AgentToolResult{}, err
 	}
@@ -132,7 +143,7 @@ func (t *managerAnswerTool) Execute(ctx context.Context, _ string, args json.Raw
 	if task.ID == "" {
 		return agentcore.AgentToolResult{}, errors.New("manager_answer: no active task")
 	}
-	payload, _ := json.Marshal(manager.AnswerRequest{TaskID: task.ID, QuestionID: req.QuestionID, Answer: req.Answer, Reject: req.Reject})
+	payload, _ := json.Marshal(manager.AnswerRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, QuestionID: req.QuestionID, Answer: workerText(req.Answer, 1000), Reject: req.Reject})
 	if err := t.worker.notify(ctx, workerproto.ChannelEvents, "worker.answer", payload); err != nil {
 		return agentcore.AgentToolResult{}, err
 	}
@@ -141,4 +152,65 @@ func (t *managerAnswerTool) Execute(ctx context.Context, _ string, args json.Raw
 
 func textResult(text string) agentcore.AgentToolResult {
 	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(text)}}
+}
+
+func workerText(text string, limit int) string {
+	if text == "" {
+		return ""
+	}
+	if r := redact.Default(); r != nil {
+		return manager.Brief(r.Text(redact.SeamShare, "", text), limit)
+	}
+	return "[worker text withheld: redaction disabled]"
+}
+
+type taskReportTool struct {
+	worker *worker
+	name   string
+}
+
+func (t taskReportTool) Name() string { return t.name }
+func (t taskReportTool) Description() string {
+	switch t.name {
+	case "task_submit_review":
+		return "Submit a short redacted summary and finish the task run for manager review."
+	case "task_evidence":
+		return "Report explicitly observed evidence. Never claim tests you did not run."
+	default:
+		return "Set the current task progress step."
+	}
+}
+func (t taskReportTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"body":{"type":"string","maxLength":4000}},"required":["body"],"additionalProperties":false}`)
+}
+func (t taskReportTool) ExecutionMode() agentcore.ToolExecutionMode {
+	return agentcore.ToolExecutionSequential
+}
+func (t taskReportTool) Execute(ctx context.Context, _ string, args json.RawMessage, _ agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+	var req struct{ Body string }
+	if err := json.Unmarshal(args, &req); err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	task := t.worker.currentTask()
+	if task.ID == "" {
+		return agentcore.AgentToolResult{}, errors.New("no active manager task")
+	}
+	if t.name == "task_progress" {
+		data, _ := json.Marshal(manager.ProgressRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, Progress: manager.TaskProgress{Step: workerText(req.Body, 120)}})
+		return textResult("Progress recorded."), t.worker.notify(ctx, workerproto.ChannelEvents, "task.progress", data)
+	}
+	if redact.Default() == nil {
+		return agentcore.AgentToolResult{}, errors.New("cannot share evidence when redaction is disabled")
+	}
+	data, _ := json.Marshal(manager.EvidenceRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, Evidence: manager.Evidence{Kind: "summary", Source: t.name, Redacted: true, Summary: workerText(req.Body, 3500)}})
+	if err := t.worker.notify(ctx, workerproto.ChannelEvidence, "task.evidence", data); err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	result := textResult("Evidence recorded.")
+	if t.name == "task_submit_review" {
+		t.worker.submitReview.Store(true)
+		finished := true
+		result.Terminate = &finished
+	}
+	return result, nil
 }

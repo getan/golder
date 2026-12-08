@@ -8,9 +8,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/getan/golder/internal/filelock"
+	"github.com/getan/golder/internal/privatepath"
 )
 
 // Backend is the workspace/runtime adapter. The manager core does not know
@@ -24,11 +28,6 @@ type Backend interface {
 	Send(ctx context.Context, worker Worker, method string, params json.RawMessage) error
 }
 
-// WorkerEventSink receives structured worker notifications over GWP.
-type WorkerEventSink interface {
-	HandleWorkerEvent(context.Context, string, string, json.RawMessage) error
-}
-
 // Manager owns the control-plane state. It is safe for concurrent use.
 type Manager struct {
 	root     string
@@ -38,6 +37,7 @@ type Manager struct {
 	leases   *LeaseStore
 
 	mu        sync.Mutex
+	replayMu  sync.Mutex
 	auditMu   sync.Mutex
 	auditPath string
 	publishMu sync.RWMutex
@@ -47,6 +47,7 @@ type Manager struct {
 	events    chan Event
 	wake      chan Event
 	closed    bool
+	unlock    func()
 }
 
 // NewManager opens the manager state under root.
@@ -54,24 +55,31 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 	if root == "" {
 		return nil, errors.New("manager: empty root")
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if err := privatepath.EnsureDir(root); err != nil {
 		return nil, err
+	}
+	unlock, err := filelock.Acquire(filepath.Join(root, "manager"))
+	if err != nil {
+		return nil, fmt.Errorf("manager: another writer owns the session or the lock is unavailable: %w", err)
 	}
 	registry, err := OpenRegistry(filepath.Join(root, "workers.json"))
 	if err != nil {
+		unlock()
 		return nil, err
 	}
-	tasks, err := OpenTaskStore(filepath.Join(root, "tasks.jsonl"), filepath.Join(root, "tasks.snapshot.json"))
+	tasks, err := openTaskStore(filepath.Join(root, "tasks.jsonl"), filepath.Join(root, "tasks.snapshot.json"), true)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	m := &Manager{
 		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(),
 		auditPath: filepath.Join(root, "audit.jsonl"),
-		events:    make(chan Event, 256), wake: make(chan Event, 64),
+		events:    make(chan Event, 256), wake: make(chan Event, 64), unlock: unlock,
 	}
-	if setter, ok := backend.(interface{ SetWorkerEventSink(WorkerEventSink) }); ok {
-		setter.SetWorkerEventSink(m)
+	if err := m.restoreLeases(); err != nil {
+		unlock()
+		return nil, err
 	}
 	return m, nil
 }
@@ -202,30 +210,36 @@ func (m *Manager) verifyWorkerTask(workerID, taskID string) error {
 }
 
 // BlockTask marks a task blocked at the worker's request.
-func (m *Manager) BlockTask(_ context.Context, taskID string, attempt int, instance, reason string) (Task, error) {
+func (m *Manager) BlockTask(ctx context.Context, taskID string, attempt int, instance, reason string) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(taskID, attempt, instance)
 	if err != nil {
 		return Task{}, err
 	}
-	task.Status, task.BlockedReason = TaskBlocked, reason
-	return m.appendTaskLocked(EventTaskBlocked, task)
+	if task.Status != TaskRunning && task.Status != TaskBlocked {
+		return Task{}, fmt.Errorf("manager: cannot block a %s task", task.Status)
+	}
+	task.Status, task.BlockedReason = TaskBlocked, Brief(reason, 160)
+	return m.appendWorkerTaskLocked(ctx, EventTaskBlocked, task)
 }
 
 // FailTask marks a task failed at the worker's request.
-func (m *Manager) FailTask(_ context.Context, taskID string, attempt int, instance, reason string) (Task, error) {
+func (m *Manager) FailTask(ctx context.Context, taskID string, attempt int, instance, reason string) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(taskID, attempt, instance)
 	if err != nil {
 		return Task{}, err
 	}
-	task.Status, task.BlockedReason = TaskFailed, reason
+	if task.Status != TaskRunning && task.Status != TaskBlocked {
+		return Task{}, fmt.Errorf("manager: cannot fail a %s task", task.Status)
+	}
+	task.Status, task.BlockedReason = TaskFailed, Brief(reason, 160)
 	m.leases.Release(task.WriteScope.LeaseID)
 	task.WriteScope.LeaseID = ""
 	m.setWorkerIdleLocked(task.Assignee)
-	return m.appendTaskLocked(EventTaskFailed, task)
+	return m.appendWorkerTaskLocked(ctx, EventTaskFailed, task)
 }
 
 // Events returns all control-plane events for dashboards.
@@ -253,12 +267,45 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	known := make(map[string]Worker)
+	for _, worker := range m.registry.List() {
+		known[worker.WorkerInstance] = worker
+	}
+	seen := make(map[string]bool)
 	for _, worker := range workers {
+		if prior, ok := known[worker.WorkerInstance]; ok && worker.PaneID != "" && prior.GWPSocket != "" {
+			// The logical id survives a restart even though the pane id changes.
+			seen[prior.ID] = true
+			if prior.Status != WorkerStopped && time.Since(prior.LastSeenAt) >= 3*time.Second {
+				// Discovery confirms the pane is present; it does not reset its
+				// runtime status or change its control endpoint.
+				if err := m.registry.Upsert(ctx, prior); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if prior, ok := m.registry.Get(worker.ID); ok && prior.GWPSocket != "" {
+			continue // never adopt a replacement pane by discovery alone
+		}
+		seen[worker.ID] = true
 		if err := m.registry.Upsert(ctx, worker); err != nil {
 			return err
 		}
 	}
-	return nil
+	for _, worker := range m.registry.List() {
+		if !seen[worker.ID] && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 10*time.Second {
+			if err := m.registry.setStatus(ctx, worker.ID, WorkerUnknown); err != nil {
+				return err
+			}
+		}
+	}
+	return m.sweepLeasesLocked(time.Now())
 }
 
 // CreateWorker creates and registers a worker.
@@ -274,6 +321,18 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return Worker{}, errors.New("manager: session closed")
+	}
+	workspace := req.Workspace
+	if workspace == "" {
+		workspace = req.Name
+	}
+	for _, prior := range m.registry.List() {
+		if prior.Workspace == workspace && prior.Name == req.Name {
+			return Worker{}, fmt.Errorf("manager: worker %q already exists in workspace %q", req.Name, workspace)
+		}
+	}
 	worker, err := m.backend.CreateWorker(ctx, req)
 	if err != nil {
 		return Worker{}, err
@@ -281,6 +340,7 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	if worker.ID == "" {
 		worker.ID = req.Name
 	}
+	worker.Name = req.Name
 	if worker.Status == "" {
 		worker.Status = WorkerReady
 	}
@@ -288,9 +348,6 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 		worker.StartedAt = time.Now().UTC()
 	}
 	if _, exists := m.registry.Get(worker.ID); exists {
-		// Do not leak a runtime the registry refused to adopt. Destroy is
-		// best-effort: the duplicate error is the answer either way.
-		_ = m.backend.DestroyWorker(ctx, worker, true)
 		return Worker{}, fmt.Errorf("manager: worker %q already exists", worker.ID)
 	}
 	if err := m.registry.Upsert(ctx, worker); err != nil {
@@ -316,6 +373,11 @@ func (m *Manager) StartWorker(ctx context.Context, id string) error {
 	started, err := m.backend.StartWorker(ctx, worker)
 	if err != nil {
 		return err
+	}
+	if started.WorkerInstance != worker.WorkerInstance {
+		if err := m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked); err != nil {
+			return err
+		}
 	}
 	worker = started
 	if worker.ID == "" {
@@ -348,7 +410,9 @@ func (m *Manager) StopWorker(ctx context.Context, id string) error {
 	if err := m.registry.Upsert(ctx, worker); err != nil {
 		return err
 	}
-	m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked)
+	if err := m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked); err != nil {
+		return err
+	}
 	m.audit("worker.stop", id, "", nil)
 	m.publish(EventWorkerStopped, "", id, 0, worker.WorkerInstance, worker)
 	return nil
@@ -357,6 +421,11 @@ func (m *Manager) StopWorker(ctx context.Context, id string) error {
 // DestroyWorker removes a worker runtime and registry entry. Active tasks
 // require force; project repositories and session history are never deleted.
 func (m *Manager) DestroyWorker(ctx context.Context, id string, force bool) error {
+	return m.DestroyWorkerInstance(ctx, id, "", force)
+}
+
+// DestroyWorkerInstance revalidates the instance named in operator consent.
+func (m *Manager) DestroyWorkerInstance(ctx context.Context, id, instance string, force bool) error {
 	if m.backend == nil {
 		return errors.New("manager: no backend")
 	}
@@ -366,6 +435,9 @@ func (m *Manager) DestroyWorker(ctx context.Context, id string, force bool) erro
 	if !ok {
 		return ErrWorkerNotFound
 	}
+	if instance != "" && worker.WorkerInstance != instance {
+		return errors.New("manager: worker instance changed; request fresh confirmation")
+	}
 	active := m.activeWorkerTasksLocked(id)
 	if len(active) > 0 && !force {
 		return fmt.Errorf("manager: worker %q has %d active tasks", id, len(active))
@@ -374,7 +446,9 @@ func (m *Manager) DestroyWorker(ctx context.Context, id string, force bool) erro
 		return err
 	}
 	if force {
-		m.blockWorkerTasksLocked(id, "worker_destroyed", EventTaskFailed, TaskFailed)
+		if err := m.blockWorkerTasksLocked(id, "worker_destroyed", EventTaskFailed, TaskFailed); err != nil {
+			return err
+		}
 	}
 	m.leases.ReleaseWorker(id)
 	if err := m.registry.Remove(ctx, id); err != nil {
@@ -387,8 +461,9 @@ func (m *Manager) DestroyWorker(ctx context.Context, id string, force bool) erro
 
 // CreateTask creates a queued task.
 func (m *Manager) CreateTask(ctx context.Context, req CreateTaskRequest) (Task, error) {
-	if req.Goal == "" {
-		return Task{}, errors.New("manager: task goal is required")
+	req.Goal = strings.TrimSpace(req.Goal)
+	if req.Goal == "" || len(req.Goal) > 4096 {
+		return Task{}, errors.New("manager: task goal must be between 1 and 4096 bytes")
 	}
 	mode := req.Mode
 	if mode == "" {
@@ -399,6 +474,13 @@ func (m *Manager) CreateTask(ctx context.Context, req CreateTaskRequest) (Task, 
 	}
 	if mode == "write" && req.Repo == "" {
 		return Task{}, errors.New("manager: write task requires repo")
+	}
+	if req.Repo != "" {
+		repo, err := canonicalRepo(req.Repo)
+		if err != nil {
+			return Task{}, err
+		}
+		req.Repo = repo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -420,33 +502,61 @@ func (m *Manager) CreateTask(ctx context.Context, req CreateTaskRequest) (Task, 
 // AssignTask assigns a queued task to a worker and sends task.assign over the
 // backend. Write tasks must hold the repository lease.
 func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task, error) {
+	// Reconcile an uncertain dispatch before allowing an explicit retry. If the
+	// worker accepted the previous attempt, this turns it back into running (or
+	// review) and the assignment below is rejected without creating a new attempt.
+	if current, ok := m.Task(taskID); ok && current.Status == TaskBlocked &&
+		(current.BlockedReason == "dispatch_unknown" || current.BlockedReason == "worker_unreachable") {
+		if err := m.SyncTask(ctx, taskID); err != nil {
+			return Task{}, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.backend == nil || m.closed {
+		return Task{}, errors.New("manager: worker backend unavailable")
+	}
+	if err := m.sweepLeasesLocked(time.Now()); err != nil {
+		return Task{}, err
+	}
 	task, ok := m.tasks.Get(taskID)
 	if !ok {
 		return Task{}, ErrTaskNotFound
 	}
-	if task.Status != TaskQueued && !(task.Status == TaskBlocked && task.BlockedReason == "lease_busy") {
+	if task.Status != TaskQueued && !(task.Status == TaskBlocked && (task.BlockedReason == "lease_busy" || task.BlockedReason == "worker_stopped" || task.BlockedReason == "lease_expired" || task.BlockedReason == "dispatch_unknown" || task.BlockedReason == "worker_unreachable")) {
 		return Task{}, fmt.Errorf("manager: task %s is %s", taskID, task.Status)
 	}
 	worker, ok := m.registry.Get(workerID)
 	if !ok {
 		return Task{}, ErrWorkerNotFound
 	}
-	if worker.Status == WorkerStopped || worker.Status == WorkerFailed {
+	if worker.Status == WorkerStopped {
+		started, err := m.backend.StartWorker(ctx, worker)
+		if err != nil {
+			return Task{}, err
+		}
+		worker = started
+		if err := m.registry.Upsert(ctx, worker); err != nil {
+			return Task{}, err
+		}
+	}
+	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
 		return Task{}, fmt.Errorf("manager: worker %s is %s", workerID, worker.Status)
 	}
 	// A worker runs one task at a time (its process rejects a second assign).
 	// Refuse here, before mutating the task or taking a lease, so the manager
 	// never has to unwind an assignment the worker could not accept.
 	for _, active := range m.activeWorkerTasksLocked(workerID) {
-		if active.ID != task.ID {
+		if active.ID != task.ID && active.Attempt > 0 && active.BlockedReason != "lease_expired" && active.BlockedReason != "worker_stopped" {
 			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", workerID, active.ID)
 		}
 	}
-	if task.WriteScope.Mode == "write" {
-		lease, err := m.leases.Acquire(task.WriteScope.Repo, task.ID, workerID, 2*time.Hour)
-		if err != nil {
+	if task.WriteScope.LeaseID != "" && task.WorkerInstance != worker.WorkerInstance {
+		m.leases.Release(task.WriteScope.LeaseID)
+		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+	}
+	if err := m.reserveLocked(&task, worker); err != nil {
+		if errors.Is(err, ErrLeaseBusy) {
 			task.Status, task.BlockedReason = TaskBlocked, "lease_busy"
 			updated, saveErr := m.appendTaskLocked(EventTaskBlocked, task)
 			if saveErr != nil {
@@ -454,10 +564,11 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 			}
 			return updated, err
 		}
-		task.WriteScope.LeaseID = lease.ID
+		return Task{}, err
 	}
 	task.Assignee = workerID
 	task.Attempt++
+	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.Status, task.BlockedReason = TaskRunning, ""
@@ -471,18 +582,10 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 		m.leases.Release(task.WriteScope.LeaseID)
 		return Task{}, err
 	}
-	if m.backend == nil {
-		return Task{}, errors.New("manager: no backend")
-	}
 	payload, _ := json.Marshal(assigned)
 	if err := m.backend.Send(ctx, worker, "task.assign", payload); err != nil {
-		if task.WriteScope.LeaseID != "" {
-			m.leases.Release(task.WriteScope.LeaseID)
-		}
-		m.setWorkerIdleLocked(workerID)
 		latest, _ := m.tasks.Get(task.ID)
-		latest.Status, latest.BlockedReason = TaskBlocked, "send_failed"
-		latest.WriteScope.LeaseID = ""
+		latest.Status, latest.BlockedReason = TaskBlocked, "dispatch_unknown"
 		blocked, saveErr := m.appendTaskLocked(EventTaskBlocked, latest)
 		if saveErr != nil {
 			return Task{}, saveErr
@@ -494,7 +597,7 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 }
 
 // Progress records a worker progress snapshot.
-func (m *Manager) Progress(_ context.Context, req ProgressRequest) (Task, error) {
+func (m *Manager) Progress(ctx context.Context, req ProgressRequest) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance)
@@ -508,32 +611,18 @@ func (m *Manager) Progress(_ context.Context, req ProgressRequest) (Task, error)
 	// Merge instead of replace: a worker emits one aspect per event (step,
 	// last tool, context tokens), and replacing would erase the others on every
 	// context-usage tick.
-	if req.Progress.Step != "" {
-		task.Progress.Step = req.Progress.Step
-	}
-	if req.Progress.LastTool != "" {
-		task.Progress.LastTool = req.Progress.LastTool
-	}
-	if len(req.Progress.FilesChanged) > 0 {
-		task.Progress.FilesChanged = req.Progress.FilesChanged
-	}
-	if req.Progress.Tests != "" {
-		task.Progress.Tests = req.Progress.Tests
-	}
-	if req.Progress.Tokens > 0 {
-		task.Progress.Tokens = req.Progress.Tokens
-	}
+	task.Progress.Merge(req.Progress)
 	if req.RunID != "" {
 		task.RunID = req.RunID
 	}
-	if task.BlockedReason != "question" && task.BlockedReason != "manager_question" {
+	if task.Status == TaskRunning || task.BlockedReason == "dispatch_unknown" || task.BlockedReason == "worker_unreachable" {
 		task.Status, task.BlockedReason = TaskRunning, ""
 	}
-	return m.appendTaskLocked(EventTaskProgress, task)
+	return m.appendWorkerTaskLocked(ctx, EventTaskProgress, task)
 }
 
 // AddEvidence records bounded, redacted evidence.
-func (m *Manager) AddEvidence(_ context.Context, req EvidenceRequest) (Task, error) {
+func (m *Manager) AddEvidence(ctx context.Context, req EvidenceRequest) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance)
@@ -543,13 +632,16 @@ func (m *Manager) AddEvidence(_ context.Context, req EvidenceRequest) (Task, err
 	if !req.Evidence.Redacted {
 		return Task{}, errors.New("manager: evidence must be redacted")
 	}
+	if len(req.Evidence.Summary) > 16004 || len(req.Evidence.Kind) > 64 || len(req.Evidence.Source) > 128 {
+		return Task{}, errors.New("manager: evidence exceeds size limit")
+	}
 	req.Evidence.CreatedAt = time.Now().UTC()
-	task.Evidence = append(task.Evidence, req.Evidence)
-	return m.appendTaskLocked(EventTaskEvidence, task)
+	task.Evidence = appendBounded(task.Evidence, req.Evidence, 32)
+	return m.appendWorkerTaskLocked(ctx, EventTaskEvidence, task)
 }
 
 // SubmitReview moves a task into manager review and wakes the manager.
-func (m *Manager) SubmitReview(_ context.Context, taskID string, attempt int, instance string) (Task, error) {
+func (m *Manager) SubmitReview(ctx context.Context, taskID string, attempt int, instance string) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(taskID, attempt, instance)
@@ -565,7 +657,7 @@ func (m *Manager) SubmitReview(_ context.Context, taskID string, attempt int, in
 	// review would leave a finished worker with a task stuck in running; mark
 	// the review and keep the question open for the manager to see.
 	task.Status, task.BlockedReason = TaskReview, ""
-	return m.appendTaskLocked(EventTaskReview, task)
+	return m.appendWorkerTaskLocked(ctx, EventTaskReview, task)
 }
 
 // ReviewTask applies a manager verdict.
@@ -579,11 +671,24 @@ func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest
 	if task.Status != TaskReview {
 		return Task{}, fmt.Errorf("manager: task %s is not in review", taskID)
 	}
+	if req.Attempt != 0 && req.Attempt != task.Attempt {
+		return Task{}, errors.New("manager: stale review attempt")
+	}
+	if req.Verdict != "approve" && req.Verdict != "needs_changes" && req.Verdict != "reject" {
+		return Task{}, fmt.Errorf("manager: invalid review verdict %q", req.Verdict)
+	}
+	if len(task.ReviewHistory) == 0 && task.Review.Verdict != "" {
+		task.ReviewHistory = append(task.ReviewHistory, task.Review)
+	}
 	task.Review = Review{
 		Verdict: req.Verdict, By: "manager", Round: task.Review.Round,
 		MaxRounds: task.Review.MaxRounds, Comments: req.Comments,
 		RequestedEvidence: req.RequestedEvidence, UpdatedAt: time.Now().UTC(),
 	}
+	if req.Verdict == "needs_changes" {
+		task.Review.Round++
+	}
+	task.ReviewHistory = appendBounded(task.ReviewHistory, task.Review, 8)
 	switch req.Verdict {
 	case "approve":
 		task.Status = TaskDone
@@ -592,9 +697,10 @@ func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest
 		m.setWorkerIdleLocked(task.Assignee)
 		return m.appendTaskLocked(EventTaskDone, task)
 	case "needs_changes":
-		task.Review.Round++
 		if task.Review.Round > task.Review.MaxRounds {
 			task.Status, task.BlockedReason = TaskBlocked, "review_limit"
+			m.leases.Release(task.WriteScope.LeaseID)
+			task.WriteScope.LeaseID = ""
 			m.setWorkerIdleLocked(task.Assignee)
 			return m.appendTaskLocked(EventTaskBlocked, task)
 		}
@@ -629,27 +735,57 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	if m.backend == nil {
 		return Task{}, errors.New("manager: no backend")
 	}
+	if worker.Status == WorkerStopped {
+		started, err := m.backend.StartWorker(ctx, worker)
+		if err != nil {
+			return Task{}, err
+		}
+		worker = started
+	}
+	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
+		return Task{}, fmt.Errorf("manager: worker %s is %s", task.Assignee, worker.Status)
+	}
+	for _, active := range m.activeWorkerTasksLocked(task.Assignee) {
+		if active.ID != task.ID && active.Attempt > 0 && active.BlockedReason != "lease_expired" && active.BlockedReason != "worker_stopped" {
+			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", task.Assignee, active.ID)
+		}
+	}
+	if task.WriteScope.LeaseID != "" && task.WorkerInstance != worker.WorkerInstance {
+		m.leases.Release(task.WriteScope.LeaseID)
+		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+	}
+	hadLease := task.WriteScope.LeaseID != ""
+	if err := m.reserveLocked(&task, worker); err != nil {
+		return Task{}, err
+	}
+	releaseNewLease := func() {
+		if !hadLease {
+			m.leases.Release(task.WriteScope.LeaseID)
+		}
+	}
 	// A reopen is a new attempt: the attempt/instance fence changes, so the
 	// worker's old events are rejected and the worker adopts the new values.
 	task.Attempt++
+	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.Status, task.BlockedReason = TaskRunning, ""
 	task.Progress = TaskProgress{}
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
+		releaseNewLease()
 		return Task{}, err
 	}
 	running, err := m.appendTaskLocked(EventTaskAssigned, task)
 	if err != nil {
+		releaseNewLease()
 		return Task{}, err
 	}
 	payload, _ := json.Marshal(running)
 	if err := m.backend.Send(ctx, worker, "task.reopen", payload); err != nil {
-		m.setWorkerIdleLocked(worker.ID)
 		latest, _ := m.tasks.Get(task.ID)
-		latest.Status, latest.BlockedReason = TaskChangesRequested, ""
-		reverted, saveErr := m.appendTaskLocked(EventTaskChangesRequested, latest)
+		latest.Status, latest.BlockedReason = TaskBlocked, "dispatch_unknown"
+		reverted, saveErr := m.appendTaskLocked(EventTaskBlocked, latest)
 		if saveErr != nil {
 			return Task{}, saveErr
 		}
@@ -661,6 +797,9 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 
 // AskWorker sends a manager question to a worker.
 func (m *Manager) AskWorker(ctx context.Context, req QuestionRequest) (Task, error) {
+	if strings.TrimSpace(req.Body) == "" || len(req.Body) > 4096 {
+		return Task{}, errors.New("manager: question body must be between 1 and 4096 bytes")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance)
@@ -671,11 +810,11 @@ func (m *Manager) AskWorker(ctx context.Context, req QuestionRequest) (Task, err
 		return Task{}, errors.New("manager: no backend")
 	}
 	question := newQuestion(m.nextID("q"), req, "manager")
-	task.Questions = append(task.Questions, question)
+	task.Questions = appendBounded(task.Questions, question, 64)
 	if req.Blocking {
 		task.Status, task.BlockedReason = TaskBlocked, "manager_question"
 	}
-	payload, _ := json.Marshal(question)
+	payload, _ := json.Marshal(TaskQuestion{Subscription: Subscription{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance}, Question: question})
 	worker, ok := m.registry.Get(task.Assignee)
 	if !ok {
 		return Task{}, ErrWorkerNotFound
@@ -687,7 +826,7 @@ func (m *Manager) AskWorker(ctx context.Context, req QuestionRequest) (Task, err
 }
 
 // WorkerQuestion records a worker question and wakes the manager when blocking.
-func (m *Manager) WorkerQuestion(_ context.Context, req QuestionRequest) (Task, error) {
+func (m *Manager) WorkerQuestion(ctx context.Context, req QuestionRequest) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance)
@@ -698,16 +837,25 @@ func (m *Manager) WorkerQuestion(_ context.Context, req QuestionRequest) (Task, 
 	if questionID == "" {
 		questionID = m.nextID("q")
 	}
+	if findQuestion(task.Questions, questionID) >= 0 {
+		return m.appendWorkerTaskLocked(ctx, EventTaskProgress, task)
+	}
 	question := newQuestion(questionID, req, "worker")
-	task.Questions = append(task.Questions, question)
-	if req.Blocking {
+	if !question.ExpiresAt.IsZero() && !time.Now().Before(question.ExpiresAt) {
+		question.Status = "expired"
+	}
+	task.Questions = appendBounded(task.Questions, question, 64)
+	if req.Blocking && question.Status == "open" {
 		task.Status, task.BlockedReason = TaskBlocked, "question"
 	}
-	return m.appendTaskLocked(EventWorkerQuestion, task)
+	return m.appendWorkerTaskLocked(ctx, EventWorkerQuestion, task)
 }
 
 // AnswerQuestion answers an open question and sends manager.answer to the worker.
 func (m *Manager) AnswerQuestion(ctx context.Context, req AnswerRequest) (Task, error) {
+	if strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 4096 {
+		return Task{}, errors.New("manager: answer must be between 1 and 4096 bytes")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, ok := m.tasks.Get(req.TaskID)
@@ -724,8 +872,8 @@ func (m *Manager) AnswerQuestion(ctx context.Context, req AnswerRequest) (Task, 
 		return Task{}, errors.New("manager: question not found")
 	}
 	q := &task.Questions[index]
-	if q.Status != "open" {
-		return Task{}, errors.New("manager: question is not open")
+	if q.Status != "open" || q.AskedBy != "worker" || !q.ExpiresAt.IsZero() && !time.Now().Before(q.ExpiresAt) {
+		return Task{}, errors.New("manager: question is not an open worker question")
 	}
 	q.Answer, q.AnsweredBy, q.UpdatedAt = req.Answer, "manager", time.Now().UTC()
 	if req.Reject {
@@ -737,7 +885,7 @@ func (m *Manager) AnswerQuestion(ctx context.Context, req AnswerRequest) (Task, 
 	if m.backend == nil {
 		return Task{}, errors.New("manager: no backend")
 	}
-	payload, _ := json.Marshal(q)
+	payload, _ := json.Marshal(TaskQuestion{Subscription: Subscription{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance}, Question: *q})
 	worker, ok := m.registry.Get(task.Assignee)
 	if !ok {
 		return Task{}, ErrWorkerNotFound
@@ -749,17 +897,15 @@ func (m *Manager) AnswerQuestion(ctx context.Context, req AnswerRequest) (Task, 
 }
 
 // WorkerAnswer records a worker's answer to a manager question.
-func (m *Manager) WorkerAnswer(_ context.Context, req AnswerRequest) (Task, error) {
+func (m *Manager) WorkerAnswer(ctx context.Context, req AnswerRequest) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, ok := m.tasks.Get(req.TaskID)
 	if !ok {
 		return Task{}, ErrTaskNotFound
 	}
-	if req.Attempt != 0 || req.WorkerInstance != "" {
-		if _, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance); err != nil {
-			return Task{}, err
-		}
+	if _, err := m.taskAttemptLocked(req.TaskID, req.Attempt, req.WorkerInstance); err != nil {
+		return Task{}, err
 	}
 	index := findQuestion(task.Questions, req.QuestionID)
 	if index < 0 {
@@ -771,27 +917,34 @@ func (m *Manager) WorkerAnswer(_ context.Context, req AnswerRequest) (Task, erro
 	}
 	q.Answer, q.AnsweredBy, q.UpdatedAt = req.Answer, "worker", time.Now().UTC()
 	q.Status = "answered"
+	if req.Reject {
+		q.Status = "rejected"
+	}
 	m.unblockQuestionLocked(&task)
-	return m.appendTaskLocked(EventWorkerAnswer, task)
+	return m.appendWorkerTaskLocked(ctx, EventWorkerAnswer, task)
 }
 
 // Explain records a non-blocking worker explanation.
-func (m *Manager) Explain(_ context.Context, taskID string, attempt int, instance, body string) (Task, error) {
+func (m *Manager) Explain(ctx context.Context, taskID string, attempt int, instance, body string) (Task, error) {
+	if strings.TrimSpace(body) == "" || len(body) > 4096 {
+		return Task{}, errors.New("manager: explanation must be between 1 and 4096 bytes")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(taskID, attempt, instance)
 	if err != nil {
 		return Task{}, err
 	}
-	task.Explanations = append(task.Explanations, Explanation{Body: body, CreatedAt: time.Now().UTC()})
-	return m.appendTaskLocked(EventWorkerExplanation, task)
+	task.Explanations = appendBounded(task.Explanations, Explanation{Body: body, CreatedAt: time.Now().UTC()}, 32)
+	return m.appendWorkerTaskLocked(ctx, EventWorkerExplanation, task)
 }
 
-// Wait waits until a task reaches a terminal state.
+// Wait waits until a task settles (including situations requiring a person).
 func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		_ = m.SyncTask(ctx, taskID)
 		task, ok := m.tasks.Get(taskID)
 		if !ok {
 			return Task{}, ErrTaskNotFound
@@ -820,12 +973,12 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.mu.Unlock()
-	err := m.tasks.Snapshot()
+	defer m.unlock()
+	var err error
 	if closer, ok := m.backend.(io.Closer); ok {
-		if closeErr := closer.Close(); err == nil {
-			err = closeErr
-		}
+		err = closer.Close()
 	}
+	err = errors.Join(err, m.tasks.Snapshot())
 	m.publishMu.Lock()
 	m.shutdown = true
 	close(m.events)
@@ -835,6 +988,9 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) appendTaskLocked(kind EventKind, task Task) (Task, error) {
+	if m.closed {
+		return Task{}, errors.New("manager: session closed")
+	}
 	updated, err := m.tasks.Append(kind, task)
 	if err != nil {
 		return Task{}, err
@@ -850,6 +1006,12 @@ func (m *Manager) taskAttemptLocked(id string, attempt int, instance string) (Ta
 	}
 	if attempt != task.Attempt || instance != task.WorkerInstance {
 		return Task{}, errors.New("manager: stale task attempt")
+	}
+	if worker, ok := m.registry.Get(task.Assignee); !ok || worker.WorkerInstance != instance {
+		return Task{}, errors.New("manager: worker changed since task dispatch")
+	}
+	if task.BlockedReason == "lease_expired" || task.BlockedReason == "worker_stopped" || task.BlockedReason == "worker_destroyed" {
+		return Task{}, errors.New("manager: task attempt is no longer active")
 	}
 	return task, nil
 }
@@ -868,14 +1030,18 @@ func (m *Manager) activeWorkerTasksLocked(workerID string) []Task {
 	return out
 }
 
-func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind, status TaskStatus) {
+func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind, status TaskStatus) error {
 	for _, task := range m.activeWorkerTasksLocked(workerID) {
+		leaseID := task.WriteScope.LeaseID
 		task.Status, task.BlockedReason = status, reason
-		m.leases.Release(task.WriteScope.LeaseID)
 		task.WriteScope.LeaseID = ""
-		_, _ = m.tasks.Append(kind, task)
-		m.publish(kind, task.ID, task.Assignee, task.Attempt, task.WorkerInstance, task)
+		task.WriteScope.LeaseExpiresAt = time.Time{}
+		if _, err := m.appendTaskLocked(kind, task); err != nil {
+			return err
+		}
+		m.leases.Release(leaseID)
 	}
+	return nil
 }
 
 func (m *Manager) setWorkerIdleLocked(workerID string) {
@@ -937,7 +1103,12 @@ func (m *Manager) publish(kind EventKind, taskID, workerID string, attempt int, 
 	case m.events <- event:
 	default:
 	}
-	if event.WakesManager() {
+	wake := event.WakesManager()
+	if task, ok := payload.(Task); kind == EventWorkerQuestion && ok {
+		last := task.Questions[len(task.Questions)-1]
+		wake = last.Blocking && last.Status == "open"
+	}
+	if wake {
 		select {
 		case m.wake <- event:
 		default:

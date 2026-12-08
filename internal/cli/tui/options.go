@@ -121,6 +121,9 @@ type Options struct {
 	// to. Empty disables the feature entirely (tests construct models without
 	// touching disk); cmd/golder resolves it under the golder home directory.
 	HistoryPath string
+
+	// Manager enables the workspace control panel only for a manager session.
+	Manager *ManagerOptions
 }
 
 func credentialsFor(opts Options) *provider.CredentialStore {

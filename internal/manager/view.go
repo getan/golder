@@ -1,0 +1,130 @@
+package manager
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+type WorkerView struct {
+	ID, Name, Workspace, PaneID, SessionID, Project, Model string
+	Instance                                               string
+	Status                                                 WorkerStatus
+	ReadOnly                                               bool
+	LastSeenAt                                             time.Time
+	TaskID, Goal                                           string
+	TaskStatus                                             TaskStatus
+	Step, LastTool, Tests, Reason, Verdict, Question       string
+	QuestionID, Recommendation                             string
+	Files, Tokens                                          int
+}
+
+type WorkspaceView struct {
+	Workers   []WorkerView
+	Attention []string
+}
+
+type ApprovalView struct {
+	TaskID, WorkerID, Tool, Status string
+}
+
+// Approvals is a read-only projection. Managed headless workers fail closed
+// when they need an operator, so there is no pending permission to grant here.
+func (m *Manager) Approvals() []ApprovalView {
+	out := []ApprovalView{}
+	for _, task := range m.Tasks() {
+		if task.Status == TaskBlocked && task.BlockedReason == "operator_required" {
+			out = append(out, ApprovalView{task.ID, task.Assignee, Brief(task.Progress.LastTool, 48), "operator_required"})
+		}
+	}
+	return out
+}
+
+func (m *Manager) View(now time.Time) WorkspaceView {
+	return ProjectView(m.Workers(), m.Tasks(), now)
+}
+
+func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
+	view := WorkspaceView{Workers: make([]WorkerView, 0, len(workers)), Attention: []string{}}
+	byWorker := make(map[string]Task)
+	for _, task := range tasks {
+		old, ok := byWorker[task.Assignee]
+		if !ok || taskPriority(task.Status) < taskPriority(old.Status) || taskPriority(task.Status) == taskPriority(old.Status) && (task.UpdatedAt.After(old.UpdatedAt) || task.UpdatedAt.Equal(old.UpdatedAt) && task.ID < old.ID) {
+			byWorker[task.Assignee] = task
+		}
+	}
+	attention := slices.Clone(tasks)
+	slices.SortFunc(attention, func(a, b Task) int {
+		return cmp.Or(cmp.Compare(taskPriority(a.Status), taskPriority(b.Status)), cmp.Compare(a.ID, b.ID))
+	})
+	for _, task := range attention {
+		if taskPriority(task.Status) <= taskPriority(TaskReview) {
+			view.Attention = append(view.Attention, task.ID)
+		}
+	}
+	for _, worker := range workers {
+		row := WorkerView{ID: worker.ID, Name: worker.Name, Workspace: worker.Workspace, PaneID: worker.PaneID, SessionID: worker.SessionID, Instance: worker.WorkerInstance,
+			Project: worker.Project, Model: worker.Model, Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
+		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
+			row.Status = WorkerUnknown
+		}
+		if task, ok := byWorker[row.ID]; ok {
+			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 160), task.Status
+			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
+			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
+			row.Reason, row.Verdict = Brief(task.BlockedReason, 80), task.Review.Verdict
+			if task.RecommendedAttempt != 0 && task.RecommendedAttempt == task.Attempt && task.RecommendedState == TaskStateKey(task) {
+				row.Recommendation = Brief(task.Recommendation, 240)
+			}
+			for _, q := range task.Questions {
+				if q.Status == "open" && q.Blocking {
+					row.QuestionID, row.Question = q.ID, Brief(q.Body, 120)
+					break
+				}
+			}
+		}
+		view.Workers = append(view.Workers, row)
+	}
+	slices.SortFunc(view.Workers, func(a, b WorkerView) int {
+		return cmp.Or(cmp.Compare(taskPriority(a.TaskStatus), taskPriority(b.TaskStatus)), cmp.Compare(a.Workspace, b.Workspace), cmp.Compare(a.ID, b.ID))
+	})
+	return view
+}
+
+func taskPriority(status TaskStatus) int {
+	switch status {
+	case TaskBlocked:
+		return 0
+	case TaskChangesRequested:
+		return 1
+	case TaskFailed:
+		return 2
+	case TaskReview:
+		return 3
+	case TaskRunning:
+		return 4
+	case TaskQueued:
+		return 5
+	case TaskDone:
+		return 7
+	default:
+		return 6
+	}
+}
+
+// Brief is for terminal display, never for preserving data. Strip control
+// characters rather than letting worker text inject terminal sequences.
+func Brief(s string, limit int) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if chars := []rune(s); len(chars) > limit {
+		return string(chars[:limit]) + "…"
+	}
+	return s
+}

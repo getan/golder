@@ -409,7 +409,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		live:            live,
 		reg:             run.ToolRegistry(opts.Tools),
 		toolPolicy:      opts.ToolPolicy,
-		computerEnabled: opts.EnableComputer || len(opts.Tools) > 0,
+		computerEnabled: opts.Manager == nil && (opts.EnableComputer || len(opts.Tools) > 0),
 		reminders:       run.TodoReminders(opts.Tools),
 		schedule:        agenttool.ScheduleFromTools(opts.Tools),
 		snap:            run.SnapshotRecorderFromTools(opts.Tools),
@@ -507,6 +507,9 @@ func (s *runSession) wireHooks(opts Options) {
 		return
 	}
 	s.hooksWired = true
+	if opts.Manager != nil {
+		return
+	}
 	start := time.Now()
 	if set, err := run.ResolveHookSet(s.hookDeps.ProjectDir, s.trusted); err != nil {
 		diagtrace.Event("session", "hooks resolve failed=true duration=%s", time.Since(start))

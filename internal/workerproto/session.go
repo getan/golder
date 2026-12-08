@@ -33,12 +33,18 @@ func NewServerSession(conn net.Conn) (*Session, error) {
 // NewClientSessionWithToken wraps a connected net.Conn and authenticates each
 // channel-open frame with token.
 func NewClientSessionWithToken(conn net.Conn, token string) (*Session, error) {
+	if token == "" {
+		return nil, errors.New("workerproto: missing authentication token")
+	}
 	return newSession(conn, false, token)
 }
 
 // NewServerSessionWithToken wraps an accepted net.Conn and requires token on
 // each channel-open frame.
 func NewServerSessionWithToken(conn net.Conn, token string) (*Session, error) {
+	if token == "" {
+		return nil, errors.New("workerproto: missing authentication token")
+	}
 	return newSession(conn, true, token)
 }
 
@@ -94,7 +100,9 @@ func (s *Session) AcceptChannel() (*ChannelConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
 	first, err := ReadFrame(stream)
+	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -143,6 +151,8 @@ func (c *ChannelConn) WriteFrame(f Frame) error {
 	// Write calls, so the lock must span the whole frame or the bytes interleave.
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	defer c.Conn.SetWriteDeadline(time.Time{})
 	f.Channel = c.channel
 	if f.Seq == 0 {
 		f.Seq = c.seq.Add(1)

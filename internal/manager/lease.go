@@ -5,17 +5,20 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/getan/golder/internal/permissions"
 )
 
 var ErrLeaseBusy = errors.New("manager: repository write lease is busy")
 
 type Lease struct {
-	ID        string    `json:"id"`
-	Repo      string    `json:"repo"`
-	TaskID    string    `json:"taskId"`
-	WorkerID  string    `json:"workerId"`
-	CreatedAt time.Time `json:"createdAt"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	ID             string    `json:"id"`
+	Repo           string    `json:"repo"`
+	TaskID         string    `json:"taskId"`
+	WorkerID       string    `json:"workerId"`
+	WorkerInstance string    `json:"workerInstance,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	ExpiresAt      time.Time `json:"expiresAt"`
 }
 
 type LeaseStore struct {
@@ -29,6 +32,10 @@ func NewLeaseStore() *LeaseStore {
 }
 
 func (s *LeaseStore) Acquire(repo, taskID, workerID string, ttl time.Duration) (Lease, error) {
+	return s.acquire(repo, taskID, workerID, "", ttl)
+}
+
+func (s *LeaseStore) acquire(repo, taskID, workerID, instance string, ttl time.Duration) (Lease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -38,15 +45,15 @@ func (s *LeaseStore) Acquire(repo, taskID, workerID string, ttl time.Duration) (
 		}
 	}
 	for _, lease := range s.leases {
-		if lease.Repo == repo {
-			if lease.TaskID == taskID && lease.WorkerID == workerID {
+		if permissions.InsideResolved(lease.Repo, repo) || permissions.InsideResolved(repo, lease.Repo) {
+			if lease.Repo == repo && lease.TaskID == taskID && lease.WorkerID == workerID && lease.WorkerInstance == instance {
 				return lease, nil
 			}
 			return Lease{}, ErrLeaseBusy
 		}
 	}
 	s.nextID++
-	lease := Lease{ID: "lease-" + time.Now().Format("20060102T150405.000000000") + "-" + strconv.FormatUint(s.nextID, 10), Repo: repo, TaskID: taskID, WorkerID: workerID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	lease := Lease{ID: "lease-" + time.Now().Format("20060102T150405.000000000") + "-" + strconv.FormatUint(s.nextID, 10), Repo: repo, TaskID: taskID, WorkerID: workerID, WorkerInstance: instance, CreatedAt: now, ExpiresAt: now.Add(ttl)}
 	s.leases[lease.ID] = lease
 	return lease, nil
 }

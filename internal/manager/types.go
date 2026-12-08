@@ -25,6 +25,7 @@ const (
 // Worker is one agent pane, not a whole workspace.
 type Worker struct {
 	ID             string       `json:"id"`
+	Name           string       `json:"name,omitempty"`
 	Workspace      string       `json:"workspace"`
 	PaneID         string       `json:"paneId"`
 	ConversationID string       `json:"conversationId"`
@@ -81,6 +82,7 @@ type EvidenceRequest struct {
 
 type ReviewRequest struct {
 	Verdict           string   `json:"verdict"`
+	Attempt           int      `json:"attempt,omitempty"`
 	Comments          []string `json:"comments,omitempty"`
 	RequestedEvidence []string `json:"requestedEvidence,omitempty"`
 }
@@ -120,9 +122,10 @@ const (
 )
 
 type WriteScope struct {
-	Repo    string `json:"repo"`
-	Mode    string `json:"mode"` // read or write
-	LeaseID string `json:"leaseId,omitempty"`
+	Repo           string    `json:"repo"`
+	Mode           string    `json:"mode"` // read or write
+	LeaseID        string    `json:"leaseId,omitempty"`
+	LeaseExpiresAt time.Time `json:"leaseExpiresAt,omitempty"`
 }
 
 type TaskProgress struct {
@@ -131,6 +134,24 @@ type TaskProgress struct {
 	FilesChanged []FileChange `json:"filesChanged,omitempty"`
 	Tests        string       `json:"tests,omitempty"`
 	Tokens       int          `json:"tokens,omitempty"`
+}
+
+func (p *TaskProgress) Merge(update TaskProgress) {
+	if update.Step != "" {
+		p.Step = update.Step
+	}
+	if update.LastTool != "" {
+		p.LastTool = update.LastTool
+	}
+	if len(update.FilesChanged) != 0 {
+		p.FilesChanged = update.FilesChanged
+	}
+	if update.Tests != "" {
+		p.Tests = update.Tests
+	}
+	if update.Tokens > 0 {
+		p.Tokens = update.Tokens
+	}
 }
 
 type FileChange struct {
@@ -178,24 +199,37 @@ type Explanation struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+type Advice struct {
+	Kind      string    `json:"kind"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type Task struct {
-	ID             string        `json:"id"`
-	Goal           string        `json:"goal"`
-	Assignee       string        `json:"assignee,omitempty"`
-	Attempt        int           `json:"attempt"`
-	WorkerInstance string        `json:"workerInstance,omitempty"`
-	SessionID      string        `json:"sessionId,omitempty"`
-	RunID          string        `json:"runId,omitempty"`
-	Status         TaskStatus    `json:"status"`
-	BlockedReason  string        `json:"blockedReason,omitempty"`
-	CreatedAt      time.Time     `json:"createdAt"`
-	UpdatedAt      time.Time     `json:"updatedAt"`
-	WriteScope     WriteScope    `json:"writeScope"`
-	Progress       TaskProgress  `json:"progress"`
-	Evidence       []Evidence    `json:"evidence,omitempty"`
-	Review         Review        `json:"review"`
-	Questions      []Question    `json:"questions,omitempty"`
-	Explanations   []Explanation `json:"explanations,omitempty"`
+	ID                 string            `json:"id"`
+	Goal               string            `json:"goal"`
+	Assignee           string            `json:"assignee,omitempty"`
+	Attempt            int               `json:"attempt"`
+	WorkerInstance     string            `json:"workerInstance,omitempty"`
+	SessionID          string            `json:"sessionId,omitempty"`
+	RunID              string            `json:"runId,omitempty"`
+	Status             TaskStatus        `json:"status"`
+	BlockedReason      string            `json:"blockedReason,omitempty"`
+	CreatedAt          time.Time         `json:"createdAt"`
+	UpdatedAt          time.Time         `json:"updatedAt"`
+	WriteScope         WriteScope        `json:"writeScope"`
+	Progress           TaskProgress      `json:"progress"`
+	Evidence           []Evidence        `json:"evidence,omitempty"`
+	Review             Review            `json:"review"`
+	ReviewHistory      []Review          `json:"reviewHistory,omitempty"`
+	Advice             []Advice          `json:"advice,omitempty"`
+	Questions          []Question        `json:"questions,omitempty"`
+	Explanations       []Explanation     `json:"explanations,omitempty"`
+	WorkerCursors      map[string]uint64 `json:"workerCursors,omitempty"`
+	ReplayGap          bool              `json:"replayGap,omitempty"`
+	Recommendation     string            `json:"recommendation,omitempty"`
+	RecommendedAttempt int               `json:"recommendedAttempt,omitempty"`
+	RecommendedState   string            `json:"recommendedState,omitempty"`
 }
 
 type EventKind string

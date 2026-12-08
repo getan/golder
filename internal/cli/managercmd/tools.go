@@ -1,0 +1,190 @@
+package managercmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/manager"
+)
+
+type controlTool struct {
+	name, description, schema string
+	confirm                   bool
+	do                        func(context.Context, json.RawMessage) (any, error)
+}
+
+func (t controlTool) Name() string            { return t.name }
+func (t controlTool) Description() string     { return t.description }
+func (t controlTool) Schema() json.RawMessage { return json.RawMessage(t.schema) }
+func (t controlTool) ExecutionMode() agentcore.ToolExecutionMode {
+	return agentcore.ToolExecutionSequential
+}
+func (t controlTool) RequiresOperatorConfirmation() bool { return t.confirm }
+func (t controlTool) Execute(ctx context.Context, id string, args json.RawMessage, _ agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+	if t.confirm && !agentcore.OperatorConfirmedFor(ctx, id, t.name, args) {
+		return agentcore.AgentToolResult{}, errors.New("this manager action requires exact operator confirmation")
+	}
+	value, err := t.do(ctx, args)
+	if err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(string(data))}}, nil
+}
+
+func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
+	const taskSchema = `{"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"additionalProperties":false}`
+	const messageSchema = `{"type":"object","properties":{"taskId":{"type":"string"},"body":{"type":"string","maxLength":4096}},"required":["taskId","body"],"additionalProperties":false}`
+	const workerSchema = `{"type":"object","properties":{"workerId":{"type":"string"}},"required":["workerId"],"additionalProperties":false}`
+	var tools []agentcore.AgentTool
+	add := func(name, description, schema string, confirm bool, f func(context.Context, json.RawMessage) (any, error)) {
+		tools = append(tools, controlTool{name, description, schema, confirm, f})
+	}
+	view := func() manager.WorkspaceView {
+		v := m.View(time.Now())
+		if metadataOnly {
+			for i := range v.Workers {
+				r := &v.Workers[i]
+				r.Goal, r.Step, r.Tests, r.Question, r.Reason, r.Recommendation = "", "", "", "", "", ""
+			}
+		}
+		return v
+	}
+	publicTask := func(task manager.Task, err error) (any, error) {
+		return map[string]any{"id": task.ID, "status": task.Status, "attempt": task.Attempt, "workerId": task.Assignee}, err
+	}
+	for _, name := range []string{"workers_list", "tasks_report", "approvals_list"} {
+		add(name, "Read the current manager projection. Approvals are read-only; this cannot authorize any tool call.", `{"type":"object","additionalProperties":false}`, false, func(_ context.Context, _ json.RawMessage) (any, error) {
+			if name == "approvals_list" {
+				return m.Approvals(), nil
+			}
+			return view(), nil
+		})
+	}
+	add("workers_status", "Read one worker's status and bounded task summary.", workerSchema, false, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var args struct{ WorkerID string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		for _, row := range view().Workers {
+			if row.ID == args.WorkerID {
+				return row, nil
+			}
+		}
+		return nil, manager.ErrWorkerNotFound
+	})
+	add("tasks_status", "Read the facts and available bounded evidence for a task awaiting review or blocked.", taskSchema, false, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var args struct{ TaskID string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		if info, ok := m.ReviewInput(args.TaskID, metadataOnly); ok {
+			return info, nil
+		}
+		if task, ok := m.Task(args.TaskID); ok {
+			return publicTask(task, nil)
+		}
+		return nil, manager.ErrTaskNotFound
+	})
+	add("workers_create", "Create a worker using an approved local template and project. Requires operator confirmation.", `{"type":"object","properties":{"name":{"type":"string"},"project":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string"}},"required":["name","project","template"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var req manager.CreateWorkerRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		w, err := m.CreateWorker(ctx, req)
+		return map[string]string{"id": w.ID, "instance": w.WorkerInstance}, err
+	})
+	for _, action := range []struct {
+		name string
+		do   func(context.Context, string) error
+	}{{"workers_start", m.StartWorker}, {"workers_stop", m.StopWorker}} {
+		add(action.name, "Change the lifecycle of the exact opted-in worker. Requires operator confirmation.", workerSchema, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var args struct{ WorkerID string }
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return nil, err
+			}
+			return "ok", action.do(ctx, args.WorkerID)
+		})
+	}
+	add("workers_destroy", "Stop and remove exactly this worker instance, not its project or history. Requires operator confirmation.", `{"type":"object","properties":{"workerId":{"type":"string","minLength":1},"instance":{"type":"string","minLength":1},"force":{"type":"boolean"}},"required":["workerId","instance"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var args struct {
+			WorkerID, Instance string
+			Force              bool
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		if args.Instance == "" {
+			return nil, errors.New("worker instance is required")
+		}
+		return "ok", m.DestroyWorkerInstance(ctx, args.WorkerID, args.Instance, args.Force)
+	})
+	add("tasks_create", "Queue a bounded task without starting any worker.", `{"type":"object","properties":{"goal":{"type":"string","maxLength":4096},"repo":{"type":"string"},"mode":{"enum":["read","write"]}},"required":["goal"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var req manager.CreateTaskRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return publicTask(m.CreateTask(ctx, req))
+	})
+	add("tasks_assign", "Start an explicitly selected task on a worker. Requires operator confirmation; no permission is transferred.", `{"type":"object","properties":{"taskId":{"type":"string"},"workerId":{"type":"string"}},"required":["taskId","workerId"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var args struct{ TaskID, WorkerID string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		return publicTask(m.AssignTask(ctx, args.TaskID, args.WorkerID))
+	})
+	for _, name := range []string{"tasks_wait", "tasks_reopen"} {
+		add(name, "Wait briefly for a settled task or explicitly reopen one after review, as named by the tool.", taskSchema, name == "tasks_reopen", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var args struct{ TaskID string }
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return nil, err
+			}
+			if name == "tasks_reopen" {
+				return publicTask(m.ReopenTask(ctx, args.TaskID))
+			}
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return publicTask(m.Wait(ctx, args.TaskID))
+		})
+	}
+	add("tasks_review", "Record a human-confirmed task verdict; this does not grant runtime approval.", `{"type":"object","properties":{"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8},"requestedEvidence":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["taskId","attempt","verdict"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var args struct {
+			TaskID string
+			manager.ReviewRequest
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		return publicTask(m.ReviewTask(ctx, args.TaskID, args.ReviewRequest))
+	})
+	for _, action := range []struct{ name, kind string }{{"workers_send", "send"}, {"workers_advise", "advice"}, {"tasks_request_evidence", "evidence"}, {"workers_ask", "ask"}} {
+		add(action.name, "Send a bounded message or question to the exact task; nothing is sent through a terminal.", messageSchema, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var args struct{ TaskID, Body string }
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return nil, err
+			}
+			if action.kind == "ask" {
+				task, ok := m.Task(args.TaskID)
+				if !ok {
+					return nil, manager.ErrTaskNotFound
+				}
+				return publicTask(m.AskWorker(ctx, manager.QuestionRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, Body: args.Body}))
+			}
+			return publicTask(m.SendMessage(ctx, args.TaskID, action.kind, args.Body))
+		})
+	}
+	add("tasks_answer", "Answer a worker question, never a tool approval. Requires operator confirmation.", `{"type":"object","properties":{"taskId":{"type":"string"},"questionId":{"type":"string"},"answer":{"type":"string","maxLength":4096},"reject":{"type":"boolean"}},"required":["taskId","questionId","answer"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var req manager.AnswerRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return publicTask(m.AnswerQuestion(ctx, req))
+	})
+	return tools
+}

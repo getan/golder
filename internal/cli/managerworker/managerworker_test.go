@@ -95,7 +95,8 @@ func TestManagerAnswerRoutesToWaiterOrSteering(t *testing.T) {
 	w := newTestWorker()
 	waiting := make(chan manager.Question, 1)
 	w.pending["q-1"] = waiting
-	answer, _ := json.Marshal(manager.Question{ID: "q-1", Answer: "reuse middleware", Status: "answered"})
+	w.running, w.current = true, manager.Task{ID: "task-1"}
+	answer, _ := json.Marshal(manager.TaskQuestion{Subscription: manager.Subscription{TaskID: "task-1"}, Question: manager.Question{ID: "q-1", Answer: "reuse middleware", Status: "answered"}})
 	if _, err := w.handle(context.Background(), 0, "manager.answer", answer); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestManagerAnswerRoutesToWaiterOrSteering(t *testing.T) {
 
 func TestQuestionRequiresRunningTask(t *testing.T) {
 	w := newTestWorker()
-	question, _ := json.Marshal(manager.Question{ID: "q-1", Body: "which file?"})
+	question, _ := json.Marshal(manager.TaskQuestion{Subscription: manager.Subscription{TaskID: "task-1"}, Question: manager.Question{ID: "q-1", Body: "which file?"}})
 	if _, err := w.handle(context.Background(), 0, "worker.question", question); err == nil {
 		t.Fatal("question was accepted while idle")
 	}
@@ -166,7 +167,7 @@ func TestNotifyBuffersWithoutPeer(t *testing.T) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.events) != 1 || w.events[0].method != "task.progress" {
+	if len(w.events) != 1 || w.events[0].Method != "task.progress" {
 		t.Fatalf("buffered events = %+v", w.events)
 	}
 }
