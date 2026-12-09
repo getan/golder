@@ -25,10 +25,9 @@ func priorSandboxFailure(ctx context.Context) bool {
 	return false
 }
 
-// containedProjectSearch recognizes only literal rg searches optionally piped
-// through head, with an optional cd to the actual working directory. This is
-// deliberately narrower than the risk table: parsing an arbitrary command as
-// read-only does not prove what its flags, cwd, or implicit inputs will touch.
+// containedProjectSearch combines the shared local risk table with a narrower
+// execution contract. The table alone cannot prove what options or implicit
+// inputs touch (e.g. awk executes code); unknown forms still reach review.
 func containedProjectSearch(call agentcore.AgentToolCall, root string) bool {
 	if !strings.EqualFold(call.Name, "bash") || !escalationRequested(call.Arguments) || root == "" {
 		return false
@@ -58,6 +57,10 @@ func containedProjectSearch(call agentcore.AgentToolCall, root string) bool {
 				return false
 			}
 		}
+		class, _, known := classifyCommand(c)
+		if !known || class != ReadOnly {
+			return false
+		}
 		switch c.Argv[0].Text {
 		case "cd":
 			if i != 0 || c.InPipeline || len(c.Argv) != 2 {
@@ -70,11 +73,11 @@ func containedProjectSearch(call agentcore.AgentToolCall, root string) bool {
 			if permissions.Canonical(p) != permissions.Canonical(root) {
 				return false
 			}
-		case "rg":
+		case "rg", "grep":
 			args := c.Argv[1:]
 			for len(args) > 0 && strings.HasPrefix(args[0].Text, "-") {
 				switch args[0].Text {
-				case "-n", "--line-number", "-i", "--ignore-case", "-F", "--fixed-strings", "-w", "--word-regexp":
+				case "-n", "--line-number", "-i", "--ignore-case", "-F", "--fixed-strings", "-w", "--word-regexp", "-E", "--extended-regexp":
 				default:
 					return false
 				}
@@ -92,13 +95,60 @@ func containedProjectSearch(call agentcore.AgentToolCall, root string) bool {
 				}
 			}
 			searches++
-		case "head":
-			if i == 0 || !p.Commands[i-1].InPipeline || p.Commands[i-1].Argv[0].Text != "rg" || c.InPipeline || len(c.Argv) != 2 || !headCount.MatchString(c.Argv[1].Text) {
+		case "cat", "ls", "wc", "tail":
+			if !containedFileReader(c, root) {
 				return false
 			}
+			searches++
+		case "head":
+			if i > 0 && p.Commands[i-1].InPipeline && !c.InPipeline && len(c.Argv) == 2 && headCount.MatchString(c.Argv[1].Text) {
+				continue
+			}
+			if !containedFileReader(c, root) {
+				return false
+			}
+			searches++
 		default:
 			return false
 		}
 	}
 	return searches > 0
+}
+
+// containedFileReader admits a small set of arguments whose operands are all
+// file paths; unlike the classification table it never assumes unknown flags
+// are harmless. Require at least one explicit in-project path.
+func containedFileReader(c shellfacts.Command, root string) bool {
+	files := 0
+	for _, arg := range c.Argv[1:] {
+		if strings.HasPrefix(arg.Text, "-") {
+			switch c.Argv[0].Text {
+			case "ls":
+				if arg.Text == "-l" || arg.Text == "-a" || arg.Text == "-la" || arg.Text == "-al" {
+					continue
+				}
+			case "wc":
+				if arg.Text == "-l" || arg.Text == "-w" || arg.Text == "-c" {
+					continue
+				}
+			case "head", "tail":
+				if headCount.MatchString(arg.Text) {
+					continue
+				}
+			}
+			return false
+		}
+		path := arg.Text
+		if path == "" {
+			return false
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		if !permissions.InsideResolved(root, path) {
+			return false
+		}
+		files++
+	}
+	return files > 0
 }
