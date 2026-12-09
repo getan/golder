@@ -364,7 +364,7 @@ func startBrowserPaneWithProfile(ctx context.Context, cwd, name, url, profile st
 	}
 	defer c.Close()
 	res, err := g.launch(ctx, c, tuiosctl.NewWindowParams{
-		Name: spec.Name, Cwd: cwd, Command: spec.Argv, Focus: false, KeepOpen: true,
+		Name: spec.Name, Cwd: cwd, Command: spec.Argv, Focus: false, KeepOpen: !g.TaskOwned, CloseOnExit: g.TaskOwned,
 	}, true, true, true)
 	if err != nil {
 		return "", "", fmt.Errorf("start %s: %w", spec.program(), err)
@@ -487,13 +487,14 @@ func waitAndAdoptBrowserPane(ctx context.Context, c *tuiosctl.Client, cwd string
 			}
 			stop()
 		}
-		closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		if e := c.CloseWindow(closeCtx, windowID); e == nil {
-			if g := controlGuardFrom(ctx); g != nil {
+		g := controlGuardFrom(ctx)
+		if g == nil || !g.TaskOwned {
+			closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			if e := c.CloseWindow(closeCtx, windowID); e == nil && g != nil {
 				g.release(windowID)
 			}
+			stop()
 		}
-		stop()
 	}
 	return record, err
 }

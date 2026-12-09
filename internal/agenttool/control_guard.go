@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/browserbinding"
@@ -30,9 +31,14 @@ import (
 // ControlGuard is session-local authority, shared only by the three broker
 // tools in one registry. Repository metadata and pane titles cannot grant it.
 type ControlGuard struct {
-	Root           string
-	Mode           *permissions.State
-	Runner         seatbelt.CallRunner
+	Root   string
+	Mode   *permissions.State
+	Runner seatbelt.CallRunner
+	// Managed agents keep shell helpers read-only so only their patch tools
+	// can write under a repository lease. Task-owned brokers additionally
+	// restrict control and teardown to resources created by the attempt.
+	InspectOnly    bool
+	TaskOwned      bool
 	browserSession string
 	browserBinding *browserbinding.Binding
 	continuations  *browsercontinuation.Coordinator
@@ -55,14 +61,15 @@ type ControlGuard struct {
 }
 
 type controlledPane struct {
-	cwd            string
-	network        bool
-	isolated       bool
-	browser        bool
-	browserRuntime bool
-	sealed         bool
-	policy         [32]byte
-	cleanup        func()
+	cwd              string
+	network          bool
+	isolated         bool
+	browser          bool
+	browserRuntime   bool
+	sealed           bool
+	policy           [32]byte
+	cleanup          func()
+	closeUnconfirmed bool
 }
 
 type controlledBrowser struct {
@@ -87,7 +94,7 @@ func NewControlGuard(root string) *ControlGuard {
 }
 
 func (g *ControlGuard) full() bool {
-	return g != nil && g.Mode != nil && g.Mode.Mode() == permissions.FullAccess
+	return g != nil && !g.InspectOnly && g.Mode != nil && g.Mode.Mode() == permissions.FullAccess
 }
 
 func (g *ControlGuard) network(ctx context.Context) bool {
@@ -95,7 +102,7 @@ func (g *ControlGuard) network(ctx context.Context) bool {
 }
 
 func (g *ControlGuard) host(ctx context.Context, requested bool) bool {
-	if agentcore.SandboxRequestedFromContext(ctx) || seatbelt.ModeFromEnv() == seatbelt.ModeEnforce {
+	if g.InspectOnly || agentcore.SandboxRequestedFromContext(ctx) || seatbelt.ModeFromEnv() == seatbelt.ModeEnforce {
 		return false
 	}
 	return g.full() || (requested && agentcore.HostControlGrantedFromContext(ctx))
@@ -130,6 +137,9 @@ func (g *ControlGuard) checkPaneAtLease(ctx context.Context, win tuiosctl.Window
 		return errors.New("refusing input into an agent/approval pane; only the person may answer approvals")
 	}
 	p, managed := g.pane(win.WindowID)
+	if g.InspectOnly && !managed {
+		return errors.New("managed agents can control only panes they created")
+	}
 	if input && g.paneIsBrowser(win) {
 		g.revokeExternal(win.WindowID)
 		return errors.New("use the browser tool for browser panes; terminal input could bypass browser action review")
@@ -349,6 +359,7 @@ func (g *ControlGuard) launchArgvForPlatform(ctx context.Context, argv []string,
 		return clean, cleanHome, false, nil
 	}
 	policy := seatbelt.CallPolicy{Network: network, OwnTerminal: !browser, ReadDirs: []string{home}, WriteDirs: []string{home}, ExtensionState: g.extensionState}
+	policy.ReadOnlyFilesystem = g.InspectOnly && !browser
 	if browser {
 		// Only the consented, derived dedicated profile is admitted, never an
 		// arbitrary -profile-dir or the user's personal Chrome directories.
@@ -479,6 +490,20 @@ func (g *ControlGuard) launch(ctx context.Context, c *tuiosctl.Client, p tuiosct
 	}
 	p.Command = argv
 	p.Grants = []string{"none"} // even a network-enabled helper cannot drive the daemon
+	if g.TaskOwned && p.Workspace == 0 {
+		beside = true
+	}
+	if g.TaskOwned {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return tuiosctl.NewWindowResult{}, err
+		}
+		// Finish the in-flight request so normal task cancellation does not
+		// discard the exact ID of a pane the daemon already created.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+	}
 	var res tuiosctl.NewWindowResult
 	if beside {
 		res, err = c.NewWindowInCallerWorkspace(ctx, p)
@@ -510,6 +535,9 @@ func (g *ControlGuard) reap(ctx context.Context, c *tuiosctl.Client) error {
 	list, err := c.ListWindows(ctx)
 	if err != nil {
 		return err
+	}
+	if list.Total > len(list.Windows) {
+		return errors.New("incomplete pane listing; no ownership records were removed")
 	}
 	live := map[string]bool{}
 	for _, w := range list.Windows {
@@ -543,7 +571,11 @@ func (g *ControlGuard) cwd(raw string) (string, error) {
 	if !filepath.IsAbs(raw) {
 		raw = filepath.Join(g.Root, raw)
 	}
-	return filepath.EvalSymlinks(raw)
+	cwd, err := filepath.EvalSymlinks(raw)
+	if err == nil && g.InspectOnly && !insidePath(g.Root, cwd) {
+		return "", errors.New("managed pane cwd must be inside the agent project")
+	}
+	return cwd, err
 }
 
 // A persistent sandbox cannot be narrowed in place. Refuse more input after

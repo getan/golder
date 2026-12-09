@@ -240,12 +240,14 @@ func (r *BwrapRunner) SandboxCall(command []string, _ string, policy CallPolicy)
 			argv = append(argv, "--dir", p, "--ro-bind", p, p)
 		}
 	}
-	for _, root := range writeGrantsInsideDenies(deniedDirs) {
-		for _, p := range canonicals(root) {
-			if info, err := os.Stat(p); err != nil || !info.IsDir() {
-				continue
+	if !policy.ReadOnlyFilesystem {
+		for _, root := range writeGrantsInsideDenies(deniedDirs) {
+			for _, p := range canonicals(root) {
+				if info, err := os.Stat(p); err != nil || !info.IsDir() {
+					continue
+				}
+				argv = append(argv, "--dir", p, "--bind", p, p)
 			}
-			argv = append(argv, "--dir", p, "--bind", p, p)
 		}
 	}
 	argv = append(argv, command...)

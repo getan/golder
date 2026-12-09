@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli"
 	"github.com/getan/golder/internal/cli/config"
 	"github.com/getan/golder/internal/cli/launchcfg"
@@ -145,7 +146,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	baseGrants := grants.Process().Entries()
-	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), cfg.NoTools, cfg.NoSkills, cfg.SystemPrompt, nil, false, run.NewToolPolicy(cfg.AllowedTools, cfg.DisallowedTools), run.SetupOptions{Cwd: project, NoTuios: true, NoExtensions: true})
+	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), cfg.NoTools, cfg.NoSkills, cfg.SystemPrompt, nil, false, run.NewToolPolicy(cfg.AllowedTools, cfg.DisallowedTools), run.SetupOptions{Cwd: project, NoExtensions: true})
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
@@ -156,8 +157,6 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	if env.Memory != nil {
 		defer env.Memory.Close()
 	}
-	defer run.KillShellSessions(env.Tools)
-
 	w := &worker{
 		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
 		writeEnabled: strings.Contains(","+*capabilities+",", ",write,"),
@@ -178,17 +177,21 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	defer listener.Close()
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-		// A worker outlives one manager command, but not its own process being
-		// asked to stop: cancel the run in flight so a shutdown does not leave an
-		// agent burning tokens after the pane is gone.
+	stopAccept := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stopAccept()
+	defer func() {
+		// Let attempt cleanup run before exiting the process on shutdown.
 		w.mu.Lock()
-		cancel := w.cancel
+		w.stopping = true
+		cancel, done := w.cancel, w.runDone
 		w.mu.Unlock()
 		if cancel != nil {
 			cancel()
+			select {
+			case <-done:
+			case <-time.After(workerStopBudget):
+				fmt.Fprintln(stderr, "golder manager-worker: shutdown could not confirm task cleanup")
+			}
 		}
 	}()
 
@@ -269,7 +272,7 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(4 * time.Second):
+			case <-time.After(workerStopBudget):
 				return nil, errors.New("manager-worker: run has not stopped")
 			}
 		}
@@ -444,8 +447,8 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	w.messages = append(w.messages, agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(prompt)}))
 	messages := append(agentcore.MessageList(nil), w.messages...)
 	w.mu.Unlock()
-	tools := scopedTools(w.tools, task.WriteScope)
-	agentCtx := &agentcore.AgentContext{SystemPrompt: w.env.SysPrompt, Messages: messages, Tools: tools}
+	tools := attemptTools(w.tools, w.project, task.WriteScope)
+	agentCtx := &agentcore.AgentContext{SystemPrompt: w.env.SysPrompt + "\n\n" + workerToolPrompt, Messages: messages, Tools: tools}
 
 	thinking, err := run.ResolveThinkingLevel(w.thinking)
 	if err != nil {
@@ -462,13 +465,22 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	if perms == nil {
 		perms = permissions.New(permissions.Ask)
 	}
-	if len(task.PathGrants) > 0 {
+	if len(task.PathGrants) > 0 || perms.Mode() == permissions.FullAccess {
 		// Manager path grants are an explicit boundary. Anything outside them
 		// must wait for the operator instead of being auto-approved by the reviewer.
 		previousMode := perms.Mode()
 		perms.Set(permissions.Ask)
 		defer perms.Set(previousMode)
 	}
+	run.WirePermissionState(tools, perms)
+	agenttool.ConfigureBrowserSession(tools, fmt.Sprintf("manager-worker-%s-%d", task.ID, task.Attempt))
+	cleanupAttempt := sync.OnceValue(func() error {
+		run.KillShellSessions(tools)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerCleanupBudget)
+		defer cancel()
+		return agenttool.CloseTaskPanes(cleanup, tools)
+	})
+	defer cleanupAttempt() // also unwind if the run panics
 	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(tools), run.TodoReminders(tools), nil, w.env.Budget)
 	runCfg.ContextWindow = cli.ResolveContextWindow(w.env.ProviderName, w.model)
 	// A worker is not a resumable golder session; scope its checkpoint keys to
@@ -477,8 +489,10 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	runCfg.GetSteeringMessages = func(context.Context) []agentcore.AgentMessage {
 		return w.drainSteering()
 	}
-	runCfg.ShouldStopAfterTurn = func(context.Context, *agentcore.AgentContext) bool { return w.submitReview.Load() }
 	var needsOperator atomic.Bool
+	runCfg.ShouldStopAfterTurn = func(context.Context, *agentcore.AgentContext) bool {
+		return w.submitReview.Load() || needsOperator.Load()
+	}
 	w.env.ReviewNotes.Set(func(note judge.Note) {
 		if note.Kind == judge.NoteBlockedNoPrompt || note.Kind == judge.NoteBoundaryNoPrompt {
 			needsOperator.Store(true)
@@ -493,18 +507,20 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		},
 	})
 	scopedGate := scopeGateForTask(task, w.project, gates.Chain())
-	gate := scopedGate
-	if len(task.PathGrants) > 0 {
-		gate = func(ctx context.Context, call agentcore.AgentToolCall) *agentcore.BeforeToolCallDecision {
-			decision := scopedGate(ctx, call)
-			if decision != nil && decision.Block && decision.Content != nil {
-				text := agentcore.ContentToText(*decision.Content)
-				if strings.Contains(text, "not trusted") || strings.Contains(text, "no manager write grant") {
-					needsOperator.Store(true)
-				}
-			}
-			return decision
+	gate := func(ctx context.Context, call agentcore.AgentToolCall) *agentcore.BeforeToolCallDecision {
+		if call.RequireOperatorConfirmation || needsOperator.Load() {
+			needsOperator.Store(true)
+			content := agentcore.ContentList{agentcore.NewTextContent("This call requires a person; an unattended worker cannot approve it.")}
+			return &agentcore.BeforeToolCallDecision{Block: true, Content: &content}
 		}
+		decision := scopedGate(ctx, call)
+		if len(task.PathGrants) > 0 && decision != nil && decision.Block && decision.Content != nil {
+			text := agentcore.ContentToText(*decision.Content)
+			if strings.Contains(text, "not trusted") || strings.Contains(text, "no manager write grant") {
+				needsOperator.Store(true)
+			}
+		}
+		return decision
 	}
 	// Project hooks and managed extensions can execute arbitrary code outside
 	// the task's lease. Use the ordinary consent gate, but no executable hooks.
@@ -513,11 +529,34 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 	stream := runtime.StartRun(ctx, agentCtx, runCfg)
 	last, runErr := runtime.DrainStream(ctx, stream, runtime.StreamHandler{OnEvent: func(event agentcore.AgentEvent) {
+		if end, ok := event.(agentcore.ToolExecutionEndEvent); ok && end.ToolName == "browser" {
+			details, _ := end.Result.Details.(map[string]any)
+			if wait, _ := details["browser_wait"].(bool); wait {
+				needsOperator.Store(true)
+			}
+		}
 		w.reportEvent(ctx, task, runID, event)
 	}})
 	w.mu.Lock()
 	w.messages = agentCtx.Messages
 	w.mu.Unlock()
+	cleanupErr := cleanupAttempt()
+	if needsOperator.Load() || errors.Is(cleanupErr, agenttool.ErrTaskBrowserPaused) {
+		reason := "operator_required"
+		if cleanupErr != nil {
+			reason += ": " + workerText(cleanupErr.Error(), 140)
+		}
+		payload, _ := json.Marshal(struct {
+			manager.Subscription
+			Reason string `json:"reason"`
+		}{manager.Subscription{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance}, reason})
+		_ = w.notify(ctx, workerproto.ChannelEvents, "task.blocked", payload)
+		return
+	}
+	if cleanupErr != nil {
+		w.failTask(ctx, task, "worker pane cleanup incomplete: "+cleanupErr.Error())
+		return
+	}
 	if runErr != nil {
 		w.failTask(ctx, task, runErr.Error())
 		return
@@ -528,14 +567,6 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 			reason = last.StopReason
 		}
 		w.failTask(ctx, task, reason)
-		return
-	}
-	if needsOperator.Load() {
-		payload, _ := json.Marshal(struct {
-			manager.Subscription
-			Reason string `json:"reason"`
-		}{manager.Subscription{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance}, "operator_required"})
-		_ = w.notify(ctx, workerproto.ChannelEvents, "task.blocked", payload)
 		return
 	}
 	text := ""

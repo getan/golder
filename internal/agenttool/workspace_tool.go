@@ -227,8 +227,9 @@ func (t *WorkspaceTool) create(ctx context.Context, a workspaceArgs) (agentcore.
 	defer c.Close()
 	started := make([]workspacePane, 0, len(specs))
 	for _, spec := range specs {
+		keepOpen := spec.Kind == "browser" && !t.Control.TaskOwned
 		res, err := t.Control.launch(ctx, c, tuiosctl.NewWindowParams{
-			Name: spec.Name, Cwd: t.cwd, Command: spec.Argv, Focus: false, CloseOnExit: spec.Kind != "browser", KeepOpen: spec.Kind == "browser",
+			Name: spec.Name, Cwd: t.cwd, Command: spec.Argv, Focus: false, CloseOnExit: !keepOpen, KeepOpen: keepOpen,
 		}, a.Preset == PresetFullStack || spec.Kind == "browser" || a.Network == "on", spec.Kind == "browser", true)
 		if err != nil {
 			return workspaceError(fmt.Errorf("start pane %q: %w", spec.Name, err)), nil
@@ -431,6 +432,15 @@ func (t *WorkspaceTool) control(ctx context.Context, a workspaceArgs) (agentcore
 		return workspaceError(err), nil
 	}
 	defer c.Close()
+	if t.Control.InspectOnly {
+		win, err := exactWindow(ctx, c, pane.WindowID)
+		if err != nil {
+			return workspaceError(err), nil
+		}
+		if err := t.Control.checkPaneAt(ctx, win, c.PaneID(), c.Session(), c.Socket(), false, false); err != nil {
+			return workspaceError(err), nil
+		}
+	}
 	if a.Action == "focus" {
 		if _, err := c.FocusWindow(ctx, pane.WindowID); err != nil {
 			return workspaceError(err), nil
@@ -447,7 +457,12 @@ func (t *WorkspaceTool) control(ctx context.Context, a workspaceArgs) (agentcore
 	if err != nil {
 		return workspaceError(err), nil
 	}
-	out, err := closePane(ctx, c, win, t.paneBrowserIdentity(pane), a.Force, paneCloseTimeout(a.TimeoutMS))
+	var out map[string]any
+	if t.Control.InspectOnly {
+		out, err = t.Control.closeManagedPane(ctx, c, win, a.Force, paneCloseTimeout(a.TimeoutMS))
+	} else {
+		out, err = closePane(ctx, c, win, t.paneBrowserIdentity(pane), a.Force, paneCloseTimeout(a.TimeoutMS))
+	}
 	if err != nil {
 		return workspaceError(err), nil
 	}

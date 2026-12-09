@@ -401,6 +401,12 @@ func (t *BrowserTool) Execute(ctx context.Context, callID string, raw json.RawMe
 	if t.Control == nil {
 		return browserError(errors.New("browser control policy is not configured")), nil
 	}
+	if t.Control.InspectOnly && (a.HostControl || a.Action == "quit" && tuiosctl.Available()) {
+		return browserError(errors.New("managed agents cannot adopt external browsers; close a browser pane through tuios close with its exact ID")), nil
+	}
+	if t.Control.InspectOnly && a.Action == "screenshot" && a.Out != "" {
+		return browserError(errors.New("managed agents must use the default screenshot artifact path")), nil
+	}
 	if a.Profile != "" {
 		if a.Action != "open" || !browserProfileName.MatchString(a.Profile) {
 			return browserError(errors.New("profile is a validated name supported only by open")), nil
@@ -1219,7 +1225,7 @@ func (t *BrowserTool) open(ctx context.Context, a browserArgs) (agentcore.AgentT
 	if a.NewInstance && t.Control.conversation() != "" && len(t.discovery(ctx).Instances) > 0 {
 		name += "-" + rand.Text()[:8]
 	}
-	if NativeBrowserLauncherAvailable() {
+	if NativeBrowserLauncherAvailable() && !t.Control.TaskOwned {
 		socket, err := startNativeBrowserWithProfile(ctx, t.cwd, name, url, a.Profile)
 		if err != nil {
 			return browserError(err), nil
@@ -1474,6 +1480,10 @@ func artifactPath(root, kind, out, ext string) (string, error) {
 	target = filepath.Clean(target)
 	if !insidePath(root, target) {
 		return "", fmt.Errorf("%s must stay inside the workspace (%s)", target, root)
+	}
+	// A path within the checkout lexically may still point outside it.
+	if !permissions.InsideResolved(root, target) {
+		return "", fmt.Errorf("%s resolves outside the workspace (%s)", target, root)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", fmt.Errorf("create artifact directory: %w", err)

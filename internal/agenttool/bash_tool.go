@@ -93,6 +93,9 @@ type BashTool struct {
 	// is available: sandbox-tier commands run directly (the gate already
 	// prompted for them).
 	Sandbox SandboxRunner
+	// InspectOnly keeps managed agents' shell commands in a read-only OS
+	// sandbox. Repository mutations go through their write-lease-aware tools.
+	InspectOnly bool
 	// ForceSandbox routes every foreground command through Sandbox
 	// (GOLDER_SANDBOX=enforce) and fails closed when Sandbox is nil.
 	ForceSandbox bool
@@ -172,8 +175,13 @@ func (t *BashTool) sandboxRoute(ctx context.Context, perms string) (sandbox bool
 		case permissions.ReadOnly:
 			return false, "bash: blocked by read-only permissions mode (/permissions to change)"
 		case permissions.FullAccess:
-			return false, ""
+			if !t.InspectOnly {
+				return false, ""
+			}
 		}
+	}
+	if t.InspectOnly {
+		return true, ""
 	}
 	// enforce (ForceSandbox) is checked before the envelope on purpose: the
 	// ladder's strictest setting is a promise about EVERY call, and an
@@ -221,10 +229,22 @@ func (t *BashTool) sandboxArgv(ctx context.Context, shell shellSpec, command, pe
 	if t.Sandbox == nil {
 		return nil, nil, "bash: no OS sandbox runner is available; the command was not run. Install a platform sandbox, use full-access, or approve an explicit one-call escape", false, false
 	}
+	if t.InspectOnly {
+		env, err := exec.LookPath("env")
+		if err != nil {
+			return nil, nil, "bash: cannot start a managed shell without a scrubbed environment", false, false
+		}
+		// Do not expose provider secrets or the worker pane's daemon token.
+		clean := []string{env, "-i", "PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "TMPDIR=" + os.TempDir()}
+		argv = append(append(clean, presentationEnv()...), argv...)
+	}
 	// execsess allocates the child's controlling PTY before starting this argv.
 	// On macOS OwnTerminal routes it through the trusted bootstrap so terminal
 	// ioctls are bound to that PTY, never to the launching application's TTY.
 	policy := seatbelt.CallPolicy{Network: agentcore.NetworkGrantedFromContext(ctx), OwnTerminal: tty}
+	if t.InspectOnly {
+		policy.ReadOnlyFilesystem = true
+	}
 	seatbelt.RefusedPaths(&policy)
 	if p := agentcore.ReadGrantFromContext(ctx); p != "" {
 		// A one-call read grant on a directory is a subtree: the tool-level

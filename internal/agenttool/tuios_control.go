@@ -130,6 +130,12 @@ func (t *TuiosTool) checkControl(ctx context.Context, a *tuiosArgs) error {
 	if t.Control == nil {
 		return errors.New("terminal control policy is not configured")
 	}
+	if t.Control.InspectOnly && (a.HostControl || a.Action == "claim" || a.Action == "revoke") {
+		return errors.New("managed agents cannot claim or use host control of panes")
+	}
+	if t.Control.InspectOnly && a.Action == "screenshot" && a.Out != "" {
+		return errors.New("managed agents must use the default screenshot artifact path")
+	}
 	if a.Action == "revoke" {
 		return nil
 	}
@@ -194,6 +200,15 @@ func (t *TuiosTool) checkControl(ctx context.Context, a *tuiosArgs) error {
 			a.Script = "cd " + quoteControlArg(p.cwd) + " || exit\n" + a.Script
 		} else {
 			a.Command = "cd " + quoteControlArg(p.cwd) + " && " + a.Command
+		}
+	}
+	return nil
+}
+
+func (t *TuiosTool) checkManagedObservation(window string) error {
+	if t.Control != nil && t.Control.TaskOwned {
+		if _, owned := t.Control.pane(window); !owned {
+			return errors.New("workers can read or wait on only the helper panes created in this attempt")
 		}
 	}
 	return nil

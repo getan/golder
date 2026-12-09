@@ -70,6 +70,7 @@ type controlFake struct {
 	infoHits int
 	failQuit bool
 	quitBody string // overrides the standard success envelope
+	paused   bool
 }
 
 func newControlFake(t *testing.T, path, id string, caps ...string) *controlFake {
@@ -93,7 +94,7 @@ func newControlFake(t *testing.T, path, id string, caps ...string) *controlFake 
 
 func (f *controlFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	id, caps, failQuit, quitBody := f.id, f.caps, f.failQuit, f.quitBody
+	id, caps, failQuit, quitBody, paused := f.id, f.caps, f.failQuit, f.quitBody, f.paused
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
@@ -122,6 +123,8 @@ func (f *controlFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","id":null,"ok":true,"result":{"quitting":true}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/actions":
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","ok":true,"result":{"paused":%t}}`, paused)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","id":null,"ok":false,"error":{"code":"not_found","message":"no such endpoint"}}`)

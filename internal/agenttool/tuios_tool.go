@@ -486,6 +486,9 @@ func (t *TuiosTool) capture(ctx context.Context, a tuiosArgs) (agentcore.AgentTo
 	if err != nil {
 		return tuiosError(err), nil
 	}
+	if err := t.checkManagedObservation(window); err != nil {
+		return tuiosError(err), nil
+	}
 	if err = refuseSensitivePane(ctx, c, window); err != nil {
 		return tuiosError(err), nil
 	}
@@ -519,6 +522,9 @@ func (t *TuiosTool) wait(ctx context.Context, a tuiosArgs) (agentcore.AgentToolR
 	}
 	if a.Condition == "agent-state" && len(a.Until) == 0 {
 		a.Until = []string{"idle", "done", "needs_input"}
+	}
+	if err := t.checkManagedObservation(a.Window); err != nil {
+		return tuiosError(err), nil
 	}
 	if a.Window != "" {
 		if err = refuseSensitivePane(ctx, c, a.Window); err != nil {
@@ -761,6 +767,9 @@ func (t *TuiosTool) screenshot(ctx context.Context, a tuiosArgs) (agentcore.Agen
 	if err != nil {
 		return tuiosError(err), nil
 	}
+	if err := t.checkManagedObservation(window); err != nil {
+		return tuiosError(err), nil
+	}
 	if err = refuseSensitivePane(ctx, c, window); err != nil {
 		return tuiosError(err), nil
 	}
@@ -889,7 +898,7 @@ func (t *TuiosTool) newWindow(ctx context.Context, a tuiosArgs) (agentcore.Agent
 	if cwd == "" {
 		cwd = t.cwd
 	}
-	focus := true
+	focus := !t.Control.TaskOwned
 	if a.Focus != nil {
 		focus = *a.Focus
 	}
@@ -1054,7 +1063,12 @@ func (t *TuiosTool) close(ctx context.Context, a tuiosArgs) (agentcore.AgentTool
 	}
 	// A browser golder started is closed through the identity it recorded; any
 	// other pane is just a pane.
-	out, err := closePane(ctx, c, win, paneIdentity(t.cwd, win.WindowID), a.Force, paneCloseTimeout(a.TimeoutMS))
+	var out map[string]any
+	if t.Control.InspectOnly {
+		out, err = t.Control.closeManagedPane(ctx, c, win, a.Force, paneCloseTimeout(a.TimeoutMS))
+	} else {
+		out, err = closePane(ctx, c, win, paneIdentity(t.cwd, win.WindowID), a.Force, paneCloseTimeout(a.TimeoutMS))
+	}
 	if err != nil {
 		return tuiosError(err), nil
 	}

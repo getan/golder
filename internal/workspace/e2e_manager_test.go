@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/seatbelt"
 	"github.com/getan/golder/internal/tuiosctl"
 )
 
@@ -172,5 +174,157 @@ func TestE2EManagerCreatesWorkerBesideCaller(t *testing.T) {
 	var catalog struct{ Sessions []struct{ Name string } }
 	if code != 0 || json.Unmarshal([]byte(out), &catalog) != nil || len(catalog.Sessions) != 1 || catalog.Sessions[0].Name != session {
 		t.Fatalf("expected just the original workspace, got (exit %d) %s %s", code, out, stderr)
+	}
+}
+
+func TestE2EManagerWorkerCleansTaskPane(t *testing.T) {
+	bin := golderBinary(t)
+	root, err := os.MkdirTemp("/tmp", "gwp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root = canonical(t, root)
+	dir := project(t, root)
+	if seatbelt.New(dir) == nil {
+		t.Skip("controlled worker panes require the OS sandbox")
+	}
+	env := append(isolatedEnv(t, root), "PATH="+os.Getenv("PATH"), "GOLDER_PERMISSIONS=auto", "GOLDER_JEV=off", "GOLDER_SANDBOX=auto")
+	const session = "managed"
+	socket := filepath.Join(root, "s.sock")
+	server := startGolder(t, bin, dir, env, "workspace", "new", session, "--headless", "--shell", "--socket", socket)
+	server.nextLine(t)
+	t.Cleanup(func() { stopQuietly(bin, dir, env, session) })
+	client, err := tuiosctl.Dial(t.Context(), tuiosctl.Options{Socket: socket, Session: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	before, err := client.ListWindows(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const helperName = "worker-test-helper"
+	type outcome struct {
+		window tuiosctl.Window
+		err    error
+	}
+	observed := make(chan outcome, 1)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role, Content string }
+			Tools    []struct{ Function struct{ Name string } }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		stream := func(delta any, finish string) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": delta}}})
+			fmt.Fprintf(w, "data: %s\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", chunk, finish)
+		}
+		text := func(s string) { stream(map[string]string{"content": s}, "stop") }
+		if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "permission reviewer for golder") {
+			text(`{"level":"allow","risk":"low","authorization":"high","rationale":"local test helper"}`)
+			return
+		}
+		for _, msg := range req.Messages {
+			if msg.Role == "tool" {
+				list, err := client.ListWindows(r.Context())
+				result := outcome{err: err}
+				for _, pane := range list.Windows {
+					if pane.DisplayName == helperName {
+						result.window = pane
+					}
+				}
+				if err == nil && result.window.WindowID == "" {
+					result.err = fmt.Errorf("no helper pane; tool returned %s", msg.Content)
+				}
+				select {
+				case observed <- result:
+				default:
+				}
+				for _, input := range req.Messages {
+					if input.Role == "user" && input.Content == "Open a helper and wait for cancellation" {
+						<-r.Context().Done()
+						return
+					}
+				}
+				text("Task complete without an explicit close call")
+				return
+			}
+		}
+		if !slices.ContainsFunc(req.Tools, func(tool struct{ Function struct{ Name string } }) bool {
+			return tool.Function.Name == "tuios"
+		}) {
+			text("Worker has no tuios tool")
+			return
+		}
+		stream(map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": "call-helper", "type": "function", "function": map[string]string{
+				"name": "tuios", "arguments": `{"action":"new","name":"` + helperName + `","argv":["/bin/sh"],"focus":false}`,
+			},
+		}}}, "tool_calls")
+	}))
+	t.Cleanup(model.Close)
+	home := filepath.Join(root, "golder")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf("model = \"mock-model\"\nprotocol = \"openai\"\nbase_url = %q\napi_key = \"fixture-key\"\n", model.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	managerCLI := func(args ...string) string {
+		t.Helper()
+		out, stderr, code := runCLI(t, bin, dir, env, append([]string{"manager"}, args...)...)
+		if code != 0 {
+			t.Fatalf("manager %v (exit %d): %s %s", args, code, out, stderr)
+		}
+		return out
+	}
+	var worker manager.Worker
+	if err := json.Unmarshal([]byte(managerCLI("create", "--name", "worker", "--workspace", session, "--project", dir, "--template", "read-only", "--json")), &worker); err != nil {
+		t.Fatal(err)
+	}
+	var task manager.Task
+	if err := json.Unmarshal([]byte(managerCLI("assign", "--worker", worker.ID, "--goal", "Open a local shell helper and return a report", "--timeout", "15s", "--json")), &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != manager.TaskReview {
+		t.Fatalf("task did not settle after cleanup: %s: %s", task.Status, task.BlockedReason)
+	}
+	select {
+	case got := <-observed:
+		if got.err != nil || got.window.Focused {
+			t.Fatalf("did not observe an unfocused helper pane: %+v: %v", got.window, got.err)
+		}
+	default:
+		t.Fatalf("model never observed a tool result: %+v", task.Evidence)
+	}
+	after, err := client.ListWindows(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Total != before.Total+1 || !slices.ContainsFunc(after.Windows, func(w tuiosctl.Window) bool {
+		return w.WindowID == worker.PaneID
+	}) {
+		t.Fatalf("task cleanup did not keep just the original panes and worker: %+v", after)
+	}
+	managerCLI("review", "--task", task.ID, "--verdict", "approve")
+	managerCLI("assign", "--worker", worker.ID, "--goal", "Open a helper and wait for cancellation", "--wait=false")
+	select {
+	case got := <-observed:
+		if got.err != nil || got.window.Focused {
+			t.Fatalf("did not observe the second helper: %+v: %v", got.window, got.err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("no helper to cancel")
+	}
+	managerCLI("stop", worker.ID)
+	after, err = client.ListWindows(t.Context())
+	if err != nil || after.Total != before.Total {
+		t.Fatalf("worker stop did not clean up the helper before closing the worker: %+v: %v", after, err)
 	}
 }

@@ -64,8 +64,7 @@ func projectTools(m *manager.Manager, project string) []agentcore.AgentTool {
 	for i, tool := range tools {
 		tools[i] = projectFileTool{AgentTool: tool, manager: m, project: project, repo: session.ProjectRoot(project)}
 	}
-	return append(tools, &agenttool.TodoTool{Store: agenttool.NewTodoStore()},
-		&agenttool.GetContextRemainingTool{}, &agenttool.NewContextTool{})
+	return append(tools, run.ManagedSessionTools(project, false)...)
 }
 
 // projectFileTool is a hard boundary, not a permission prompt. The standard

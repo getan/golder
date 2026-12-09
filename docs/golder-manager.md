@@ -1139,7 +1139,9 @@ golder manager destroy --instance INSTANCE WORKER_ID
 | 生命周期 | Manager 只维护自己创建并注册的 opted-in worker，不再发现或接管普通 pane。创建、重启需通过认证的 `worker.hello` 并匹配已验证 workspace 的 pane；销毁需指定精确的 instance。`read-only`/`coding` 是内置模板；自定义 JSON 位于 `$GOLDER_HOME/manager/templates/`，文件限 0600。模板只接受 provider、model、thinking、role、capabilities。 |
 | 评审与消息 | `send`、`advise`、`ask`、`evidence` 走 GWP。对已提交评审的任务，建议和补证据请求在下一次显式 `reopen` 时带入。保存评审历史、建议和 Q&A。 |
 | 恢复 | task 日志持久化 attempt、租约和重放序号。`worker.subscribe` 通过有界日志补齐断线事件；缺口时回传进度快照和仍保留的关键事件，并标注 `replayGap`。不重放结果不明的写操作；旧版本写在只读 worker 上的 `dispatch_unknown` 残留会在启动时自动回滚。 |
-| 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。Manager 直接打补丁时，要确认本次调用，并在执行期间占用同一写入租约；不会创建任务或绕过已有 worker 的租约。不支持通过 `/rewind` 撤销 Manager 手上的补丁。只读 worker 任务没有编辑工具；写任务仅能在项目和有效租约共同覆盖的路径内调用 `apply_patch`，仍走常规权限检查。Manager 和受管 worker 均不向模型开放 shell、浏览器、外部扩展和可执行 hooks。需要人工授权的调用在 headless worker 内拒绝，Manager 只显示 `operator_required`。 |
+| 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。Manager 的补丁需要确认并占用同一写入租约，不支持用 `/rewind` 撤销。只读 worker 没有编辑工具；写任务的 `apply_patch` 只允许修改项目和有效租约共同覆盖的路径。需要人工授权的调用在 headless worker 中停止，不由 Manager 代批，任务标记为 `operator_required`。 |
+| 内置工具 | Manager 和 worker 复用普通 Golder 的 `tuios`、`workspace`、`browser`、`bash`/`write_stdin`、网页搜索和抓取工具，取决于环境可用性及工具配置。Shell 与终端辅助 pane 的文件系统是只读的，不能绕过写入租约；不开放外部扩展、可执行 hooks 或其他 pane 的主机控制。 |
+| 辅助 pane | Manager 可跨任务保留自己的辅助 pane；worker 每次任务尝试都使用独立工具状态。Worker 的辅助 pane 默认开在它所在的 workspace，不抢焦点，用完应主动关闭；任务完成、失败、取消或租约过期时兜底清理，只处理本次创建的 pane，不关闭 worker 的主 pane 或其他人的 pane。浏览器通过已验证的控制端点正常退出；暂停等人工处理、身份不明或退出未确认的 pane 会保留并上报，不强关。 |
 | 路径授权 | Manager 对话中可用 `paths_list` / `paths_grant` / `paths_revoke` 管理独立路径策略；必须指定 `workerId`，且路径只能在该 worker 的项目目录内。授权在下一次派发或 reopen 时快照给 worker，不会扩大普通 golder 会话的全局 grants/trust。worker 的读取也被限制在项目路径内。 |
 
 Manager 默认沿用普通 Golder 的全局 provider、模型、连接配置和凭据。若要单独覆盖，可在 `$GOLDER_HOME/manager/config.toml` 设置 `model`、`provider`、`thinking`，或在启动时传 `--model`、`--provider`、`--thinking`；不需要在 Manager 配置里重复写凭据。该文件还支持 `auto_review` 和 `metadata_only`。自动评审使用有界输入和一次短模型调用；`metadata_only` 不向评审模型提供任务目标、问题正文或证据。

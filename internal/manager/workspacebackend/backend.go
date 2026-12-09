@@ -437,7 +437,12 @@ func removeEndpointFiles(socket, token string) {
 }
 
 func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method string, params json.RawMessage) error {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	timeout := 6 * time.Second
+	if method == "worker.cancel" {
+		// Cancel waits for the attempt, including its bounded pane cleanup.
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	peer, err := b.ensurePeer(ctx, worker)
 	if err != nil {

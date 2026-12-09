@@ -116,13 +116,14 @@ func TestManagerCanReadAndPatchWithoutAWorker(t *testing.T) {
 	project, outside := permissions.Canonical(t.TempDir()), t.TempDir()
 	tools := projectTools(m, project)
 	reg := run.ToolRegistry(tools)
-	for _, name := range []string{"read", "grep", "find", "view_image", "apply_patch", "todo", "get_context_remaining", "new_context"} {
+	for _, name := range []string{"read", "grep", "find", "view_image", "apply_patch", "todo", "get_context_remaining", "new_context", "bash", "write_stdin", "webfetch", "websearch"} {
 		if _, ok := reg.Get(name); !ok {
 			t.Fatalf("missing %q", name)
 		}
 	}
-	if len(tools) != 8 {
-		t.Fatalf("unexpected local tool set: %v", tools)
+	bash, _ := reg.Get("bash")
+	if !bash.(*agenttool.BashTool).InspectOnly {
+		t.Fatal("manager shell could bypass the write lease")
 	}
 	edit, _ := reg.Get("apply_patch")
 	args, _ := json.Marshal(map[string]string{"patch": "*** Begin Patch\n*** Add File: notes.txt\n+local edit\n*** End Patch"})

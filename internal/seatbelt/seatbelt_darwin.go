@@ -244,8 +244,10 @@ func (r *SeatbeltRunner) writeCallProfile(policy CallPolicy) (string, error) {
 	}
 	if len(policy.DenyWriteDirs) > 0 {
 		fmt.Fprintf(&b, "(deny file-write* %s)\n", quoteAll(canonicalsAll(policy.DenyWriteDirs)))
-		if re := writeGrantsInsideDenies(policy.DenyWriteDirs); len(re) > 0 {
-			fmt.Fprintf(&b, "(allow file-write* %s)\n", quoteAll(canonicalsAll(re)))
+		if !policy.ReadOnlyFilesystem {
+			if re := writeGrantsInsideDenies(policy.DenyWriteDirs); len(re) > 0 {
+				fmt.Fprintf(&b, "(allow file-write* %s)\n", quoteAll(canonicalsAll(re)))
+			}
 		}
 	}
 	if len(policy.DenyWriteFiles) > 0 {

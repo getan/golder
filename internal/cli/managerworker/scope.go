@@ -31,6 +31,7 @@ func scopedTools(tools []agentcore.AgentTool, scope manager.WriteScope) []agentc
 	for _, tool := range tools {
 		switch tool.Name() {
 		case "read", "grep", "find", "view_image", "todo", "get_context_remaining", "new_context",
+			"bash", "write_stdin", "websearch", "webfetch", "tuios", "workspace", "browser",
 			"manager_ask", "manager_answer", "manager_explain", "task_evidence", "task_progress", "task_submit_review":
 			admitted = append(admitted, tool)
 		case "apply_patch":

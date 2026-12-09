@@ -135,6 +135,9 @@ func (t *BrowserTool) registerContinuation(ctx context.Context) {
 // An unrecorded runtime must first pass this call's current environment review.
 func (t *BrowserTool) restoreManagedView(ctx context.Context, instance browserInstance, profile string) error {
 	g := t.Control
+	if g.TaskOwned {
+		return errors.New("a worker cannot adopt a browser it did not launch in this attempt")
+	}
 	session := g.conversation()
 	if session == "" || !g.profileAllowed(profile) {
 		return errors.New("browser_ownership_unverified: no authorized conversation/profile binding")

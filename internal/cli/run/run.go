@@ -376,19 +376,28 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	if disabled {
 		return nil
 	}
-	tools := ProjectFileTools(cwd, ReadableExtraRoots())
+	return append(ProjectFileTools(cwd, ReadableExtraRoots()), builtinSessionTools(cwd, false, false)...)
+}
+
+// ManagedSessionTools uses the standard built-ins without giving shell helpers
+// a way around the Manager's repository write leases.
+func ManagedSessionTools(cwd string, taskOwned bool) []agentcore.AgentTool {
+	return builtinSessionTools(cwd, true, taskOwned)
+}
+
+func builtinSessionTools(cwd string, inspectOnly, taskOwned bool) []agentcore.AgentTool {
 	// A single session manager is shared by bash and write_stdin so a command
 	// launched by bash is visible to the poll/interrupt tool.
 	sessions := execsess.NewManager()
-	tools = append(tools,
-		&agenttool.BashTool{Dir: cwd, Sessions: sessions},
+	tools := []agentcore.AgentTool{
+		&agenttool.BashTool{Dir: cwd, Sessions: sessions, InspectOnly: inspectOnly},
 		&agenttool.WriteStdinTool{Sessions: sessions},
 		&agenttool.TodoTool{Store: agenttool.NewTodoStore()},
 		&agenttool.GetContextRemainingTool{},
 		&agenttool.NewContextTool{},
 		&agenttool.WebFetchTool{},
 		&agenttool.WebSearchTool{},
-	)
+	}
 	if agenttool.TuiosAvailable() {
 		tools = append(tools, agenttool.NewTuiosTool(cwd, true))
 		tools = append(tools, agenttool.NewWorkspaceTool(cwd, true))
@@ -402,6 +411,7 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	}
 	control := agenttool.NewControlGuard(cwd)
 	control.BrowserProxy = provider.BrowserProxyServer
+	control.InspectOnly, control.TaskOwned = inspectOnly, taskOwned
 	for _, tool := range tools {
 		switch t := tool.(type) {
 		case *agenttool.TuiosTool:

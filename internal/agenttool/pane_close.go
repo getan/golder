@@ -301,5 +301,8 @@ func paneStillPresent(ctx context.Context, c paneCloseClient, id string) (bool, 
 			return true, nil
 		}
 	}
+	if windows.Total > len(windows.Windows) {
+		return false, errors.New("pane absence cannot be verified from an incomplete listing")
+	}
 	return false, nil
 }
