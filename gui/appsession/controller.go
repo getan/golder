@@ -171,12 +171,12 @@ type Controller struct {
 	preTurnLeaf  string
 	preTurnLabel string
 
-	running               bool
-	runStartedAt          time.Time
+	running      bool
+	runStartedAt time.Time
 	// scheduleWake fires the next due reminder into an otherwise idle session.
 	// Delivery is pull-based, so without it a reminder that comes due between
 	// turns waits for the operator's next message (2026-12-09: 25 minutes).
-	scheduleWake *time.Timer
+	scheduleWake          *time.Timer
 	runHadWork            bool
 	privateAuthorization  bool
 	extensionMutation     bool
