@@ -70,6 +70,10 @@ type TodoItem struct {
 type TodoStore struct {
 	mu    sync.RWMutex
 	items []TodoItem
+	// rev increments on every accepted write. A run compares the revision at
+	// its start with the live one to tell "a plan for this work" from a stale
+	// list left over from an earlier request in the same session.
+	rev uint64
 }
 
 // NewTodoStore returns an empty store.
@@ -81,6 +85,7 @@ func (s *TodoStore) Set(items []TodoItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.items = append(s.items[:0:0], items...)
+	s.rev++
 }
 
 // Snapshot returns a copy of the current list, safe to read without holding the
@@ -89,6 +94,25 @@ func (s *TodoStore) Snapshot() []TodoItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]TodoItem(nil), s.items...)
+}
+
+// Revision returns a monotonic counter of accepted list writes.
+func (s *TodoStore) Revision() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rev
+}
+
+// HasOpenTodos reports whether any item is not completed. An empty list means
+// there is no declared work, so it is not open: the todo tool is a plan the
+// model opted into, and a plan it never wrote cannot describe unfinished work.
+func HasOpenTodos(items []TodoItem) bool {
+	for _, it := range items {
+		if it.Status != TodoCompleted {
+			return true
+		}
+	}
+	return false
 }
 
 // TodoTool is the stateful todo-list tool. It writes the submitted list into

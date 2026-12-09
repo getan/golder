@@ -162,7 +162,12 @@ const todoGuide = "When a task has multiple steps or is non-trivial, use the tod
 	"and track your work. Submit the entire task list each call (it replaces the previous " +
 	"list); each item has a content string and a status of pending, in_progress, or completed. " +
 	"Keep exactly one item in_progress at a time, and mark an item completed as soon as it is " +
-	"done before starting the next. Skip the todo tool for trivial single-step requests."
+	"done before starting the next. Skip the todo tool for trivial single-step requests. " +
+	"Make that todo call the FIRST action of a multi-step task, before any other tool call and " +
+	"before explaining the approach: the list is what makes the remaining steps visible and " +
+	"keeps the run from ending early. Never end a turn by describing the next step — \"I'll " +
+	"now check X\" is a progress report, not a result. Call the tool that does it, or give the " +
+	"final answer."
 
 // patchGuide teaches the apply_patch format: the single write-path tool, in
 // the codex patch grammar. Kept compact on purpose — the format is regular,

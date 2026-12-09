@@ -626,6 +626,9 @@ func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
 		SessionID:     s.header.ID,
 		MemoryRoot:    s.memoryRoot,
 		CompactionLog: compactionlog.Log,
+		// One bounded second chance for a short plan-only answer; see
+		// runtime.RunConfig.FirstTurnNudge.
+		FirstTurnNudge: true,
 	}
 	run.InstallExtensions(&cfg, s.extensions, s.prompt)
 	// The session's gates and the per-turn hook seams, from the one assembly

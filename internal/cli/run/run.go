@@ -825,6 +825,11 @@ func NewConfig(model, providerName string, thinking agentcore.ThinkingLevel, pro
 		Reminders:     reminders,
 		Budget:        budget,
 		CompactionLog: compactionlog.Log,
+		// A run that never touched a tool gets one bounded second chance before
+		// it settles: several providers answer a multi-step request with a plan
+		// and end_turn, before any todo list exists to consult (see
+		// runtime.RunConfig.FirstTurnNudge).
+		FirstTurnNudge: true,
 	}
 	// Due session-local reminders ride the follow-up seam (issue #565): when the
 	// run is about to settle, the loop consults the scheduler and queues each due

@@ -119,6 +119,32 @@ type RunConfig struct {
 	// agent_end event (FR-7).
 	ShouldStopAfterTurn func(ctx context.Context, agentCtx *agentcore.AgentContext) bool
 
+	// UnfinishedWork reports work the model itself declared unfinished but has
+	// not yet completed (the todo list). When it returns true, a turn that
+	// produced visible text and no tool call does not end the run: the loop asks
+	// the model to continue, up to unfinishedContinueMax consecutive times.
+	//
+	// This closes a gap that no provider's finish_reason can express. Several
+	// models end a turn with "I'll now do X" instead of calling the next tool;
+	// the stream says end_turn, so the loop used to settle the run and leave the
+	// work half done. The todo list is model-maintained state, so this is a
+	// deterministic signal rather than pattern-matching prose. nil disables it
+	// (headless/in-memory runs that never expose the tool).
+	UnfinishedWork func() bool
+
+	// FirstTurnNudge, when true, gives a run that has not touched a single tool
+	// one bounded second chance before it settles. Models across providers
+	// sometimes answer a multi-step request with a short preamble ("Sure, I'll
+	// inspect the config and fix it") and end_turn, so the run stops before the
+	// first tool call and there is no todo list yet to consult. The nudge asks
+	// that model once to act or state a conclusive answer; it fires at most once
+	// per run, only when no tool ran at all, and only for a short answer that is
+	// not a question. A long answer and a question are taken at face value.
+	//
+	// Off by default so a bare RunConfig keeps its historical behavior; drivers
+	// that want it set it explicitly (see cli/run.NewConfig).
+	FirstTurnNudge bool
+
 	// OnStop, when set, is consulted right before the run would end naturally (no
 	// tool calls and no follow-up messages). Returning a decision with Block=true
 	// keeps the loop running: any Guidance is appended as a user-role message to
@@ -235,6 +261,25 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// swept into a compaction summary.
 	if !cfg.Reminders.Empty() {
 		cfg.TransformContext = cfg.Reminders.wrapTransform(cfg.TransformContext)
+	}
+	// Adopt the run's todo store as the deterministic unfinished-work signal.
+	// Deriving it here (not in one driver) is what makes continuation a loop
+	// property: REPL, TUI, headless, SDK and Manager workers all reach this
+	// point, and a run whose registry has no todo tool keeps the old behavior.
+	if cfg.UnfinishedWork == nil && cfg.Batch.Registry != nil {
+		for _, t := range cfg.Batch.Registry.List() {
+			if todo, ok := t.(*agenttool.TodoTool); ok && todo.Store != nil {
+				store := todo.Store
+				// Only work the model declared during THIS run counts. A list
+				// left open by an earlier request would otherwise turn every
+				// ordinary answer in the session into a continuation loop.
+				start := store.Revision()
+				cfg.UnfinishedWork = func() bool {
+					return store.Revision() > start && agenttool.HasOpenTodos(store.Snapshot())
+				}
+				break
+			}
+		}
 	}
 	// A resumed or caller-built context may predate the redactor. Sanitize it
 	// once before the run records its start index; every later append goes
@@ -361,6 +406,12 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		stallThinkingLow = false
 	}
 
+	// acted records whether this run ever asked for a tool (local or hosted).
+	// nudged makes the first-turn nudge one-shot for the whole run, not one per
+	// outer pass, so a second settle ends the run normally.
+	acted := false
+	nudged := false
+
 	for { // outer loop: pending / follow-up messages
 		// stalls counts consecutive turns that produced nothing the person can
 		// act on (no visible text, no tool call, reasoning only). It is the state
@@ -371,6 +422,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		// message, or the OnStop guidance), and a fresh nudge deserves a fresh
 		// budget — while "consecutive" is measured across the inner loop's turns.
 		stalls := 0
+		// unfinished counts consecutive settled turns that ended while the model's
+		// own todo list still had an open item. It is reset by a turn that makes
+		// progress (text plus a tool call) or by anything else resuming the loop.
+		unfinished := 0
 		for { // inner loop: turns until no tool calls
 			if cfg.SyncTools != nil {
 				cfg.SyncTools(ctx, agentCtx)
@@ -423,6 +478,9 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 
 			calls := toAgentToolCalls(assistant.ToolCalls())
 			server := serverToolCalls(assistant.ToolCalls())
+			if len(calls) > 0 || len(server) > 0 {
+				acted = true
+			}
 			if len(calls) == 0 && len(server) == 0 {
 				// A turn that produced nothing the person can act on did not answer
 				// anything: reasoning alone is not output (HasVisibleOutput), and the
@@ -445,12 +503,35 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 					stalls = 0
 					restoreThinking()
 				}
+				// Visible prose and no tool call is normally a finished answer.
+				// It is not finished when the model's own todo list still has an
+				// open item: "I'll check the config next" is a progress report,
+				// not a result. Ask it once more, with a bounded budget so a model
+				// that keeps re-declaring incomplete work cannot loop forever.
+				carryOn := false
+				if stall == 0 && ctx.Err() == nil && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
+					if unfinished < unfinishedContinueMax {
+						unfinished++
+						carryOn = true
+						agentCtx.Messages = append(agentCtx.Messages, unfinishedWorkContinuation())
+						checkpoint(false)
+					}
+				} else if stall == 0 {
+					unfinished = 0
+				}
 				ev := agentcore.TurnEndEvent{Message: assistant}
-				if stall > 0 {
+				switch {
+				case stall > 0:
 					// The turn is reported as what it was, with the limit, so every
 					// front-end can say whether the run is carrying on by itself
 					// (Stalled <= StallLimit) or has stopped (Stalled > StallLimit).
 					ev.Stalled, ev.StallLimit = stall, stallContinueMax
+				case carryOn:
+					ev.Stalled, ev.StallLimit = unfinished, unfinishedContinueMax
+				case unfinished > 0:
+					// The continuation budget is spent while the plan is still open.
+					// Report it as stopped rather than ending silently.
+					ev.Stalled, ev.StallLimit = unfinished+1, unfinishedContinueMax
 				}
 				if err := emit(ev); err != nil {
 					finish()
@@ -459,16 +540,20 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				// hadToolExecution is true for a stall on purpose: the continuation
 				// message was just fed back, so this is the same "the model has new
 				// material" boundary at which steering messages are pulled.
-				if afterTurn(ctx, agentCtx, &cfg, stall > 0, emit, tel) {
+				if afterTurn(ctx, agentCtx, &cfg, stall > 0 || carryOn, emit, tel) {
 					finish()
 					return
 				}
 				if stall > 0 && stall <= stallContinueMax {
 					continue // carry on inside this run; the model was asked to finish
 				}
+				if carryOn {
+					continue // the open todo list asked for the next step
+				}
 				break // exit inner loop → consult follow-up messages
 			}
 			stalls = 0 // the model acted: whatever it was stuck on, it is not stuck now
+			unfinished = 0
 			restoreThinking()
 
 			// Inject the run-level emitter into the context so tools (notably the
@@ -595,6 +680,12 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				}
 				continue // outer loop: keep the run alive
 			}
+		}
+		if cfg.FirstTurnNudge && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
+			nudged = true
+			agentCtx.Messages = append(agentCtx.Messages, firstTurnNudgeGuidance())
+			checkpoint(false)
+			continue
 		}
 		break
 	}
@@ -929,6 +1020,93 @@ func applyTurnUpdate(agentCtx *agentcore.AgentContext, cfg *RunConfig, upd *Turn
 // a third nudge would not change (the same reasoning as the provider's
 // empty-completion retry budget, and as streamResumeMax for a cut stream).
 const stallContinueMax = 2
+
+// unfinishedContinueMax bounds how many times a settled turn may be sent back
+// solely because the model's todo list still lists open work. Two matches the
+// stall budget: the first continuation recovers the common "narrated the next
+// step instead of taking it" shape, and a second identical settle says another
+// nudge would not change the outcome.
+const unfinishedContinueMax = 2
+
+// firstTurnPreambleMaxRunes bounds what counts as a preamble rather than an
+// answer. A real answer to a real request is normally longer than a couple of
+// sentences; "I'll inspect the config next" is not. The limit is deliberately
+// generous so a terse but complete reply ("Done — tests pass.") is still nudged
+// at most once, which is harmless, while a full answer is left alone.
+const firstTurnPreambleMaxRunes = 200
+
+// firstTurnPreamble reports whether the run's last assistant turn looks like a
+// preamble to work rather than its result: short, non-empty, not a question
+// back to the person, and phrased as an intention to act. A question means the
+// model is waiting on a decision only the user can make, which must never be
+// second-guessed. The intention marker is what keeps an ordinary short answer
+// ("Yes, that works", "Done — tests pass") from buying an extra turn: only a
+// "I'll now..." / "接下来..." sentence is a preamble.
+func firstTurnPreamble(msgs agentcore.MessageList) bool {
+	last := agentcore.LastAssistantOf(msgs)
+	if last == nil {
+		return false
+	}
+	text := strings.TrimSpace(agentcore.ContentToText(last.Content))
+	if text == "" {
+		return false
+	}
+	if strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？") {
+		return false
+	}
+	if len([]rune(text)) >= firstTurnPreambleMaxRunes {
+		return false
+	}
+	return hasIntentMarker(text)
+}
+
+// intentMarkers are the phrasings that announce an action instead of reporting
+// one. Matched case-insensitively over the whole short answer.
+var intentMarkers = []string{
+	"i'll ", "i will ", "i'm going to ", "i am going to ", "let me ",
+	"next, i", "next i", "now i'll", "now i will",
+	"接下来", "下一步", "我将", "我会", "让我", "先看一下", "先检查",
+}
+
+func hasIntentMarker(text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range intentMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstTurnNudgeGuidance is the one-shot continuation fed back when a run
+// settles without ever calling a tool. It offers both honest exits — act now,
+// or say plainly that the answer is complete — so it cannot trap a run whose
+// answer really was final.
+func firstTurnNudgeGuidance() agentcore.UserMessage {
+	return agentcore.UserMessage{
+		RoleField: agentcore.RoleUser,
+		Content: agentcore.ContentList{agentcore.NewTextContent(
+			"This run has not used a single tool. If the request needs any work — one read, search, " +
+				"edit or command — do it now instead of describing it: call the next tool. Do not " +
+				"restate the plan. If the answer above is already complete, say so in one line and " +
+				"stop. If you are waiting on a decision only the user can make, state the question " +
+				"plainly and stop.")},
+	}
+}
+
+// unfinishedWorkContinuation is fed back when a tool-free turn ended with open
+// todo items. It names the actual mistake (stopping after a progress report)
+// because the model's own view of the turn looks complete.
+func unfinishedWorkContinuation() agentcore.UserMessage {
+	return agentcore.UserMessage{
+		RoleField: agentcore.RoleUser,
+		Content: agentcore.ContentList{agentcore.NewTextContent(
+			"Your todo list still has unfinished items, so this task is not complete. Do not stop after " +
+				"describing the next step. Call the next tool now and continue working until every item is " +
+				"completed. Mark each item completed as you finish it. Only stop to ask the user when a real " +
+				"either/or decision needs their answer, or to report a concrete blocker.")},
+	}
+}
 
 // stallContinuation is the message the loop feeds back when a turn produced only
 // reasoning. It says what was wrong with the previous turn, because the model
