@@ -177,10 +177,25 @@ func (s *Schedule) List() []ScheduleReminder {
 // user turn (in creation order) and marked delivered. A nil result means
 // nothing is due, so the run ends as usual.
 func (s *Schedule) FollowUpMessages(_ context.Context, _ *agentcore.AgentContext) []agentcore.AgentMessage {
+	prompts := s.TakeDue(s.clock())
+	msgs := make([]agentcore.AgentMessage, 0, len(prompts))
+	for _, p := range prompts {
+		msgs = append(msgs, agentcore.UserMessage{
+			RoleField: agentcore.RoleUser,
+			Content:   agentcore.ContentList{agentcore.NewTextContent(p)},
+		})
+	}
+	return msgs
+}
+
+// TakeDue returns the prompt of every reminder due at now (in creation order)
+// and marks each delivered. Both delivery paths go through here - the settle
+// pull (FollowUpMessages) and the idle push the session arms from NextFire -
+// so a reminder can never be delivered twice.
+func (s *Schedule) TakeDue(now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.clock()
-	var msgs []agentcore.AgentMessage
+	var prompts []string
 	for _, r := range s.reminders {
 		if !s.dueLocked(r, now) {
 			continue
@@ -190,12 +205,30 @@ func (s *Schedule) FollowUpMessages(_ context.Context, _ *agentcore.AgentContext
 		} else {
 			r.LastFired = now
 		}
-		msgs = append(msgs, agentcore.UserMessage{
-			RoleField: agentcore.RoleUser,
-			Content:   agentcore.ContentList{agentcore.NewTextContent(r.Prompt)},
-		})
+		prompts = append(prompts, r.Prompt)
 	}
-	return msgs
+	return prompts
+}
+
+// NextFire returns the earliest instant at which some reminder becomes due, and
+// whether one exists. The session arms one wake timer from it: delivery is
+// otherwise pull-based, so a reminder that comes due while no run is active
+// would wait for the next user turn (2026-12-09: delivered 25 minutes late).
+func (s *Schedule) NextFire() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var next time.Time
+	found := false
+	for _, r := range s.reminders {
+		at := r.NextFire()
+		if at.IsZero() {
+			continue
+		}
+		if !found || at.Before(next) {
+			next, found = at, true
+		}
+	}
+	return next, found
 }
 
 // dueLocked reports whether r should be delivered at now. Caller holds mu.

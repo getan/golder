@@ -173,6 +173,10 @@ type Controller struct {
 
 	running               bool
 	runStartedAt          time.Time
+	// scheduleWake fires the next due reminder into an otherwise idle session.
+	// Delivery is pull-based, so without it a reminder that comes due between
+	// turns waits for the operator's next message (2026-12-09: 25 minutes).
+	scheduleWake *time.Timer
 	runHadWork            bool
 	privateAuthorization  bool
 	extensionMutation     bool
@@ -484,6 +488,10 @@ func (c *Controller) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.scheduleWake != nil {
+		c.scheduleWake.Stop()
+		c.scheduleWake = nil
+	}
 	c.browserWaitRun, c.browserReady = "", false
 	continuations := agenttool.BrowserContinuations(c.opt.Tools)
 	cancel := c.cancel

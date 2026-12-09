@@ -763,6 +763,9 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	// The completed run no longer owns the tool list. Keep the lock while
 	// cleaning it up and reserving any queued successor.
 	c.running = false
+	// Arm the next reminder wake while the lock is still held. A queued
+	// successor below keeps the session busy, and wakeForSchedule re-arms then.
+	c.armScheduleWakeLocked()
 	if c.computerTool != nil && !c.computerTool.Session.Status().Active {
 		c.removeComputerLocked()
 	}
@@ -861,5 +864,55 @@ func PermissionModes() []string {
 		permissions.Ask.String(),
 		permissions.Auto.String(),
 		permissions.FullAccess.String(),
+	}
+}
+
+// armScheduleWakeLocked arranges one wake for the earliest due reminder. Caller
+// holds c.mu. Delivery is otherwise pull-based (GetFollowUpMessages runs as a
+// turn settles), so an idle session would leave a due reminder untouched until
+// the operator typed again.
+func (c *Controller) armScheduleWakeLocked() {
+	if c.scheduleWake != nil {
+		c.scheduleWake.Stop()
+		c.scheduleWake = nil
+	}
+	if c.schedule == nil || c.closed {
+		return
+	}
+	next, ok := c.schedule.NextFire()
+	if !ok {
+		return
+	}
+	delay := time.Until(next)
+	if delay < 0 {
+		delay = 0
+	}
+	c.scheduleWake = time.AfterFunc(delay, c.wakeForSchedule)
+}
+
+// wakeForSchedule starts a turn for each reminder that has come due. A live run
+// needs no push: its settle pulls the same reminders through FollowUpMessages,
+// so this only re-arms and lets that run finish.
+func (c *Controller) wakeForSchedule() {
+	c.mu.Lock()
+	if c.closed || c.running || c.schedule == nil {
+		c.armScheduleWakeLocked()
+		c.mu.Unlock()
+		return
+	}
+	prompts := c.schedule.TakeDue(time.Now())
+	c.scheduleWake = nil
+	if len(prompts) == 0 {
+		c.armScheduleWakeLocked()
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	for _, prompt := range prompts {
+		// One normal user turn per reminder, exactly as the pull path would.
+		if err := c.Submit(context.Background(), prompt); err != nil {
+			c.addNotice("Scheduled reminder failed to start: "+err.Error(), true)
+			return
+		}
 	}
 }

@@ -209,6 +209,43 @@ func TestScheduleFollowUpDelivery(t *testing.T) {
 	}
 }
 
+// TestScheduleNextFireAndTakeDue pins the push seam: NextFire names the
+// earliest due instant, and TakeDue consumes a reminder exactly once - the same
+// consumption the settle pull uses, so the two paths can never double-deliver.
+func TestScheduleNextFireAndTakeDue(t *testing.T) {
+	t0 := time.Date(2026, 12, 9, 1, 35, 0, 0, time.UTC)
+	s := fixedSchedule(t0)
+
+	if _, ok := s.NextFire(); ok {
+		t.Fatalf("empty schedule reported a next fire")
+	}
+
+	at := t0.Add(10 * time.Minute)
+	if _, err := s.Create("wake me", &at, 0); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	next, ok := s.NextFire()
+	if !ok || !next.Equal(at) {
+		t.Fatalf("NextFire = %v/%v, want %v", next, ok, at)
+	}
+
+	// Before the target the push path consumes nothing.
+	if prompts := s.TakeDue(at.Add(-time.Second)); len(prompts) != 0 {
+		t.Fatalf("TakeDue before target = %v, want none", prompts)
+	}
+
+	// At the target the push consumes it; the pull then finds nothing.
+	if prompts := s.TakeDue(at); len(prompts) != 1 || prompts[0] != "wake me" {
+		t.Fatalf("TakeDue at target = %v, want the prompt", prompts)
+	}
+	if msgs := s.FollowUpMessages(context.Background(), nil); len(msgs) != 0 {
+		t.Fatalf("pull after push = %+v, want none (already delivered)", msgs)
+	}
+	if _, ok := s.NextFire(); ok {
+		t.Fatalf("delivered one-shot still reports a next fire")
+	}
+}
+
 // TestScheduleConcurrentAccess hammers create/consult/delete from many
 // goroutines to prove the store is race-free under -race (the executor may run
 // schedule_* calls in a parallel batch while the loop delivers).
