@@ -9,9 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/tuiosctl"
 )
 
 func TestE2EManagerWorkerLifecycle(t *testing.T) {
@@ -104,5 +107,70 @@ func TestE2EManagerWorkerLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(restarted.GWPTokenFile); !os.IsNotExist(err) {
 		t.Fatalf("worker token still present: %v", err)
+	}
+}
+
+func TestE2EManagerCreatesWorkerBesideCaller(t *testing.T) {
+	bin := golderBinary(t)
+	root := tempRoot(t)
+	dir := project(t, root)
+	env := isolatedEnv(t, root)
+	// Keep the worker's Unix socket short on macOS as well as Linux.
+	env = append(env, "XDG_RUNTIME_DIR="+root)
+	const session = "shared"
+	socket := filepath.Join(root, "s.sock")
+	server := startGolder(t, bin, dir, env, "workspace", "new", session, "--headless", "--shell", "--socket", socket)
+	server.nextLine(t)
+	t.Cleanup(func() { stopQuietly(bin, dir, env, session) })
+	client, err := tuiosctl.Dial(t.Context(), tuiosctl.Options{Socket: socket, Session: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	before, err := client.ListWindows(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Invoke the manager from a real pane, not a subprocess that merely has
+	// the workspace environment set. Put it away from the focused workspace.
+	const callerWorkspace = 2
+	outFile := filepath.Join(dir, "worker-result.json")
+	caller, err := client.NewWindow(t.Context(), tuiosctl.NewWindowParams{
+		Name: "manager-caller", Cwd: dir, Workspace: callerWorkspace, KeepOpen: true,
+		Command: []string{"/bin/sh", "-c", `"$1" manager create --name helper --project "$2" --template read-only --json >"$3" && printf '\nMANAGER_CREATED_WORKER\n'`, "manager-test", bin, dir, outFile},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WaitFor(t.Context(), tuiosctl.WaitParams{
+		Condition: "window-output", Window: caller.WindowID, Pattern: "MANAGER_CREATED_WORKER", Timeout: 15 * time.Second,
+	}); err != nil {
+		capture, _ := client.CapturePane(t.Context(), caller.WindowID, "recent", 20, false)
+		t.Fatalf("manager in a workspace pane did not create a worker: %v\n%s", err, capture.Content)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var worker manager.Worker
+	if err := json.Unmarshal(data, &worker); err != nil {
+		t.Fatal(err)
+	}
+	if worker.Workspace != session || worker.PaneID == "" || worker.PaneID == caller.WindowID {
+		t.Fatalf("worker not bound to a new pane in %q: workspace=%q pane=%q", session, worker.Workspace, worker.PaneID)
+	}
+	after, err := client.ListWindows(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Total != before.Total+2 || !slices.ContainsFunc(after.Windows, func(w tuiosctl.Window) bool {
+		return w.WindowID == worker.PaneID && w.Workspace == callerWorkspace && !w.Focused
+	}) {
+		t.Fatalf("worker did not land beside caller without focus: %+v", after)
+	}
+	out, stderr, code := runCLI(t, bin, dir, env, "workspace", "list", "--json")
+	var catalog struct{ Sessions []struct{ Name string } }
+	if code != 0 || json.Unmarshal([]byte(out), &catalog) != nil || len(catalog.Sessions) != 1 || catalog.Sessions[0].Name != session {
+		t.Fatalf("expected just the original workspace, got (exit %d) %s %s", code, out, stderr)
 	}
 }

@@ -44,6 +44,8 @@ type captureWorkerBackend struct {
 	request manager.CreateWorkerRequest
 }
 
+func (b *captureWorkerBackend) DefaultWorkerWorkspace(string) string { return "shared" }
+
 func (b *captureWorkerBackend) CreateWorker(_ context.Context, req manager.CreateWorkerRequest) (manager.Worker, error) {
 	b.request = req
 	return manager.Worker{ID: "reviewer", Project: req.Project, Template: req.Template, Capabilities: []string{"read"},
@@ -63,7 +65,7 @@ func TestManagerToolDefaultsBeforeApproval(t *testing.T) {
 		name, args string
 		want       map[string]string
 	}{
-		{"workers_create", `{"name":"reviewer"}`, map[string]string{"name": "reviewer", "project": project, "template": "read-only", "workspace": "reviewer"}},
+		{"workers_create", `{"name":"reviewer"}`, map[string]string{"name": "reviewer", "project": project, "template": "read-only", "workspace": "shared"}},
 		{"tasks_create", `{"goal":"Review the docs"}`, map[string]string{"goal": "Review the docs", "mode": "read"}},
 		{"tasks_create", `{"goal":"Edit the docs","mode":"write"}`, map[string]string{"goal": "Edit the docs", "mode": "write", "repo": project}},
 	} {
@@ -93,7 +95,7 @@ func TestManagerToolDefaultsBeforeApproval(t *testing.T) {
 			}
 		}
 	}
-	if got := backend.request; got.Project != project || got.Template != "read-only" || got.Workspace != "reviewer" {
+	if got := backend.request; got.Project != project || got.Template != "read-only" || got.Workspace != "shared" {
 		t.Fatalf("worker backend received %+v", got)
 	}
 	if tasks := m.Tasks(); len(tasks) != 2 || !slices.ContainsFunc(tasks, func(task manager.Task) bool {

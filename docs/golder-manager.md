@@ -1124,6 +1124,10 @@ golder manager destroy --instance INSTANCE WORKER_ID
 
 `project_context` 提供本地项目目录和内置模板。对话中 `workers_create` 默认用当前项目和 `read-only`；派发写任务时可选 `coding`。`tasks_create` 的只读任务可省略 `repo`，写任务默认使用当前项目。没有平台项目 ID，也不接受仓库 URL 作为本地项目路径。
 
+在已有的 Golder workspace 里，Manager 默认在自己的 pane 旁创建受管 worker pane，不抢焦点，也不启动第二个 daemon。无法验证当前 pane 或目标 workspace 时会拒绝创建，不会绕过嵌套检查。在普通终端里，Manager 自己处理任务不需要 daemon，只有创建 worker 时才可能启动一个无界面的 workspace daemon。
+
+能识别当前 pane 不等于能控制任意 pane。Manager 的 `workers_create` 只能启动受管 worker；Manager 和 worker 都不向模型开放通用 pane 控制或浏览器工具。需要这些功能时，使用有相应工具和权限的普通 Golder 会话。
+
 ## 19. 实施记录（2026-12-08）
 
 前文保留设计目标，本节记录当前产品行为：

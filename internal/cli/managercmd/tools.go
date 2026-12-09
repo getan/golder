@@ -118,13 +118,13 @@ func managerTools(m *manager.Manager, project string, metadataOnly bool) []agent
 		}
 		return nil, manager.ErrTaskNotFound
 	})
-	addPrepared("workers_create", "Create a worker when delegation is useful. project defaults to the current local directory shown by project_context (not a platform ID or URL). template defaults to read-only; choose coding only for delegated edits. Requires operator confirmation.", `{"type":"object","properties":{"name":{"type":"string"},"project":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string"}},"required":["name"],"additionalProperties":false}`, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	addPrepared("workers_create", "Create a worker when delegation is useful. workspace defaults to the current Golder workspace when inside one, otherwise to the worker name. project defaults to the local directory shown by project_context (not a platform ID or URL). template defaults to read-only; choose coding only for delegated edits. Requires operator confirmation.", `{"type":"object","properties":{"name":{"type":"string"},"project":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string"}},"required":["name"],"additionalProperties":false}`, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var req manager.CreateWorkerRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, err
 		}
 		w, err := m.CreateWorker(ctx, req)
-		return map[string]string{"id": w.ID, "instance": w.WorkerInstance, "project": w.Project, "template": w.Template}, err
+		return map[string]string{"id": w.ID, "instance": w.WorkerInstance, "workspace": w.Workspace, "paneId": w.PaneID, "project": w.Project, "template": w.Template}, err
 	}, func(raw json.RawMessage) (json.RawMessage, error) {
 		// This shape mirrors the public schema, not the larger internal request.
 		var a struct {
@@ -142,7 +142,7 @@ func managerTools(m *manager.Manager, project string, metadataOnly bool) []agent
 			return nil, err
 		}
 		a.Template = resolveDefault(a.Template, defaultWorkerTemplate)
-		a.Workspace = resolveDefault(a.Workspace, a.Name)
+		a.Workspace = resolveDefault(a.Workspace, m.DefaultWorkerWorkspace(a.Name))
 		return json.Marshal(a)
 	})
 	for _, action := range []struct {

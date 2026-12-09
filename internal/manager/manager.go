@@ -328,6 +328,15 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 	return m.sweepLeasesLocked(time.Now())
 }
 
+// DefaultWorkerWorkspace resolves a name for preview and duplicate checking.
+// The backend independently verifies the target before creating a pane.
+func (m *Manager) DefaultWorkerWorkspace(name string) string {
+	if b, ok := m.backend.(interface{ DefaultWorkerWorkspace(string) string }); ok {
+		return b.DefaultWorkerWorkspace(name)
+	}
+	return name
+}
+
 // CreateWorker creates and registers a worker.
 func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Worker, error) {
 	if req.Name == "" {
@@ -344,13 +353,12 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	if m.closed {
 		return Worker{}, errors.New("manager: session closed")
 	}
-	workspace := req.Workspace
-	if workspace == "" {
-		workspace = req.Name
+	if req.Workspace == "" {
+		req.Workspace = m.DefaultWorkerWorkspace(req.Name)
 	}
 	for _, prior := range m.registry.List() {
-		if prior.Workspace == workspace && prior.Name == req.Name {
-			return Worker{}, fmt.Errorf("manager: worker %q already exists in workspace %q", req.Name, workspace)
+		if prior.Workspace == req.Workspace && prior.Name == req.Name {
+			return Worker{}, fmt.Errorf("manager: worker %q already exists in workspace %q", req.Name, req.Workspace)
 		}
 	}
 	worker, err := m.backend.CreateWorker(ctx, req)

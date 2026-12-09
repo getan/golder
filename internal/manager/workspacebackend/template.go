@@ -91,5 +91,13 @@ func resolveTemplate(req CreateWorkerRequest) (CreateWorkerRequest, error) {
 	if err != nil || !info.IsDir() {
 		return req, errors.New("manager: worker project must be an existing directory")
 	}
+	project, err := filepath.Abs(req.Project)
+	if err != nil {
+		return req, err
+	}
+	req.Project, err = filepath.EvalSymlinks(project)
+	if err != nil {
+		return req, fmt.Errorf("manager: resolve worker project: %w", err)
+	}
 	return req, nil
 }

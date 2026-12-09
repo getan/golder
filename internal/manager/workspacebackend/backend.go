@@ -19,6 +19,7 @@ import (
 
 	"github.com/getan/golder/internal/cli/workspacecmd"
 	"github.com/getan/golder/internal/golderhome"
+	"github.com/getan/golder/internal/hostcompat"
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/tuiosctl"
@@ -124,6 +125,17 @@ func (b *WorkspaceBackend) ListWorkers(ctx context.Context) ([]Worker, error) {
 	return out, nil
 }
 
+// DefaultWorkerWorkspace names the current Golder session when launched in a
+// pane. This is only a routing hint until the daemon verifies it at creation.
+func (b *WorkspaceBackend) DefaultWorkerWorkspace(name string) string {
+	if hostcompat.Resolve(os.Getenv).Multiplexer == hostcompat.MuxGolder {
+		if session := tuiosctl.FromEnv().Session; session != "" {
+			return session
+		}
+	}
+	return name
+}
+
 func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Worker, error) {
 	req, err := resolveTemplate(req)
 	if err != nil {
@@ -131,13 +143,41 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	}
 	workspace := req.Workspace
 	if workspace == "" {
-		workspace = req.Name
+		workspace = b.DefaultWorkerWorkspace(req.Name)
 	}
-	opts, err := workspacecmd.Prepare([]string{"new", workspace, "--headless", "-C", req.Project}, workspacecmd.Deps{})
+	statusOpts, err := workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{})
 	if err != nil {
 		return Worker{}, err
 	}
-	req.Project = opts.Cwd
+	if statusOpts.Host == hostcompat.MuxGolder {
+		pane := tuiosctl.FromEnv()
+		if pane.Session == "" || pane.PaneID == "" || pane.Socket == "" {
+			return Worker{}, errors.New("manager: cannot identify the current Golder workspace pane")
+		}
+		if workspace != pane.Session {
+			return Worker{}, fmt.Errorf("manager: from inside Golder workspace %q, create workers in that workspace; use a plain terminal to manage a different one", pane.Session)
+		}
+		if !statusOpts.Exists || statusOpts.Socket != pane.Socket {
+			return Worker{}, errors.New("manager: current pane does not match a recorded Golder workspace")
+		}
+	}
+	var status workspaceStatus
+	if statusOpts.Exists {
+		status, err = b.status(ctx, statusOpts)
+		if err != nil {
+			return Worker{}, err
+		}
+	}
+	opts := statusOpts
+	if !status.Running {
+		if statusOpts.Host != hostcompat.MuxNone {
+			return Worker{}, errors.New("manager: no running target workspace; start it from a plain terminal instead of nesting a daemon")
+		}
+		opts, err = workspacecmd.Prepare([]string{"new", "--session", workspace, "--headless", "-C", req.Project}, workspacecmd.Deps{})
+		if err != nil {
+			return Worker{}, err
+		}
+	}
 	socketPath, tokenFile, err := createWorkerEndpoint(opts)
 	if err != nil {
 		return Worker{}, err
@@ -149,49 +189,38 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		}
 	}()
 	agentArgs := workerAgentArgs(req, socketPath, tokenFile)
-	startedNow := false
-	if !opts.Exists {
+	var paneID string
+	if !status.Running {
+		// Bootstrap the named workspace with the worker as its first pane.
 		if err := b.startWorkspaceProcess(ctx, opts, agentArgs); err != nil {
 			return Worker{}, err
 		}
-		startedNow = true
-	} else {
-		status, err := b.status(ctx, opts)
+		statusOpts, err = workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{})
 		if err != nil {
 			return Worker{}, err
 		}
-		if !status.Running {
-			// Start with the worker argv so the session's default pane IS the
-			// worker; starting without it would leave a second, plain agent pane
-			// that discovery reports but no GWP endpoint can reach.
-			if err := b.startWorkspaceProcess(ctx, opts, agentArgs); err != nil {
-				return Worker{}, err
-			}
-			startedNow = true
-		}
-	}
-	statusOpts, err := workspacecmd.Prepare([]string{"status", workspace}, workspacecmd.Deps{})
-	if err != nil {
-		return Worker{}, err
-	}
-	status, err := b.status(ctx, statusOpts)
-	if err != nil {
-		return Worker{}, err
-	}
-	var paneID string
-	if !startedNow {
+	} else {
 		created, err := b.createPane(ctx, statusOpts, req.Project, agentArgs)
 		if err != nil {
 			return Worker{}, err
 		}
 		paneID = created.WindowID
-		status, err = b.status(ctx, statusOpts)
-		if err != nil {
+		if paneID == "" {
+			return Worker{}, errors.New("manager: workspace did not return the created worker pane ID")
+		}
+	}
+	// Only clean up a pane returned by our own NewWindow call. On a failed
+	// workspace bootstrap, do not guess which pane belongs to us.
+	defer func() {
+		if !ok && paneID != "" {
 			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = b.closePane(cleanup, statusOpts, paneID)
-			return Worker{}, err
 		}
+	}()
+	status, err = b.status(ctx, statusOpts)
+	if err != nil {
+		return Worker{}, err
 	}
 	worker := Worker{
 		ID: workspace + "/" + paneID, Workspace: workspace, PaneID: paneID,
@@ -203,13 +232,6 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	}
 	worker, err = b.bindWorker(ctx, worker, status)
 	if err != nil {
-		// Only close a pane returned by our own NewWindow call. On a failed
-		// workspace bootstrap, do not guess which pane belongs to us.
-		if paneID != "" {
-			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = b.closePane(cleanup, statusOpts, paneID)
-		}
 		return Worker{}, err
 	}
 	worker.ID = workspace + "/" + worker.PaneID
@@ -539,15 +561,22 @@ func dialWorker(ctx context.Context, endpoint string) (net.Conn, error) {
 }
 
 func createWorkerEndpoint(opts workspacecmd.Options) (socketPath, tokenFile string, err error) {
-	if opts.SocketDir == "" {
-		return "", "", errors.New("manager: workspace has no socket directory")
+	dir := opts.SocketDir
+	if dir == "" {
+		// An explicit workspace --socket can live in a shared directory.
+		// Keep GWP in our private runtime root instead of using (or chmod'ing)
+		// the directory the operator selected for the workspace socket.
+		dir = workspacecmd.RuntimeDir(os.Getenv)
+		if err := privatepath.EnsureDir(dir); err != nil {
+			return "", "", fmt.Errorf("manager: worker runtime directory: %w", err)
+		}
 	}
 	var nonce [6]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", "", err
 	}
 	name := hex.EncodeToString(nonce[:])
-	socketPath = filepath.Join(opts.SocketDir, "gw-"+name+".sock")
+	socketPath = filepath.Join(dir, "gw-"+name+".sock")
 	tokenDir := filepath.Join(golderhome.Dir(), "manager", "workers")
 	if err := privatepath.EnsureDir(tokenDir); err != nil {
 		return "", "", err
@@ -583,16 +612,39 @@ func (b *WorkspaceBackend) status(ctx context.Context, opts workspacecmd.Options
 }
 
 func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Options, project string, agentArgs []string) (tuiosctl.NewWindowResult, error) {
-	client, err := tuiosctl.Dial(ctx, tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-manager"})
+	target := tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-manager"}
+	if opts.Host == hostcompat.MuxGolder {
+		pane := tuiosctl.FromEnv()
+		if !opts.Exists || pane.Session != opts.Session || pane.Socket != opts.Socket || pane.PaneID == "" {
+			return tuiosctl.NewWindowResult{}, errors.New("manager: worker pane must be created in the current recorded Golder workspace")
+		}
+		target.PaneID, target.Proof = pane.PaneID, pane.Proof
+	}
+	client, err := tuiosctl.Dial(ctx, target)
 	if err != nil {
 		return tuiosctl.NewWindowResult{}, err
 	}
 	defer client.Close()
 	command := append([]string{b.executable()}, agentArgs...)
-	return client.NewWindow(ctx, tuiosctl.NewWindowParams{
+	params := tuiosctl.NewWindowParams{
 		Name: "manager-worker", Cwd: project, Command: command,
 		Focus: false, CloseOnExit: true,
-	})
+	}
+	if target.PaneID != "" {
+		// Bind the connection to the caller's real pane; this also preserves
+		// its daemon-side grants when identity had to be proved by token.
+		var caller struct {
+			Pane    bool   `json:"pane"`
+			Window  string `json:"window"`
+			Session string `json:"session"`
+		}
+		err := client.CallInto(ctx, "pane-grants", map[string]string{"pane_id": target.PaneID, "pane_token": target.Proof}, &caller)
+		if err != nil || !caller.Pane || caller.Window != target.PaneID || caller.Session != target.Session {
+			return tuiosctl.NewWindowResult{}, errors.New("manager: cannot verify the caller pane in the current Golder workspace")
+		}
+		return client.NewWindowInCallerWorkspace(ctx, params)
+	}
+	return client.NewWindow(ctx, params)
 }
 
 func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts workspacecmd.Options, agentArgs []string) error {
