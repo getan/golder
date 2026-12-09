@@ -10,6 +10,8 @@ import (
 
 type WorkerView struct {
 	ID, Name, Workspace, PaneID, SessionID, Project, Model string
+	Template                                               string
+	Capabilities                                           []string
 	Instance                                               string
 	Status                                                 WorkerStatus
 	ReadOnly                                               bool
@@ -67,7 +69,8 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 	}
 	for _, worker := range workers {
 		row := WorkerView{ID: worker.ID, Name: worker.Name, Workspace: worker.Workspace, PaneID: worker.PaneID, SessionID: worker.SessionID, Instance: worker.WorkerInstance,
-			Project: worker.Project, Model: worker.Model, Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
+			Project: worker.Project, Model: worker.Model, Template: worker.Template, Capabilities: slices.Clone(worker.Capabilities),
+			Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
 		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
 			row.Status = WorkerUnknown
 		}

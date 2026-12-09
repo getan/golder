@@ -33,15 +33,16 @@ const Flag = "--tool-worker"
 // transferred; the worker never opens grants.json. Exact grants are copied from
 // the call context after the boundary gate has answered.
 type Request struct {
-	Name       string          `json:"name"`
-	ID         string          `json:"id"`
-	Args       json.RawMessage `json:"args"`
-	Root       string          `json:"root"`
-	ExtraRoots []string        `json:"extraRoots,omitempty"`
-	Grants     grants.Entries  `json:"-"`
-	Rows       []grantWire     `json:"grants"`
-	ReadFile   string          `json:"readFile,omitempty"`
-	WriteFile  string          `json:"writeFile,omitempty"`
+	Name        string          `json:"name"`
+	ID          string          `json:"id"`
+	Args        json.RawMessage `json:"args"`
+	Root        string          `json:"root"`
+	ExtraRoots  []string        `json:"extraRoots,omitempty"`
+	Grants      grants.Entries  `json:"-"`
+	Rows        []grantWire     `json:"grants"`
+	ReadFile    string          `json:"readFile,omitempty"`
+	WriteFile   string          `json:"writeFile,omitempty"`
+	ProjectOnly bool            `json:"projectOnly,omitempty"`
 }
 
 // grantWire is only for this one-call IPC, not the on-disk grants schema.
@@ -145,13 +146,18 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 		req.Grants = s.Entries()
 		req.Rows = grantRows(req.Grants)
 	}
-	policy, perr := workerPolicy(req, t.ExtraRoots, bin)
+	if agenttool.ProjectOnly(ctx) {
+		req.ProjectOnly = true
+		req.ExtraRoots, req.Rows, req.Grants = nil, nil, grants.Entries{}
+		req.ReadFile, req.WriteFile = "", ""
+	}
+	policy, perr := workerPolicy(req, req.ExtraRoots, bin)
 	if perr != nil {
 		return failed(perr.Error())
 	}
 	if t.Name() == "apply_patch" {
 		// Patches may edit advertised skills, while reads cannot write there.
-		policy.WriteDirs = append(policy.WriteDirs, safePaths(t.ExtraRoots)...)
+		policy.WriteDirs = append(policy.WriteDirs, safePaths(req.ExtraRoots)...)
 	} else {
 		// The read tools cannot write. Do not give an in-process bug or a
 		// compromised rg subprocess write access merely because the user granted
@@ -402,6 +408,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	if !filepath.IsAbs(req.Root) {
 		return fmt.Errorf("tool worker: workspace root must be absolute")
+	}
+	if req.ProjectOnly {
+		ctx = agenttool.WithProjectOnly(ctx)
 	}
 	s, err := grants.FromSnapshot(restoreGrantRows(req.Rows))
 	if err != nil {

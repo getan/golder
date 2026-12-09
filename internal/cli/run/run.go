@@ -376,47 +376,19 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	if disabled {
 		return nil
 	}
-	// A single recorder is shared by the apply_patch tool so /rewind can roll
-	// back every mutation from a turn.
-	snap := agenttool.NewFileSnapshotRecorder()
+	tools := ProjectFileTools(cwd, ReadableExtraRoots())
 	// A single session manager is shared by bash and write_stdin so a command
 	// launched by bash is visible to the poll/interrupt tool.
 	sessions := execsess.NewManager()
-	extra := ReadableExtraRoots()
-	var fileRunner seatbelt.CallRunner
-	if seatbelt.ModeFromEnv() != seatbelt.ModeOff {
-		sandboxStart := time.Now()
-		if runner := seatbelt.New(cwd); runner != nil {
-			fileRunner = runner
-		}
-		// On Linux this includes the one-time bwrap namespace probe, which can
-		// block for seconds on a host whose sandbox is unusable.
-		diagtrace.Event("setup", "sandbox runner=%t duration=%s", fileRunner != nil, time.Since(sandboxStart))
-	}
-	isolated := func(t agentcore.AgentTool) agentcore.AgentTool {
-		return &toolworker.Tool{Original: t, Root: cwd, ExtraRoots: extra, Snap: snap, Runner: fileRunner}
-	}
-	tools := []agentcore.AgentTool{
-		isolated(&agenttool.ReadTool{Root: cwd, ExtraRoots: extra}),
-		isolated(&agenttool.ViewImageTool{Root: cwd, ExtraRoots: extra}),
-		// One editing tool for the whole write path: apply_patch carries
-		// adds, updates, moves, and deletes in a single call, so the model
-		// keeps one editing tool in context instead of choosing between
-		// write and edit on every change.
-		isolated(&agenttool.ApplyPatchTool{Root: cwd, ExtraRoots: extra, Snap: snap, WritableAt: WritableAt}),
-		isolated(&agenttool.GrepTool{Root: cwd}),
-		isolated(&agenttool.FindTool{Root: cwd}),
+	tools = append(tools,
 		&agenttool.BashTool{Dir: cwd, Sessions: sessions},
 		&agenttool.WriteStdinTool{Sessions: sessions},
 		&agenttool.TodoTool{Store: agenttool.NewTodoStore()},
-		// Context-budget tools: the model can read its remaining window and ask
-		// for a fresh one (summarized rollover) when a task is finished. Both
-		// read the live budget state the loop publishes into the run context.
 		&agenttool.GetContextRemainingTool{},
 		&agenttool.NewContextTool{},
 		&agenttool.WebFetchTool{},
 		&agenttool.WebSearchTool{},
-	}
+	)
 	if agenttool.TuiosAvailable() {
 		tools = append(tools, agenttool.NewTuiosTool(cwd, true))
 		tools = append(tools, agenttool.NewWorkspaceTool(cwd, true))
@@ -428,13 +400,6 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	if agenttool.BrowserAvailable() || agenttool.BrowserWorkspaceAvailable(cwd) || agenttool.NativeBrowserLauncherAvailable() || (agenttool.TuiosAvailable() && agenttool.KittyBrowseAvailable()) {
 		tools = append(tools, agenttool.NewBrowserTool(cwd, true))
 	}
-	// No visual tool: `diagram` ran `tuios mermaid` and `dashboard_*` called the
-	// daemon's `tml-*` verbs. Both exist on tuios main but in no released binary
-	// (0.10.1 is the latest), so the schema advertised actions that could only
-	// fail at run time; `chart` alone did not justify the surface. Re-add when a
-	// stable tuios carries both — see CHANGELOG, "Removed".
-	// Grade bash at the execution layer (sandbox-tier verdicts run under
-	// sandbox-exec) alongside the BeforeToolCall gate each driver installs.
 	control := agenttool.NewControlGuard(cwd)
 	control.BrowserProxy = provider.BrowserProxyServer
 	for _, tool := range tools {
@@ -449,6 +414,40 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	}
 	WireBashSandbox(tools, cwd)
 	return tools
+}
+
+// ProjectFileTools builds just the builtin file tools, without shell, network,
+// or desktop capabilities. Callers supply any additional readable roots.
+func ProjectFileTools(cwd string, extra []string) []agentcore.AgentTool {
+	// A single recorder is shared by the apply_patch tool so /rewind can roll
+	// back every mutation from a turn.
+	snap := agenttool.NewFileSnapshotRecorder()
+	mode := seatbelt.ModeFromEnv()
+	var fileRunner seatbelt.CallRunner
+	if mode != seatbelt.ModeOff {
+		sandboxStart := time.Now()
+		if runner := seatbelt.New(cwd); runner != nil {
+			fileRunner = runner
+		}
+		// On Linux this includes the one-time bwrap namespace probe, which can
+		// block for seconds on a host whose sandbox is unusable.
+		diagtrace.Event("setup", "sandbox runner=%t duration=%s", fileRunner != nil, time.Since(sandboxStart))
+	}
+	isolated := func(t agentcore.AgentTool) agentcore.AgentTool {
+		return &toolworker.Tool{Original: t, Root: cwd, ExtraRoots: extra, Snap: snap, Runner: fileRunner,
+			RequireIsolation: mode != seatbelt.ModeOff && seatbelt.Supported()}
+	}
+	return []agentcore.AgentTool{
+		isolated(&agenttool.ReadTool{Root: cwd, ExtraRoots: extra}),
+		isolated(&agenttool.ViewImageTool{Root: cwd, ExtraRoots: extra}),
+		// One editing tool for the whole write path: apply_patch carries
+		// adds, updates, moves, and deletes in a single call, so the model
+		// keeps one editing tool in context instead of choosing between
+		// write and edit on every change.
+		isolated(&agenttool.ApplyPatchTool{Root: cwd, ExtraRoots: extra, Snap: snap, WritableAt: WritableAt}),
+		isolated(&agenttool.GrepTool{Root: cwd}),
+		isolated(&agenttool.FindTool{Root: cwd}),
+	}
 }
 
 // BuiltinToolsExcept returns the default builtin tool set (BuiltinTools) with

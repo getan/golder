@@ -165,8 +165,8 @@ func resolveReadable(ctx context.Context, roots []string, p string) (string, err
 		roots = []string{""}
 	}
 	full, err := resolveWithinAny(roots, p)
-	if err == nil {
-		return full, nil
+	if err == nil || ProjectOnly(ctx) {
+		return full, err
 	}
 	target, terr := permissions.AbsAgainst(roots[0], p)
 	if terr != nil {

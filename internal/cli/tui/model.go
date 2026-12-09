@@ -391,6 +391,9 @@ func NewModel(opts Options) Model {
 	if err != nil {
 		cwd = ""
 	}
+	if opts.Manager != nil && opts.Manager.Project != "" {
+		cwd = opts.Manager.Project
+	}
 	theme := DefaultTheme()
 	live := &cli.LiveConfig{
 		Model:         opts.Model,

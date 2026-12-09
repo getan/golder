@@ -14,6 +14,7 @@ import (
 
 type ManagerOptions struct {
 	Core         *manager.Manager
+	Project      string // canonical root shared by the manager's local tools and gates
 	Context      context.Context
 	Review       func(context.Context, manager.ReviewInput) (string, error)
 	MetadataOnly bool

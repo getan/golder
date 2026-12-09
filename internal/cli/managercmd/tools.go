@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
@@ -14,6 +15,24 @@ type controlTool struct {
 	name, description, schema string
 	confirm                   bool
 	do                        func(context.Context, json.RawMessage) (any, error)
+}
+
+// A preparer resolves defaults before the executor presents or binds approval.
+type preparedControlTool struct {
+	controlTool
+	prepare func(json.RawMessage) (json.RawMessage, error)
+}
+
+func (t preparedControlTool) PrepareCall(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	return t.prepare(raw)
+}
+
+func (t preparedControlTool) Execute(ctx context.Context, id string, raw json.RawMessage, update agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+	prepared, err := t.prepare(raw)
+	if err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	return t.controlTool.Execute(ctx, id, prepared, update)
 }
 
 func (t controlTool) Name() string            { return t.name }
@@ -38,7 +57,7 @@ func (t controlTool) Execute(ctx context.Context, id string, args json.RawMessag
 	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(string(data))}}, nil
 }
 
-func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
+func managerTools(m *manager.Manager, project string, metadataOnly bool) []agentcore.AgentTool {
 	const taskSchema = `{"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"additionalProperties":false}`
 	const messageSchema = `{"type":"object","properties":{"taskId":{"type":"string"},"body":{"type":"string","maxLength":4096}},"required":["taskId","body"],"additionalProperties":false}`
 	const workerSchema = `{"type":"object","properties":{"workerId":{"type":"string"}},"required":["workerId"],"additionalProperties":false}`
@@ -46,6 +65,13 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 	add := func(name, description, schema string, confirm bool, f func(context.Context, json.RawMessage) (any, error)) {
 		tools = append(tools, controlTool{name, description, schema, confirm, f})
 	}
+	addPrepared := func(name, description, schema string, f func(context.Context, json.RawMessage) (any, error), prepare func(json.RawMessage) (json.RawMessage, error)) {
+		tools = append(tools, preparedControlTool{controlTool{name, description, schema, true, f}, prepare})
+	}
+	add("project_context", "Read the current local project directory, default worker template, and built-in template capabilities. No platform registration is needed.", `{"type":"object","additionalProperties":false}`, false, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"project": project, "repo": project, "defaultTemplate": defaultWorkerTemplate,
+			"templates": map[string][]string{"read-only": {"read"}, "coding": {"read", "write"}}}, nil
+	})
 	view := func() manager.WorkspaceView {
 		v := m.View(time.Now())
 		if metadataOnly {
@@ -92,13 +118,32 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 		}
 		return nil, manager.ErrTaskNotFound
 	})
-	add("workers_create", "Create a worker using an approved local template and project. Requires operator confirmation.", `{"type":"object","properties":{"name":{"type":"string"},"project":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string"}},"required":["name","project","template"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	addPrepared("workers_create", "Create a worker when delegation is useful. project defaults to the current local directory shown by project_context (not a platform ID or URL). template defaults to read-only; choose coding only for delegated edits. Requires operator confirmation.", `{"type":"object","properties":{"name":{"type":"string"},"project":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string"}},"required":["name"],"additionalProperties":false}`, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var req manager.CreateWorkerRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, err
 		}
 		w, err := m.CreateWorker(ctx, req)
-		return map[string]string{"id": w.ID, "instance": w.WorkerInstance}, err
+		return map[string]string{"id": w.ID, "instance": w.WorkerInstance, "project": w.Project, "template": w.Template}, err
+	}, func(raw json.RawMessage) (json.RawMessage, error) {
+		// This shape mirrors the public schema, not the larger internal request.
+		var a struct {
+			Name      string `json:"name"`
+			Project   string `json:"project"`
+			Template  string `json:"template"`
+			Workspace string `json:"workspace,omitempty"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		var err error
+		a.Project, err = managerProject(project, resolveDefault(a.Project, project))
+		if err != nil {
+			return nil, err
+		}
+		a.Template = resolveDefault(a.Template, defaultWorkerTemplate)
+		a.Workspace = resolveDefault(a.Workspace, a.Name)
+		return json.Marshal(a)
 	})
 	for _, action := range []struct {
 		name string
@@ -125,12 +170,30 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 		}
 		return "ok", m.DestroyWorkerInstance(ctx, args.WorkerID, args.Instance, args.Force)
 	})
-	add("tasks_create", "Queue a bounded task without starting any worker.", `{"type":"object","properties":{"goal":{"type":"string","maxLength":4096},"repo":{"type":"string"},"mode":{"enum":["read","write"]}},"required":["goal"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	addPrepared("tasks_create", "Queue a bounded task without starting any worker. Omit repo for a read task; for a write task it defaults to the current project. An explicit repo must be an existing local directory, not a URL.", `{"type":"object","properties":{"goal":{"type":"string","maxLength":4096},"repo":{"type":"string"},"mode":{"enum":["read","write"]}},"required":["goal"],"additionalProperties":false}`, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var req manager.CreateTaskRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, err
 		}
 		return publicTask(m.CreateTask(ctx, req))
+	}, func(raw json.RawMessage) (json.RawMessage, error) {
+		var a struct {
+			Goal string `json:"goal"`
+			Repo string `json:"repo,omitempty"`
+			Mode string `json:"mode"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		a.Mode = resolveDefault(a.Mode, "read")
+		if a.Mode == "write" || strings.TrimSpace(a.Repo) != "" {
+			var err error
+			a.Repo, err = managerProject(project, resolveDefault(a.Repo, project))
+			if err != nil {
+				return nil, err
+			}
+		}
+		return json.Marshal(a)
 	})
 	add("tasks_assign", "Start an explicitly selected task on a worker. Requires operator confirmation; no permission is transferred.", `{"type":"object","properties":{"taskId":{"type":"string"},"workerId":{"type":"string"}},"required":["taskId","workerId"],"additionalProperties":false}`, true, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var args struct{ TaskID, WorkerID string }
@@ -212,4 +275,11 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 		return "ok", m.RevokePath(args.WorkerID, args.Path)
 	})
 	return tools
+}
+
+func resolveDefault(value, fallback string) string {
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return fallback
 }

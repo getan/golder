@@ -59,6 +59,8 @@ type Manager struct {
 	wake      chan Event
 	closed    bool
 	unlock    func()
+	// Close waits for direct writes before releasing the manager state lock.
+	projectWrites sync.WaitGroup
 }
 
 // NewManager opens the manager state under root.
@@ -1035,6 +1037,7 @@ func (m *Manager) Close() error {
 	m.closed = true
 	m.mu.Unlock()
 	defer m.unlock()
+	m.projectWrites.Wait()
 	var err error
 	if closer, ok := m.backend.(io.Closer); ok {
 		err = closer.Close()

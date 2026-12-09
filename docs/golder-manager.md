@@ -1106,7 +1106,8 @@ internal/cli/tui/managerpanel.go
 ## 18. 附录：CLI 形态
 
 ```bash
-golder manager                 # 在 TTY 中打开 Manager，发现本地命名 workspace
+golder manager                 # 在 TTY 中打开 Manager，默认使用当前项目根目录
+golder manager tui --project /path/to/local/project
 golder manager tui --auto-review=false
 golder manager status --json   # 输出 registry/task 快照
 golder manager create --name reviewer --project "$PWD" --template read-only
@@ -1119,6 +1120,10 @@ golder manager destroy --instance INSTANCE WORKER_ID
 
 自动评审只提出建议，例如指出“现有证据只覆盖成功路径，建议补负例”；由操作者确认是否要求修订、重新派发或接受结果。没有证据时不会把测试状态标成通过。
 
+在项目里启动后，可以直接说「解释这个配置」或「修一下这处文档」，不需要先创建 worker。Manager 可在当前项目内用 `read`、`grep`、`find`、`view_image` 和 `apply_patch` 自己处理；遇到适合并行、隔离或独立复核的任务，再选择复用或创建 worker。创建和派发仍需操作者确认。
+
+`project_context` 提供本地项目目录和内置模板。对话中 `workers_create` 默认用当前项目和 `read-only`；派发写任务时可选 `coding`。`tasks_create` 的只读任务可省略 `repo`，写任务默认使用当前项目。没有平台项目 ID，也不接受仓库 URL 作为本地项目路径。
+
 ## 19. 实施记录（2026-12-08）
 
 前文保留设计目标，本节记录当前产品行为：
@@ -1130,10 +1135,10 @@ golder manager destroy --instance INSTANCE WORKER_ID
 | 生命周期 | Manager 只维护自己创建并注册的 opted-in worker，不再发现或接管普通 pane。创建、重启需通过认证的 `worker.hello` 并匹配已验证 workspace 的 pane；销毁需指定精确的 instance。`read-only`/`coding` 是内置模板；自定义 JSON 位于 `$GOLDER_HOME/manager/templates/`，文件限 0600。模板只接受 provider、model、thinking、role、capabilities。 |
 | 评审与消息 | `send`、`advise`、`ask`、`evidence` 走 GWP。对已提交评审的任务，建议和补证据请求在下一次显式 `reopen` 时带入。保存评审历史、建议和 Q&A。 |
 | 恢复 | task 日志持久化 attempt、租约和重放序号。`worker.subscribe` 通过有界日志补齐断线事件；缺口时回传进度快照和仍保留的关键事件，并标注 `replayGap`。不重放结果不明的写操作；旧版本写在只读 worker 上的 `dispatch_unknown` 残留会在启动时自动回滚。 |
-| 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。只读任务没有编辑工具；写任务仅能在项目和有效租约共同覆盖的路径内调用 `apply_patch`，仍走常规权限检查。受管 worker 不开放 shell、浏览器、外部扩展和可执行 hooks。需要人工授权的调用在 headless worker 内拒绝，Manager 只显示 `operator_required`。 |
+| 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。Manager 直接打补丁时，要确认本次调用，并在执行期间占用同一写入租约；不会创建任务或绕过已有 worker 的租约。不支持通过 `/rewind` 撤销 Manager 手上的补丁。只读 worker 任务没有编辑工具；写任务仅能在项目和有效租约共同覆盖的路径内调用 `apply_patch`，仍走常规权限检查。Manager 和受管 worker 均不向模型开放 shell、浏览器、外部扩展和可执行 hooks。需要人工授权的调用在 headless worker 内拒绝，Manager 只显示 `operator_required`。 |
 | 路径授权 | Manager 对话中可用 `paths_list` / `paths_grant` / `paths_revoke` 管理独立路径策略；必须指定 `workerId`，且路径只能在该 worker 的项目目录内。授权在下一次派发或 reopen 时快照给 worker，不会扩大普通 golder 会话的全局 grants/trust。worker 的读取也被限制在项目路径内。 |
 
-Manager 独立配置位于 `$GOLDER_HOME/manager/config.toml`，支持 `model`、`provider`、`thinking`、`auto_review` 和 `metadata_only`；不接受凭据字段。自动评审使用有界输入和一次短模型调用。`metadata_only` 不向评审模型提供任务目标、问题正文或证据。
+Manager 默认沿用普通 Golder 的全局 provider、模型、连接配置和凭据。若要单独覆盖，可在 `$GOLDER_HOME/manager/config.toml` 设置 `model`、`provider`、`thinking`，或在启动时传 `--model`、`--provider`、`--thinking`；不需要在 Manager 配置里重复写凭据。该文件还支持 `auto_review` 和 `metadata_only`。自动评审使用有界输入和一次短模型调用；`metadata_only` 不向评审模型提供任务目标、问题正文或证据。
 
 一个状态根同一时间只允许一个 Manager 写入进程。`golder manager sync` 手动补齐事件；互动 TUI 持续同步。网络断开或进程丢失不代表任务完成，也不立即释放可能仍在使用的租约。已停止或已过期的任务可显式重新派发；新 attempt 不继承旧事件。崩溃后的未同步事件只存在于 worker 进程内，不能在 worker 进程消失后补回。
 

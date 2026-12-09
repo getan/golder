@@ -349,11 +349,11 @@ func main() {
 
 	var opts cliOptions
 	flag.StringVarP(&opts.prompt, "print", "p", "", "prompt to run in headless print mode")
-	flag.StringVarP(&opts.model, "model", "m", "deepseek-v4.1-flash", "model id to run against (a well-known model name like claude-opus-4-8 or deepseek-chat auto-selects its provider when --provider/--protocol/--base-url are unset)")
+	flag.StringVarP(&opts.model, "model", "m", launchcfg.DefaultModel, "model id to run against (a well-known model name like claude-opus-4-8 or deepseek-chat auto-selects its provider when --provider/--protocol/--base-url are unset)")
 	flag.StringVarP(&opts.baseURL, "base-url", "u", "", "override provider base URL (e.g. local Ollama)")
 	flag.StringVarP(&opts.apiKey, "api-key", "k", "", "API key for the resolved provider (overrides env/config; else <PROVIDER>_API_KEY)")
 	flag.StringVarP(&opts.protocol, "protocol", "P", "", "force wire protocol for a custom endpoint: openai | anthropic (default: inferred from model id)")
-	flag.StringVar(&opts.provider, "provider", "opencode-go", "select a built-in provider by name (e.g. deepseek, minimax); uses its default base URL, protocol, and API-key env var (see --help provider list)")
+	flag.StringVar(&opts.provider, "provider", launchcfg.DefaultProvider, "select a built-in provider by name (e.g. deepseek, minimax); uses its default base URL, protocol, and API-key env var (see --help provider list)")
 	flag.BoolVar(&opts.githubReview, "github-review", false, "run the isolated GitHub ready-for-review webhook (issue #567): PR draft→ready creates a read-only review session and runs it")
 	flag.StringVar(&opts.githubWebhookSecretEnv, "github-webhook-secret-env", "GOLDER_GITHUB_WEBHOOK_SECRET", "name of the env var holding the high-entropy GitHub webhook secret (credential reference; never the secret itself)")
 	flag.StringVar(&opts.githubWebhookAddr, "github-webhook-addr", "127.0.0.1:3081", "listen address for the GitHub review webhook (put a TLS reverse proxy/tunnel in front; the endpoint is plain HTTP)")
@@ -488,13 +488,8 @@ func main() {
 	// declared default, the same rule /provider uses. The flag's global default
 	// belongs to the default gateway; vendor-prefixed ids (Command Code's
 	// deepseek/…, xiaomi/…) would otherwise be sent as the bare CLI default.
-	if !flag.CommandLine.Changed("model") && cfg.Model == "" &&
-		(flag.CommandLine.Changed("provider") || cfg.Provider != "") {
-		if spec, ok := provider.LookupProviderSpec(opts.provider); ok && spec.DefaultModel != "" {
-			opts.model = spec.DefaultModel
-		}
-	}
-	opts.model = provider.CanonicalizeModel(opts.model)
+	opts.model = launchcfg.ResolveModel(opts.model, opts.provider, !flag.CommandLine.Changed("model") && cfg.Model == "" &&
+		(flag.CommandLine.Changed("provider") || cfg.Provider != ""))
 
 	// --version is a standalone action: print build metadata and exit.
 	if opts.showVersion {
@@ -591,16 +586,7 @@ func applyFileConfig(opts *cliOptions, cfg config.FileConfig, changed func(strin
 // it). Otherwise the level saved for the resolved provider/model is used, and
 // finally the legacy top-level config.toml value.
 func startupThinkingLevel(opts cliOptions, providerName, model string, changed func(string) bool) string {
-	if changed("thinking-level") {
-		return opts.thinkingLevel
-	}
-	if os.Getenv("GOLDER_THINKING_LEVEL") != "" {
-		return ""
-	}
-	if level, err := config.DefaultThinkingLevelFor(providerName, model); err == nil && level != "" {
-		return level
-	}
-	return opts.thinkingLevel
+	return launchcfg.StartupThinkingLevel(opts.thinkingLevel, providerName, model, changed("thinking-level"))
 }
 
 // configureRedact builds the process-wide redactor from the [redact] table and

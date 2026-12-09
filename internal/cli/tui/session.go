@@ -96,6 +96,8 @@ type runSession struct {
 	// our guide and environment come from this binary while the session's own
 	// user-authored inputs are preserved. See cli.ResumeSystemPrompt.
 	prompt runtime.PromptInputs
+	// Manager keeps its launch policy when adopting another conversation.
+	managerPrompt string
 	// trust persists project-trust decisions (US-018, #134). It is nil when
 	// trust is disabled (store could not be loaded / no cwd); when nil /status
 	// reports "disabled" and the trust-gated hook layer is skipped.
@@ -333,6 +335,9 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 	// cwd is the launch directory, captured once: it stamps fresh sessions, is
 	// the trust key, and feeds /status's environment section and the hook layer.
 	cwd, _ := os.Getwd()
+	if opts.Manager != nil && opts.Manager.Project != "" {
+		cwd = opts.Manager.Project
+	}
 
 	now := time.Now().UTC()
 	var (
@@ -355,6 +360,9 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		// The guide and environment are rebuilt from this binary; the session's
 		// own --system-prompt/--append-system-prompt inputs are carried over.
 		sysPrompt := cli.ResumeSystemPrompt(h, opts.Prompt)
+		if opts.Manager != nil {
+			sysPrompt = opts.SysPrompt
+		}
 		agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: opts.Tools}
 		history = session.TranscriptMessages(path)
 	} else {
@@ -437,6 +445,9 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		// one. The session id goes with it so a restored pane comes back on the
 		// same conversation; see hostStart.
 		host: hostcompat.OpenSession(hostcompat.Options{ErrLog: hostLogWriter(opts)}),
+	}
+	if opts.Manager != nil {
+		s.managerPrompt = opts.SysPrompt
 	}
 	if s.perms == nil {
 		s.perms = permissions.New(permissions.Auto)
@@ -1254,6 +1265,9 @@ func (s *runSession) adopt(h session.SessionHeader, entries []session.Entry) ([]
 	// preserved (see cli.ResumeSystemPrompt) — a session resumed mid-flight gets
 	// the same treatment as one resumed at launch.
 	sysPrompt := cli.ResumeSystemPrompt(h, s.prompt)
+	if s.managerPrompt != "" {
+		sysPrompt = s.managerPrompt
+	}
 	// Re-resolve the context budget against the provider/model actually in use,
 	// so the gauge and the auto-compaction threshold follow the live config.
 	s.live.RefreshContextWindow()

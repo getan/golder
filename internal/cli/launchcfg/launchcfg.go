@@ -6,10 +6,16 @@ package launchcfg
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/getan/golder/internal/cli/config"
 	"github.com/getan/golder/internal/provider"
+)
+
+const (
+	DefaultProvider = "opencode-go"
+	DefaultModel    = "deepseek-v4.1-flash"
 )
 
 // Values is the provider-facing launch state after defaults but before the
@@ -28,6 +34,32 @@ type Values struct {
 // Changed reports whether a command-line flag was explicitly supplied. A nil
 // function means no flag was supplied, which is what a settings-only GUI uses.
 type Changed func(name string) bool
+
+// ResolveModel canonicalizes a model and uses the selected provider's default
+// when a provider was explicitly selected without a model.
+func ResolveModel(model, name string, useProviderDefault bool) string {
+	if useProviderDefault {
+		if spec, ok := provider.LookupProviderSpec(name); ok && spec.DefaultModel != "" {
+			model = spec.DefaultModel
+		}
+	}
+	return provider.CanonicalizeModel(model)
+}
+
+// StartupThinkingLevel leaves the environment layer to the runtime resolver.
+// A caller's explicit override wins; otherwise prefer saved per-model effort.
+func StartupThinkingLevel(level, providerName, model string, explicit bool) string {
+	if explicit {
+		return level
+	}
+	if os.Getenv("GOLDER_THINKING_LEVEL") != "" {
+		return ""
+	}
+	if saved, err := config.DefaultThinkingLevelFor(providerName, model); err == nil && saved != "" {
+		return saved
+	}
+	return level
+}
 
 // CanonicalProviderName resolves aliases before looking up saved settings.
 func CanonicalProviderName(name string) string {

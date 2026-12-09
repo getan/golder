@@ -40,7 +40,7 @@ func (s *LeaseStore) acquire(repo, taskID, workerID, instance string, ttl time.D
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	for id, lease := range s.leases {
-		if !now.Before(lease.ExpiresAt) {
+		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
 			delete(s.leases, id)
 		}
 	}
@@ -53,7 +53,10 @@ func (s *LeaseStore) acquire(repo, taskID, workerID, instance string, ttl time.D
 		}
 	}
 	s.nextID++
-	lease := Lease{ID: "lease-" + time.Now().Format("20060102T150405.000000000") + "-" + strconv.FormatUint(s.nextID, 10), Repo: repo, TaskID: taskID, WorkerID: workerID, WorkerInstance: instance, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	lease := Lease{ID: "lease-" + time.Now().Format("20060102T150405.000000000") + "-" + strconv.FormatUint(s.nextID, 10), Repo: repo, TaskID: taskID, WorkerID: workerID, WorkerInstance: instance, CreatedAt: now}
+	if ttl != 0 {
+		lease.ExpiresAt = now.Add(ttl)
+	}
 	s.leases[lease.ID] = lease
 	return lease, nil
 }
@@ -83,7 +86,7 @@ func (s *LeaseStore) List() []Lease {
 	now := time.Now().UTC()
 	out := make([]Lease, 0, len(s.leases))
 	for id, lease := range s.leases {
-		if !now.Before(lease.ExpiresAt) {
+		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
 			delete(s.leases, id)
 			continue
 		}

@@ -19,7 +19,8 @@ import (
 
 const usage = `usage: golder manager <command> [flags]
 
-  tui [--model M] [--provider P]   open the interactive manager (default on a TTY)
+  tui [--project DIR] [--model M] [--provider P]
+                                  open the interactive manager (default on a TTY)
   status [--json]                 show workers, tasks and leases
   list [--json]                   list discovered workers
   sync                            drain buffered worker progress/review events

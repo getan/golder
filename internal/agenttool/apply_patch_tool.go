@@ -134,8 +134,8 @@ func (t *ApplyPatchTool) resolvePath(p string) (string, error) {
 // table keeps the capabilities apart and this reads only the write ones.
 func (t *ApplyPatchTool) resolveWrite(ctx context.Context, p string) (string, error) {
 	full, err := t.resolvePath(p)
-	if err == nil {
-		return full, nil
+	if err == nil || ProjectOnly(ctx) {
+		return full, err
 	}
 	// Outside the workspace: the same question the gate put, answered either by
 	// a one-call grant on this call's context or by a standing grant.
