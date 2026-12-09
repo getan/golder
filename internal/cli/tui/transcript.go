@@ -1525,8 +1525,7 @@ func renderUserBlock(theme Theme, text string, width int) string {
 	if avail < 1 {
 		avail = 1
 	}
-	wrapped := WrapToWidth(text, avail)
-	lines := splitLines(wrapped)
+	lines := strings.Split(wrapWebText(text, avail), "\n")
 	if width <= 0 {
 		for i, ln := range lines {
 			if i == 0 {

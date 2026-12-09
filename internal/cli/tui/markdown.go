@@ -153,6 +153,10 @@ func renderMarkdown(src string, width int) string {
 	if !ui.Enabled() {
 		return src
 	}
+	return renderStyledMarkdown(src, width)
+}
+
+func renderStyledMarkdown(src string, width int) string {
 	if strings.TrimSpace(src) == "" {
 		return src
 	}

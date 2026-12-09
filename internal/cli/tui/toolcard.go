@@ -155,8 +155,8 @@ const bodyIndent = "    "
 // to the LEFT of the block it belongs to, under the bullet.
 //
 // Every body gutter is bodyIndent wide, so both rows get the same wrap budget
-// and nothing overflows the pane. The text itself is passed through untouched;
-// only the row prefixes are added, so nothing a tool returned is altered.
+// and nothing overflows the pane. The row prefixes and hyperlink escapes do
+// not change the visible text returned by the tool.
 func wrapBodyLine(gutter, text string, width int) string {
 	avail := width - ui.Width(bodyIndent)
 	if avail < 1 {
@@ -164,7 +164,7 @@ func wrapBodyLine(gutter, text string, width int) string {
 		// wrapper do what it can with one column.
 		avail = 1
 	}
-	lines := strings.Split(WrapToWidth(text, avail), "\n")
+	lines := strings.Split(wrapWebText(text, avail), "\n")
 	for i := 1; i < len(lines); i++ {
 		lines[i] = bodyIndent + lines[i]
 	}

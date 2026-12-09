@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -68,5 +69,59 @@ func TestHardwrappedVeryLongMarkdownURLLinksEveryLine(t *testing.T) {
 	}
 	if checked < 5 {
 		t.Fatalf("checked %d URL lines, want the URL to span several lines: %q", checked, got)
+	}
+}
+
+func TestWrappedURLCellTargets(t *testing.T) {
+	const address = "https://example.com/alpha/beta/gamma/delta/some-very-long-file?q=hello%20world&x=1#heading"
+	longAddress := "https://example.com/" + strings.Repeat("abcdefghij", 40) + "?q=hello%20world#heading"
+	for _, tt := range []struct {
+		name    string
+		target  string
+		width   int
+		minRows int
+		draw    func(string, int) string
+	}{
+		{"inline code", address, 45, 3, func(target string, w int) string { return renderStyledMarkdown("See `"+target+"` now.", w) }},
+		{"quote", address, 20, 5, func(target string, w int) string { return renderStyledMarkdown("> See "+target, w) }},
+		{"CJK and split scheme", address, 10, 10, func(target string, w int) string { return renderStyledMarkdown("看看："+target+"。", w) }},
+		{"user prompt", address, 36, 3, func(target string, w int) string { return renderUserBlock(DefaultTheme(), target+".", w) }},
+		{"tool result", address, 24, 4, func(target string, w int) string {
+			return DefaultTheme().ToolBody.Render(wrapBodyLine("  └ ", target+".", w))
+		}},
+		{"long link", longAddress, 20, 20, func(target string, w int) string {
+			return renderStyledMarkdown("[Details]("+target+")", w)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Decode each row independently, as when scrolling starts with a
+			// continuation rather than the first row of the link.
+			s := tt.draw(tt.target, tt.width)
+			buf := uv.NewScreenBuffer(tt.width, 1)
+			var linked strings.Builder
+			rows := 0
+			for y, line := range strings.Split(s, "\n") {
+				uv.NewStyledString(line).Draw(buf, buf.Bounds())
+				found := false
+				for x := 0; x < tt.width; x++ {
+					cell := buf.CellAt(x, 0)
+					if cell == nil || cell.Link.URL == "" {
+						continue
+					}
+					if cell.Link.URL != tt.target {
+						t.Fatalf("cell (%d,%d) opens %q, want %q", x, y, cell.Link.URL, tt.target)
+					}
+					linked.WriteString(cell.Content)
+					found = true
+				}
+				if found {
+					rows++
+				}
+			}
+			if rows < tt.minRows || linked.String() != tt.target {
+				t.Fatalf("linked cells across %d rows spell %q, want %q across at least %d rows", rows, linked.String(), tt.target, tt.minRows)
+			}
+			t.Logf("full target on every link cell across %d rows", rows)
+		})
 	}
 }

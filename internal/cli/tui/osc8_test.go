@@ -114,3 +114,29 @@ func TestLinkifyOSC8FromSourceRejectsInventedExtension(t *testing.T) {
 		t.Fatalf("invented a link from unrelated lines: %q", got)
 	}
 }
+
+func TestLinkifyOSC8FromSourceDoesNotOpenTruncatedAddress(t *testing.T) {
+	const src = "See https://example.com/long-path-with-more-text"
+	const rendered = "See https://example.com/long-path…"
+	if got := linkifyOSC8FromSource(rendered, src); got != rendered {
+		t.Fatalf("linked an address missing from the source: %q", got)
+	}
+}
+
+func TestLinkifyOSC8FromSourcePrefersCompleteLongerAddress(t *testing.T) {
+	const short = "https://example.com/path"
+	const target = short + "/more?q=1"
+	rendered := short + "\n/more?q=1\n\n" + short + "."
+	got := linkifyOSC8FromSource(rendered, target+"\n\n"+short)
+	if strings.Count(got, "\x1b]8;;"+target+"\x07") != 2 || strings.Count(got, "\x1b]8;;"+short+"\x07") != 1 {
+		t.Fatalf("wrong destinations for links with a common prefix: %q", got)
+	}
+}
+
+func TestWrapWebTextPreservesOriginalLineBreak(t *testing.T) {
+	const target = "https://example.com/path"
+	got := wrapWebText(target+"\n/more?q=1", 40)
+	if want := "\x1b]8;;" + target + "\x07" + target + "\x1b]8;;\x07\n/more?q=1"; got != want {
+		t.Fatalf("separate source lines became one link: %q", got)
+	}
+}
