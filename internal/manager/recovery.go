@@ -88,6 +88,51 @@ func (m *Manager) repairLegacyDispatchFailures() error {
 	return nil
 }
 
+// pruneLegacyDiscoveredWorkers removes records created by the old discovery
+// path. They have no control endpoint and can never accept a task. Historical
+// done/failed tasks keep their assignee for audit; active tasks are requeued or
+// blocked before the registry entry is forgotten.
+func (m *Manager) pruneLegacyDiscoveredWorkers() error {
+	for _, worker := range m.registry.List() {
+		if worker.GWPSocket != "" && worker.GWPTokenFile != "" {
+			continue
+		}
+		for _, task := range m.tasks.List() {
+			if task.Assignee != worker.ID {
+				continue
+			}
+			switch {
+			case task.Status == TaskQueued || task.Status == TaskBlocked && task.BlockedReason == "dispatch_unknown":
+				if task.WriteScope.LeaseID != "" {
+					m.leases.Release(task.WriteScope.LeaseID)
+				}
+				task.Assignee, task.WorkerInstance, task.SessionID, task.RunID = "", "", "", ""
+				task.Attempt = 0
+				task.Status, task.BlockedReason = TaskQueued, ""
+				task.Progress = TaskProgress{}
+				task.WorkerCursors, task.ReplayGap, task.PathGrants = nil, false, nil
+				task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+				if _, err := m.appendTaskLocked(EventTaskProgress, task); err != nil {
+					return err
+				}
+			case task.Status == TaskRunning || task.Status == TaskReview || task.Status == TaskChangesRequested || task.Status == TaskBlocked:
+				if task.WriteScope.LeaseID != "" {
+					m.leases.Release(task.WriteScope.LeaseID)
+				}
+				task.Status, task.BlockedReason = TaskBlocked, "worker_stopped"
+				task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+				if _, err := m.appendTaskLocked(EventTaskBlocked, task); err != nil {
+					return err
+				}
+			}
+		}
+		if err := m.registry.Remove(context.Background(), worker.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Manager) expireLeaseLocked(task Task) error {
 	id := task.WriteScope.LeaseID
 	task.WriteScope.LeaseID = ""

@@ -57,6 +57,14 @@ func scopeGateForTask(task manager.Task, project string, next agentcore.BeforeTo
 		if ctx.Err() != nil {
 			return deny("The task has been cancelled or its lease expired.")
 		}
+		if paths, ok := readToolPaths(call); ok {
+			for _, path := range paths {
+				target, err := permissions.AbsAgainst(project, path)
+				if err != nil || !permissions.InsideResolved(project, target) {
+					return deny("The read target is outside the worker project path.")
+				}
+			}
+		}
 		if call.Name == "apply_patch" {
 			if scope.Mode != "write" || validateWriteScope(scope, project) != nil {
 				return deny("No active repository write lease.")
@@ -95,4 +103,35 @@ func scopeGateForTask(task manager.Task, project string, next agentcore.BeforeTo
 		}
 		return nil
 	}
+}
+
+func readToolPaths(call agentcore.AgentToolCall) ([]string, bool) {
+	switch call.Name {
+	case "read", "view_image":
+		var args struct{ Path string }
+		if json.Unmarshal(call.Arguments, &args) != nil || args.Path == "" {
+			return nil, false
+		}
+		return []string{args.Path}, true
+	case "grep", "find":
+		var args struct{ Path json.RawMessage }
+		if json.Unmarshal(call.Arguments, &args) != nil || len(args.Path) == 0 {
+			return []string{"."}, true
+		}
+		var one string
+		if json.Unmarshal(args.Path, &one) == nil {
+			if one == "" {
+				one = "."
+			}
+			return []string{one}, true
+		}
+		var many []string
+		if json.Unmarshal(args.Path, &many) == nil {
+			if len(many) == 0 {
+				return []string{"."}, true
+			}
+			return many, true
+		}
+	}
+	return nil, false
 }

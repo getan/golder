@@ -186,10 +186,10 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 		}
 		return publicTask(m.AnswerQuestion(ctx, req))
 	})
-	add("paths_list", "List manager-scoped path grants. Empty workerId means the grant applies to every managed worker.", `{"type":"object","additionalProperties":false}`, false, func(context.Context, json.RawMessage) (any, error) {
+	add("paths_list", "List manager-scoped path grants. Grants are limited to each worker's project path.", `{"type":"object","additionalProperties":false}`, false, func(context.Context, json.RawMessage) (any, error) {
 		return m.AllPathGrants(), nil
 	})
-	add("paths_grant", "Grant read, write, or execute/trust for a path. Applies to the next task assignment or reopen. Requires operator confirmation.", `{"type":"object","properties":{"path":{"type":"string"},"capabilities":{"type":"string","description":"r, w, e, rw, rwe, read, write, execute, or full"},"scope":{"enum":["dir","file"]},"workerId":{"type":"string"}},"required":["path","capabilities"],"additionalProperties":false}`, true, func(_ context.Context, raw json.RawMessage) (any, error) {
+	add("paths_grant", "Grant read, write, or execute/trust inside the selected worker's project. Applies to the next task assignment or reopen. Requires operator confirmation.", `{"type":"object","properties":{"path":{"type":"string"},"capabilities":{"type":"string","description":"r, w, e, rw, rwe, read, write, execute, or full"},"scope":{"enum":["dir","file"]},"workerId":{"type":"string"}},"required":["workerId","path","capabilities"],"additionalProperties":false}`, true, func(_ context.Context, raw json.RawMessage) (any, error) {
 		var args struct {
 			Path         string
 			Capabilities string
@@ -201,7 +201,7 @@ func managerTools(m *manager.Manager, metadataOnly bool) []agentcore.AgentTool {
 		}
 		return m.GrantPath(args.WorkerID, args.Path, args.Capabilities, args.Scope)
 	})
-	add("paths_revoke", "Revoke a manager path grant. Requires operator confirmation.", `{"type":"object","properties":{"path":{"type":"string"},"workerId":{"type":"string"}},"required":["path"],"additionalProperties":false}`, true, func(_ context.Context, raw json.RawMessage) (any, error) {
+	add("paths_revoke", "Revoke a manager path grant inside the selected worker's project. Requires operator confirmation.", `{"type":"object","properties":{"path":{"type":"string"},"workerId":{"type":"string"}},"required":["workerId","path"],"additionalProperties":false}`, true, func(_ context.Context, raw json.RawMessage) (any, error) {
 		var args struct {
 			Path     string
 			WorkerID string

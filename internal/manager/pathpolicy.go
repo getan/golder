@@ -201,11 +201,65 @@ func normalizePathGrant(grant PathGrant) (PathGrant, error) {
 
 func pathGrantKey(workerID, path string) string { return workerID + "\x00" + path }
 
-func (m *Manager) PathGrants(workerID string) []PathGrant { return m.paths.Snapshot(workerID) }
-func (m *Manager) AllPathGrants() []PathGrant             { return m.paths.List() }
+func (m *Manager) PathGrants(workerID string) []PathGrant {
+	worker, ok := m.registry.Get(workerID)
+	if !ok {
+		return nil
+	}
+	var out []PathGrant
+	for _, grant := range m.paths.Snapshot(workerID) {
+		if permissions.InsideResolved(worker.Project, grant.Path) {
+			out = append(out, grant)
+		}
+	}
+	return out
+}
+
+func (m *Manager) AllPathGrants() []PathGrant {
+	var out []PathGrant
+	for _, grant := range m.paths.List() {
+		worker, ok := m.registry.Get(grant.WorkerID)
+		if ok && permissions.InsideResolved(worker.Project, grant.Path) {
+			out = append(out, grant)
+		}
+	}
+	return out
+}
 
 func (m *Manager) GrantPath(workerID, path, capabilities, scope string) (PathGrant, error) {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return PathGrant{}, errors.New("manager: path grants require an explicit worker id")
+	}
+	worker, ok := m.registry.Get(workerID)
+	if !ok {
+		return PathGrant{}, ErrWorkerNotFound
+	}
+	normalized, err := permissions.NormalizePath(path)
+	if err != nil {
+		return PathGrant{}, err
+	}
+	if !permissions.InsideResolved(worker.Project, normalized) {
+		return PathGrant{}, errors.New("manager: path grants are limited to the worker project")
+	}
 	return m.paths.Grant(workerID, path, capabilities, scope, "manager conversation")
 }
 
-func (m *Manager) RevokePath(workerID, path string) error { return m.paths.Revoke(workerID, path) }
+func (m *Manager) RevokePath(workerID, path string) error {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("manager: path grants require an explicit worker id")
+	}
+	worker, ok := m.registry.Get(workerID)
+	if !ok {
+		return ErrWorkerNotFound
+	}
+	normalized, err := permissions.NormalizePath(path)
+	if err != nil {
+		return err
+	}
+	if !permissions.InsideResolved(worker.Project, normalized) {
+		return errors.New("manager: path grants are limited to the worker project")
+	}
+	return m.paths.Revoke(workerID, path)
+}

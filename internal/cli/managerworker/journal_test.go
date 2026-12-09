@@ -86,3 +86,22 @@ func TestWorkerPatchScopeEnforcesManagerPathGrants(t *testing.T) {
 		t.Fatal("write without execute/trust was allowed")
 	}
 }
+
+func TestWorkerReadScopeStaysInsideProject(t *testing.T) {
+	project := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	gate := scopeGateForTask(manager.Task{}, project, nil)
+	if decision := gate(t.Context(), agentcore.AgentToolCall{Name: "read", Arguments: json.RawMessage(`{"path":"README.md"}`)}); decision != nil {
+		t.Fatalf("in-project read was blocked: %+v", decision)
+	}
+	if decision := gate(t.Context(), agentcore.AgentToolCall{Name: "read", Arguments: json.RawMessage(`{"path":"../secret.txt"}`)}); decision == nil || !decision.Block {
+		t.Fatal("out-of-project read was allowed")
+	}
+	if decision := gate(t.Context(), agentcore.AgentToolCall{Name: "grep", Arguments: json.RawMessage(`{"pattern":"x","path":["src","../outside"]}`)}); decision == nil || !decision.Block {
+		t.Fatal("mixed in/out-of-project search was allowed")
+	}
+	if decision := gate(t.Context(), agentcore.AgentToolCall{Name: "find", Arguments: json.RawMessage(`{"glob":"*"}`)}); decision != nil {
+		t.Fatalf("default project search was blocked: %+v", decision)
+	}
+	_ = outside
+}

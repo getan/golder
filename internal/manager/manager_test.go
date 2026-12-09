@@ -195,12 +195,13 @@ func TestAssignmentSnapshotsManagerPathGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "worker", Project: t.TempDir()})
+	project := t.TempDir()
+	w, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "worker", Project: project})
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := t.TempDir()
-	if _, err := m.GrantPath(w.ID, external, "r", "dir"); err != nil {
+	granted := filepath.Join(project, "docs")
+	if _, err := m.GrantPath(w.ID, granted, "r", "dir"); err != nil {
 		t.Fatal(err)
 	}
 	task, err := m.CreateTask(ctx, CreateTaskRequest{Goal: "read granted path"})
@@ -211,8 +212,14 @@ func TestAssignmentSnapshotsManagerPathGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(task.PathGrants) != 1 || task.PathGrants[0].Path != permissions.Canonical(external) || task.PathGrants[0].WorkerID != w.ID {
+	if len(task.PathGrants) != 1 || task.PathGrants[0].Path != permissions.Canonical(granted) || task.PathGrants[0].WorkerID != w.ID {
 		t.Fatalf("assignment path grants = %+v", task.PathGrants)
+	}
+	if _, err := m.GrantPath("", project, "r", "dir"); err == nil {
+		t.Fatal("global path grant was accepted")
+	}
+	if _, err := m.GrantPath(w.ID, t.TempDir(), "r", "dir"); err == nil {
+		t.Fatal("out-of-project path grant was accepted")
 	}
 }
 
@@ -656,5 +663,31 @@ func TestSyncRegistryKeepsBusyAndMetadata(t *testing.T) {
 	}
 	if got.Project != "/repo" || got.Provider != "p" || got.Model != "m" {
 		t.Fatalf("discovery erased worker metadata: %+v", got)
+	}
+}
+
+func TestSyncRegistryDoesNotAdoptOrdinaryPanes(t *testing.T) {
+	ctx := t.Context()
+	backend := newFakeBackend()
+	m, err := NewManager(t.TempDir(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	managed, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "managed", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	backend.workers["ordinary/pane"] = Worker{ID: "ordinary/pane", Workspace: "ordinary", PaneID: "pane", WorkerInstance: "ordinary-instance", Status: WorkerReady}
+	backend.mu.Unlock()
+	if err := m.SyncRegistry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.registry.Get("ordinary/pane"); ok {
+		t.Fatal("ordinary pane was adopted by the manager")
+	}
+	if got := m.Workers(); len(got) != 1 || got[0].ID != managed.ID {
+		t.Fatalf("manager workers = %+v", got)
 	}
 }

@@ -230,8 +230,8 @@ func TestManagerRepairsLegacyReadOnlyDispatchFailure(t *testing.T) {
 	if got, _ := m.Task(task.ID); got.Status != TaskQueued || got.Attempt != 0 || got.Assignee != "" || got.BlockedReason != "" {
 		t.Fatalf("legacy task was not repaired: %+v", got)
 	}
-	if got, _ := m.registry.Get(w.ID); got.Status != WorkerReady {
-		t.Fatalf("legacy worker was not repaired: %+v", got)
+	if _, ok := m.registry.Get(w.ID); ok {
+		t.Fatal("legacy discovered worker was not removed")
 	}
 }
 

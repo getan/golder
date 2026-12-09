@@ -101,6 +101,10 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
+	if err := m.pruneLegacyDiscoveredWorkers(); err != nil {
+		unlock()
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -277,8 +281,8 @@ func (m *Manager) Tasks() []Task { return m.tasks.List() }
 // Leases returns active repository write leases.
 func (m *Manager) Leases() []Lease { return m.leases.List() }
 
-// SyncRegistry discovers workers from the backend without creating or
-// controlling them.
+// SyncRegistry refreshes only workers explicitly created and registered by the
+// manager. Ordinary panes discovered by the workspace backend are never adopted.
 func (m *Manager) SyncRegistry(ctx context.Context) error {
 	if m.backend == nil {
 		return nil
@@ -292,35 +296,29 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 	if m.closed {
 		return nil
 	}
-	known := make(map[string]Worker)
-	for _, worker := range m.registry.List() {
-		known[worker.WorkerInstance] = worker
-	}
-	seen := make(map[string]bool)
+	byInstance := make(map[string]Worker)
+	byID := make(map[string]Worker)
 	for _, worker := range workers {
-		if prior, ok := known[worker.WorkerInstance]; ok && worker.PaneID != "" && prior.GWPSocket != "" {
-			// The logical id survives a restart even though the pane id changes.
-			seen[prior.ID] = true
-			if prior.Status != WorkerStopped && time.Since(prior.LastSeenAt) >= 3*time.Second {
-				// Discovery confirms the pane is present; it does not reset its
-				// runtime status or change its control endpoint.
-				if err := m.registry.Upsert(ctx, prior); err != nil {
-					return err
-				}
+		byInstance[worker.WorkerInstance] = worker
+		byID[worker.ID] = worker
+	}
+	for _, worker := range m.registry.List() {
+		if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
+			continue // legacy discovered records are pruned at startup
+		}
+		_, seen := byInstance[worker.WorkerInstance]
+		if !seen {
+			_, seen = byID[worker.ID]
+		}
+		if !seen && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 10*time.Second {
+			if err := m.registry.setStatus(ctx, worker.ID, WorkerUnknown); err != nil {
+				return err
 			}
 			continue
 		}
-		if prior, ok := m.registry.Get(worker.ID); ok && prior.GWPSocket != "" {
-			continue // never adopt a replacement pane by discovery alone
-		}
-		seen[worker.ID] = true
-		if err := m.registry.Upsert(ctx, worker); err != nil {
-			return err
-		}
-	}
-	for _, worker := range m.registry.List() {
-		if !seen[worker.ID] && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 10*time.Second {
-			if err := m.registry.setStatus(ctx, worker.ID, WorkerUnknown); err != nil {
+		if seen && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 3*time.Second {
+			// Presence refreshes the heartbeat, not the runtime status or endpoint.
+			if err := m.registry.Upsert(ctx, worker); err != nil {
 				return err
 			}
 		}
@@ -599,7 +597,7 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
-	task.PathGrants = m.paths.Snapshot(workerID)
+	task.PathGrants = m.PathGrants(workerID)
 	task.Status, task.BlockedReason = TaskRunning, ""
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
@@ -814,7 +812,7 @@ func (m *Manager) ReopenTask(ctx context.Context, taskID string) (Task, error) {
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
-	task.PathGrants = m.paths.Snapshot(task.Assignee)
+	task.PathGrants = m.PathGrants(task.Assignee)
 	task.Status, task.BlockedReason = TaskRunning, ""
 	task.Progress = TaskProgress{}
 	worker.Status = WorkerBusy

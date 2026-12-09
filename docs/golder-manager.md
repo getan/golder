@@ -1127,11 +1127,11 @@ golder manager destroy --instance INSTANCE WORKER_ID
 | --- | --- |
 | Manager TUI | `golder manager` 在终端中启动实时面板；默认在输入框上方显示汇总和最优先 worker 的紧凑进度，F6 切到总览，方向键选 worker，Enter 展开摘要；F7 切换自动评审。空闲时为待评审或阻塞的任务生成建议，不自动派任务、应用 verdict 或授权工具。 |
 | 桌面 GUI | 导航栏 `Mgr` 打开只读快照，可刷新和展开单个 worker。桌面不会成为第二个 manager 写入进程。 |
-| 生命周期 | 只有 opted-in worker 可控。创建、重启需通过认证的 `worker.hello` 并匹配已验证 workspace 的 pane；销毁需指定精确的 instance。`read-only`/`coding` 是内置模板；自定义 JSON 位于 `$GOLDER_HOME/manager/templates/`，文件限 0600。模板只接受 provider、model、thinking、role、capabilities。 |
+| 生命周期 | Manager 只维护自己创建并注册的 opted-in worker，不再发现或接管普通 pane。创建、重启需通过认证的 `worker.hello` 并匹配已验证 workspace 的 pane；销毁需指定精确的 instance。`read-only`/`coding` 是内置模板；自定义 JSON 位于 `$GOLDER_HOME/manager/templates/`，文件限 0600。模板只接受 provider、model、thinking、role、capabilities。 |
 | 评审与消息 | `send`、`advise`、`ask`、`evidence` 走 GWP。对已提交评审的任务，建议和补证据请求在下一次显式 `reopen` 时带入。保存评审历史、建议和 Q&A。 |
 | 恢复 | task 日志持久化 attempt、租约和重放序号。`worker.subscribe` 通过有界日志补齐断线事件；缺口时回传进度快照和仍保留的关键事件，并标注 `replayGap`。不重放结果不明的写操作；旧版本写在只读 worker 上的 `dispatch_unknown` 残留会在启动时自动回滚。 |
 | 写入与审批 | 同一或相互包含的仓库路径只允许一个 writer。只读任务没有编辑工具；写任务仅能在项目和有效租约共同覆盖的路径内调用 `apply_patch`，仍走常规权限检查。受管 worker 不开放 shell、浏览器、外部扩展和可执行 hooks。需要人工授权的调用在 headless worker 内拒绝，Manager 只显示 `operator_required`。 |
-| 路径授权 | Manager 对话中可用 `paths_list` / `paths_grant` / `paths_revoke` 管理独立路径策略；`workerId` 为空表示对所有受管 worker 生效。授权在下一次派发或 reopen 时快照给 worker，不会扩大普通 golder 会话的全局 grants/trust。 |
+| 路径授权 | Manager 对话中可用 `paths_list` / `paths_grant` / `paths_revoke` 管理独立路径策略；必须指定 `workerId`，且路径只能在该 worker 的项目目录内。授权在下一次派发或 reopen 时快照给 worker，不会扩大普通 golder 会话的全局 grants/trust。worker 的读取也被限制在项目路径内。 |
 
 Manager 独立配置位于 `$GOLDER_HOME/manager/config.toml`，支持 `model`、`provider`、`thinking`、`auto_review` 和 `metadata_only`；不接受凭据字段。自动评审使用有界输入和一次短模型调用。`metadata_only` 不向评审模型提供任务目标、问题正文或证据。
 
