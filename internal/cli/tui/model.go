@@ -1926,6 +1926,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		wasInterrupted := m.interruptRequested
 		noticePrinted := m.interruptNoticePrinted
 		m.running = false
+		if m.session != nil {
+			m.session.promptSaved = nil // the run goroutine has finished saving
+		}
 		if m.session != nil && m.session.computerTool != nil && !m.session.computerTool.Session.Status().Active {
 			m.session.removeComputerTool()
 		}

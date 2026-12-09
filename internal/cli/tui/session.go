@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -159,6 +160,9 @@ type runSession struct {
 	// end, on /export, or on a session switch; the mutex keeps those writers
 	// from interleaving on the branch cursor and header.
 	persistMu sync.Mutex
+	// promptSaved closes when the active turn's initial save attempt finishes.
+	// The UI owns this handle; shutdown waits on it before releasing the writer.
+	promptSaved <-chan struct{}
 
 	// cancelRun cancels the in-flight run's context; startRun sets it and the
 	// two-stage interrupt (Model.interruptFn → interrupt) calls it. It is nil
@@ -820,11 +824,9 @@ func (s *runSession) newRunChannel() chan tea.Msg {
 	return ch
 }
 
-// prompt to the growing context as a user message, then hands the context and a
-// freshly-built config to the event bridge (bridge.startRun → runtime.StartRun +
-// DrainStream on a goroutine), returning the bridge channel and the first
-// waitForEvent Cmd so Update can pump the run's events. The context grows in
-// place (agentCtx is a pointer), so the next turn continues the conversation.
+// startRun stages the prompt and wires up the run on the UI goroutine, then
+// hands the initial save and the agent loop to the run goroutine. Update can
+// show the submitted prompt and accept input while the save is in progress.
 func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
 	content, err := ui.BuildUserContent(prompt)
 	if err != nil {
@@ -853,12 +855,6 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 		s.preTurnLabel = skill.Command
 	}
 	s.agentCtx.Messages = append(s.agentCtx.Messages, input)
-	// Persist the prompt before the run starts: the first mid-run checkpoint
-	// lands only after the model's first reply, and a crash during that reply
-	// must not lose what the user typed. Best-effort — the run-end save retries
-	// and reports failures; the write here is serialized against the loop's
-	// checkpoints by persistMu, though no run is in flight yet.
-	_ = s.persist()
 	// Use a cancellable context so the two-stage interrupt (FR-14) can stop this
 	// run: cancelling propagates through StartRun/DrainStream, which then emits a
 	// runEndMsg and the model returns to idle.
@@ -871,7 +867,25 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 	if skill != nil {
 		ch <- skillLoadedMsg{name: skill.Name}
 	}
-	return ch, startRunOn(ch, ctx, s.agentCtx, s.buildConfig(ch), s.onEvent)
+	// Snapshot the live config on the UI goroutine: the composer can already
+	// run commands that change those settings when the save starts.
+	cfg, header := s.buildConfig(ch), s.persistHeader()
+	saved := make(chan struct{})
+	s.promptSaved = saved
+	go func() {
+		defer cancel()
+		// Keep the prompt durable before the first provider request: the next
+		// checkpoint may not land until after the model's first reply. This
+		// save is best-effort; run-end persistence still retries on failure.
+		_ = s.persistWithHeader(header)
+		close(saved)
+		if err := ctx.Err(); err != nil {
+			ch <- runEndMsg{err: err}
+			return
+		}
+		pump(ctx, ch, s.agentCtx, cfg, s.onEvent)
+	}()
+	return ch, waitForEvent(ch)
 }
 
 // confirmApproval is the permission gate's approval dialog for the TUI. It
@@ -1020,10 +1034,14 @@ func (s *runSession) startGoalRun(label string) (chan tea.Msg, tea.Cmd) {
 // switches) and from the loop goroutine (mid-run checkpoints via
 // checkpointMidRun); persistMu serializes the two.
 func (s *runSession) persist() error {
+	return s.persistWithHeader(s.persistHeader())
+}
+
+func (s *runSession) persistWithHeader(header session.SessionHeader) error {
 	defer diagtrace.Span("session", "persist")()
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
-	leaf, err := cli.PersistTail(s.store, s.persistHeader(), s.curLeaf, s.persisted, s.agentCtx.Messages)
+	leaf, err := cli.PersistTail(s.store, header, s.curLeaf, s.persisted, s.agentCtx.Messages)
 	if err == nil {
 		s.curLeaf = leaf
 		s.persisted = len(s.agentCtx.Messages)
@@ -1062,6 +1080,8 @@ func (s *runSession) persistHeader() session.SessionHeader {
 	h := s.header
 	h.Model = s.live.Model
 	h.Provider = s.live.ProviderName
+	// The store redacts this slice in place when writing the header.
+	h.AppendInstructions = slices.Clone(h.AppendInstructions)
 	return h
 }
 

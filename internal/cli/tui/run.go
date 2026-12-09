@@ -68,6 +68,14 @@ func Run(opts Options) (runErr error) {
 	// here rather than at the three quit call sites because every path out of
 	// the program returns through this line.
 	defer s.hostClose()
+	defer func() {
+		// On an early quit, cancel the pending run and wait for its initial
+		// save before tearing down the session or releasing its writer lock.
+		if s.promptSaved != nil {
+			s.interrupt()
+			<-s.promptSaved
+		}
+	}()
 	prepareTerminalPalette(startupQueriesDisabled())
 	trace.event("model begin")
 	m := NewModel(opts).withSession(s, history)
