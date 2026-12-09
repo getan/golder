@@ -277,6 +277,17 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 		// to every grader and capability collector. This is local config reading,
 		// never a network operation; opaque/failed resolution remains contained.
 		ctx = withExecutionFacts(ctx, resolveExecutionFacts(ctx, call, opts.Cwd))
+		if mode == permissions.Auto && !call.RequireOperatorConfirmation && !call.RequirePolicyApproval &&
+			canContainCall(ctx, opts, call) && !executionRequiresUnconfined(ctx) && !priorSandboxFailure(ctx) &&
+			containedProjectSearch(call, opts.Cwd) && len(boundaryNeeds(call, opts, mode, lang)) == 0 {
+			v := Verdict{Level: Contain, Source: LocalSource, Risk: "low", Lang: lang,
+				Reasons: []string{localized(lang, "项目内只读搜索无需沙箱豁免；本次仍在沙箱内运行", "project-local read-only search does not need an escape; running in the sandbox")}}
+			grade = v
+			n := noteFor(call, v, NoteSandboxed, lang)
+			n.Escalation = true
+			notify(n)
+			return &agentcore.BeforeToolCallDecision{Sandbox: true}
+		}
 		if opts.Enforce && strings.EqualFold(call.Name, "browser") && !canContainCall(ctx, opts, call) {
 			notify(noteFor(call, Verdict{Level: Deny, Source: "browser-runtime"}, NoteDenied, lang))
 			return blockCall(call, Verdict{Level: Deny, Source: "browser-runtime"}, "browser_outer_sandbox_unavailable: this browser target cannot satisfy required outer OS containment; host_control is not a remedy")
