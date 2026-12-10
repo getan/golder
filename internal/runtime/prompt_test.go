@@ -734,3 +734,60 @@ func TestCodeSearchGuideForbidsShellFileViewing(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildSystemPromptPlanAndTodoShareOneMessage pins the fix for "todo is
+// still not the first tool call". The plan guide and the todo guide used to
+// contradict each other: the plan guide said to state the approach BEFORE the
+// first tool call (which the model read as a round of prose), and the todo guide
+// said todo must be the FIRST action and precede that explanation. A model that
+// satisfied the earlier guide never reached the later one, so a multi-step task
+// opened with narration and the todo call landed after unrelated reads.
+//
+// The rule is now one message, two things: the plan sentence and the todo call.
+func TestBuildSystemPromptPlanAndTodoShareOneMessage(t *testing.T) {
+	got, err := BuildSystemPrompt(PromptConfig{
+		WorkingDir: "/work/proj",
+		Now:        fixedTime,
+		ReadFile:   func(string) ([]byte, error) { return nil, os.ErrNotExist },
+	})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt: %v", err)
+	}
+	for _, want := range []string{
+		"same message as the first tool calls",
+		"the todo call as its first tool call",
+		"the FIRST tool call you make",
+		"the plan text and the todo call are one turn",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt is missing %q, so the plan/todo contradiction can return:\n%s", want, got)
+		}
+	}
+	// The old wording that created the conflict must be gone: "before the tool
+	// calls ... state" reads as a prose round before any tool runs.
+	if strings.Contains(got, "before the tool calls of a non-trivial task, state") {
+		t.Error("the plan guide still asks for prose before the first tool call")
+	}
+}
+
+// TestBuildSystemPromptTodoGuideFollowsPlanGuide keeps the ordering honest: the
+// plan guide sets the context, the todo guide states the exception that the
+// todo call rides in that same message.
+func TestBuildSystemPromptTodoGuideFollowsPlanGuide(t *testing.T) {
+	got, err := BuildSystemPrompt(PromptConfig{
+		WorkingDir: "/work/proj",
+		Now:        fixedTime,
+		ReadFile:   func(string) ([]byte, error) { return nil, os.ErrNotExist },
+	})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt: %v", err)
+	}
+	plan := strings.Index(got, "Open with the plan")
+	todo := strings.Index(got, "the FIRST tool call you make")
+	if plan < 0 || todo < 0 {
+		t.Fatalf("guides missing: plan=%d todo=%d", plan, todo)
+	}
+	if plan > todo {
+		t.Error("the plan guide must come before the todo guide so the todo rule reads as its refinement")
+	}
+}

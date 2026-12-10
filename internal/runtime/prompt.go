@@ -148,9 +148,12 @@ const DefaultBaseInstruction = "You are golder, a helpful coding agent. " +
 // The ask-first clause is narrow: only a fork that changes the plan (two
 // plausible designs, an ambiguous target) or that costs real work to reverse.
 // A question for its own sake costs a round trip and is not what this asks for.
-const planGuide = "Open with the plan: before the tool calls of a non-trivial task, state in one or two " +
-	"sentences what you are going to do and why — the approach, and the files or areas it touches. " +
-	"Not a script of every step, and no narration after that. Then work. If the request leaves a real " +
+const planGuide = "Open with the plan: with your first tool calls of a non-trivial task, state in one or " +
+	"two sentences what you are going to do and why — the approach, and the files or areas it touches. " +
+	"Not a script of every step, and no narration after that. Then work. The sentence does not wait for " +
+	"a round of its own: write it in the same message as the first tool calls, so the plan costs no " +
+	"extra turn and does not delay the work. If the task takes a todo list, that same message carries " +
+	"the todo call as its first tool call. If the request leaves a real " +
 	"fork in approach — two plausible designs, an ambiguous target, a choice that is costly to undo — " +
 	"ask the one question that decides it before you start, instead of picking for the user and " +
 	"redoing the work later."
@@ -163,11 +166,12 @@ const todoGuide = "When a task has multiple steps or is non-trivial, use the tod
 	"list); each item has a content string and a status of pending, in_progress, or completed. " +
 	"Keep exactly one item in_progress at a time, and mark an item completed as soon as it is " +
 	"done before starting the next. Skip the todo tool for trivial single-step requests. " +
-	"Make that todo call the FIRST action of a multi-step task, before any other tool call and " +
-	"before explaining the approach: the list is what makes the remaining steps visible and " +
-	"keeps the run from ending early. Never end a turn by describing the next step — \"I'll " +
-	"now check X\" is a progress report, not a result. Call the tool that does it, or give the " +
-	"final answer."
+	"On a multi-step task the todo call is the FIRST tool call you make, and it goes in the " +
+	"same opening message as the plan sentence: the plan text and the todo call are one turn, " +
+	"not two. Do not spend a round on prose and call the todo tool afterwards — the list is " +
+	"what makes the remaining steps visible and keeps the run from ending early. Never end a " +
+	"turn by describing the next step — \"I'll now check X\" is a progress report, not a " +
+	"result. Call the tool that does it, or give the final answer."
 
 // patchGuide teaches the apply_patch format: the single write-path tool, in
 // the codex patch grammar. Kept compact on purpose — the format is regular,

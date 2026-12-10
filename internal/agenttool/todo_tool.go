@@ -131,12 +131,19 @@ type todoToolArgs struct {
 func (t *TodoTool) Name() string { return "todo" }
 
 // Description implements AgentTool.
+//
+// The opening clause is load-bearing, not decoration: the schema alone leaves
+// the model free to narrate first and call todo later, and the system prompt's
+// plan guide used to invite exactly that. Tool descriptions sit closer to the
+// decision than a distant paragraph, so the "first call, same message as the
+// plan sentence" rule is stated here too.
 func (t *TodoTool) Description() string {
-	return "Record and update a structured task list to plan and track multi-step " +
-		"work. Submit the ENTIRE list every call; it replaces the previous list. " +
-		"Each item has a content string and a status of pending, in_progress, or " +
-		"completed; an item with no status is taken as pending. Keep exactly one " +
-		"item in_progress at a time and mark items completed as soon as they are done."
+	return "Plan multi-step work as the FIRST tool call of the task, in the same message " +
+		"as the one- or two-sentence plan. Submit the ENTIRE list every call; it replaces " +
+		"the previous list. Each item has a content string and a status of pending, " +
+		"in_progress, or completed; an item with no status is taken as pending. Keep " +
+		"exactly one item in_progress at a time and mark items completed as soon as they " +
+		"are done. Skip this tool for trivial single-step requests."
 }
 
 // Schema implements AgentTool.
