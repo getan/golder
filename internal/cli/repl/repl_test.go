@@ -34,12 +34,31 @@ type replProvider struct {
 	calls int
 }
 
+// classifierReply handles the invisible side request separately from scripted
+// conversational turns, which must not consume the main provider's response.
+func classifierReply(ctx context.Context, req provider.CompletionRequest) *provider.AssistantMessageEventStream {
+	if !strings.HasPrefix(req.Context.SystemPrompt, "You classify requests for a coding agent.") {
+		return nil
+	}
+	s := provider.NewAssistantMessageEventStream(0)
+	go func() {
+		msg := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, StopReason: agentcore.StopReasonEndTurn,
+			Content: agentcore.ContentList{agentcore.NewTextContent("ANSWER")}}
+		_ = s.Emit(ctx, provider.StreamDoneEvent{Message: msg})
+		s.Close()
+	}()
+	return s
+}
+
 func (p *replProvider) Name() string { return "faux" }
 func (p *replProvider) Models() []provider.Model {
 	return []provider.Model{{Provider: "faux", ID: "faux"}}
 }
 
 func (p *replProvider) StreamCompletion(ctx context.Context, req provider.CompletionRequest) (*provider.AssistantMessageEventStream, error) {
+	if s := classifierReply(ctx, req); s != nil {
+		return s, nil
+	}
 	p.calls++
 	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
 	withText := partial
@@ -479,6 +498,9 @@ func (p *errProvider) Models() []provider.Model {
 }
 
 func (p *errProvider) StreamCompletion(ctx context.Context, req provider.CompletionRequest) (*provider.AssistantMessageEventStream, error) {
+	if s := classifierReply(ctx, req); s != nil {
+		return s, nil
+	}
 	p.calls++
 	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
 	final := partial
@@ -525,6 +547,9 @@ func (p *emptyProvider) Models() []provider.Model {
 }
 
 func (p *emptyProvider) StreamCompletion(ctx context.Context, req provider.CompletionRequest) (*provider.AssistantMessageEventStream, error) {
+	if s := classifierReply(ctx, req); s != nil {
+		return s, nil
+	}
 	p.calls++
 	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
 	final := partial
@@ -566,6 +591,9 @@ func (p *reasoningOnlyProvider) Models() []provider.Model {
 }
 
 func (p *reasoningOnlyProvider) StreamCompletion(ctx context.Context, req provider.CompletionRequest) (*provider.AssistantMessageEventStream, error) {
+	if s := classifierReply(ctx, req); s != nil {
+		return s, nil
+	}
 	p.calls++
 	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
 	final := agentcore.AssistantMessage{

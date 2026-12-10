@@ -307,7 +307,7 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// early-stop guards below.
 	class := TaskClassUnknown
 	if cfg.ClassifyTasks {
-		class = ClassifyTask(ctx, &cfg, firstUserTextOf(agentCtx.Messages))
+		class = ClassifyTask(ctx, &cfg, classificationInput(agentCtx.Messages))
 	}
 
 	// Adopt or create the run's budget state and publish it into the run
@@ -534,10 +534,8 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				// not a result. Ask it once more, with a bounded budget so a model
 				// that keeps re-declaring incomplete work cannot loop forever.
 				carryOn := false
-				// Same rule as the first-turn nudge: an ANSWER never needs the todo
-				// list, so an open item left over from an earlier WORK turn in the
-				// same session must not drag this run back into it.
-				if stall == 0 && ctx.Err() == nil && class != TaskClassAnswer && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
+				// A todo declared in this run is stronger evidence than the classifier.
+				if stall == 0 && ctx.Err() == nil && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
 					if unfinished < unfinishedContinueMax {
 						unfinished++
 						carryOn = true
@@ -712,7 +710,7 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		// A run classified ANSWER has done its job when it replied in text; nudging
 		// it would buy a pointless extra turn for a one-paragraph answer. Unknown
 		// keeps the historical behavior, which is the safe direction.
-		if cfg.FirstTurnNudge && class != TaskClassAnswer && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
+		if cfg.FirstTurnNudge && class != TaskClassAnswer && !nudged && !acted && ctx.Err() == nil && (firstTurnPreamble(agentCtx.Messages) || class == TaskClassWork && workStoppedWithoutQuestion(agentCtx.Messages)) {
 			nudged = true
 			agentCtx.Messages = append(agentCtx.Messages, firstTurnNudgeGuidance())
 			checkpoint(false)
@@ -1089,6 +1087,17 @@ func firstTurnPreamble(msgs agentcore.MessageList) bool {
 		return false
 	}
 	return hasIntentMarker(text)
+}
+
+// workStoppedWithoutQuestion gives a classified work request one bounded chance
+// to act, while leaving explicit questions to the user alone.
+func workStoppedWithoutQuestion(msgs agentcore.MessageList) bool {
+	last := agentcore.LastAssistantOf(msgs)
+	if last == nil || last.StopReason != agentcore.StopReasonEndTurn {
+		return false
+	}
+	text := strings.TrimSpace(agentcore.ContentToText(last.Content))
+	return text != "" && !strings.ContainsAny(text, "?？")
 }
 
 // intentMarkers are the phrasings that announce an action instead of reporting

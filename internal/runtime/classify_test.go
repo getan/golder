@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/agenttool"
 )
 
 func TestParseTaskClass(t *testing.T) {
@@ -40,6 +41,8 @@ func TestFirstUserTextSkipsSyntheticMessages(t *testing.T) {
 		// A reminder/continuation this program wrote to itself.
 		agentcore.UserMessage{RoleField: agentcore.RoleUser,
 			Content: agentcore.ContentList{agentcore.NewTextContent("Your todo list has unfinished items.")}},
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, InputID: "old-input",
+			Content: agentcore.ContentList{agentcore.NewTextContent("old request")}},
 		// The real submission.
 		agentcore.UserMessage{RoleField: agentcore.RoleUser, InputID: "input-1",
 			Content: agentcore.ContentList{agentcore.NewTextContent("fix the cache bug")}},
@@ -137,6 +140,43 @@ func TestWorkClassKeepsFirstTurnNudge(t *testing.T) {
 	}
 	if nudges != 1 {
 		t.Fatalf("nudged %d times, want 1", nudges)
+	}
+}
+
+func TestWorkClassNudgesWithoutIntentMarker(t *testing.T) {
+	stubClassifier(t, "WORK", nil)
+	p := &fauxProvider{turns: []fauxTurn{textTurn("好的。"), textTurn("Done.")}}
+	cfg := newFauxRunCfg(p)
+	cfg.FirstTurnNudge, cfg.ClassifyTasks = true, true
+	collectStream(t, agentLoop(context.Background(), workRequest("fix the config"), cfg))
+	if p.callCount() != 2 {
+		t.Fatalf("got %d calls, want one bounded continuation", p.callCount())
+	}
+}
+
+func TestWorkClassLeavesQuestionAlone(t *testing.T) {
+	stubClassifier(t, "WORK", nil)
+	p := &fauxProvider{turns: []fauxTurn{textTurn("Which database should I use?")}}
+	cfg := newFauxRunCfg(p)
+	cfg.FirstTurnNudge, cfg.ClassifyTasks = true, true
+	collectStream(t, agentLoop(context.Background(), workRequest("fix the config"), cfg))
+	if p.callCount() != 1 {
+		t.Fatalf("question triggered a continuation: %d calls", p.callCount())
+	}
+}
+
+func TestAnswerClassificationDoesNotOverrideNewTodo(t *testing.T) {
+	stubClassifier(t, "ANSWER", nil)
+	store := agenttool.NewTodoStore()
+	p := &fauxProvider{turns: []fauxTurn{
+		planTurn("t1", `[{"content":"step","status":"in_progress"}]`),
+		textTurn("Continue."),
+	}}
+	cfg := todoRun(t, p, store)
+	cfg.ClassifyTasks = true
+	collectStream(t, agentLoop(context.Background(), workRequest("do this"), cfg))
+	if p.callCount() != 2+unfinishedContinueMax {
+		t.Fatalf("open todo did not trigger bounded continuations: %d", p.callCount())
 	}
 }
 

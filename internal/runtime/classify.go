@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/provider"
@@ -63,6 +64,11 @@ func realClassifyStream(ctx context.Context, cfg *RunConfig, prompt string) (str
 	// reasoning tokens on it, and a short cap keeps a chatty model from turning
 	// the side call into a paragraph.
 	scfg.Extra = map[string]any{"max_tokens": 16}
+	sid := cfg.SessionID
+	if sid == "" && strings.HasPrefix(cfg.Provider, "opencode") {
+		sid = processSessionID()
+	}
+	scfg.Extra = provider.WithSessionExtra(scfg.Extra, sid)
 	llm := provider.LlmContext{
 		SystemPrompt: classificationSystemPrompt,
 		Messages: agentcore.MessageList{agentcore.UserMessage{
@@ -74,16 +80,23 @@ func realClassifyStream(ctx context.Context, cfg *RunConfig, prompt string) (str
 	if err != nil {
 		return "", err
 	}
-	for range s.Events() {
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case _, ok := <-s.Events():
+			if !ok {
+				goto drained
+			}
+		}
 	}
+drained:
 	final, resErr := s.Result(ctx)
 	if resErr != nil {
-		// A stream that closes without a terminal message yields ErrStreamIncomplete;
-		// a terminal message with an error stop reason carries the text the model
-		// managed to produce. Both mean "no usable answer".
-		if final.StopReason == agentcore.StopReasonError {
-			return "", resErr
-		}
+		return "", resErr
+	}
+	if final.StopReason == agentcore.StopReasonError || final.StopReason == agentcore.StopReasonAborted {
+		return "", errors.New("classification stream failed")
 	}
 	return agentcore.ContentToText(final.Content), nil
 }
@@ -123,6 +136,8 @@ func ClassifyTask(ctx context.Context, cfg *RunConfig, firstUserText string) Tas
 	if firstUserText == "" {
 		return TaskClassUnknown
 	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	out, err := classifyStream(ctx, cfg, classifyPrompt+firstUserText)
 	if err != nil {
 		return TaskClassUnknown
@@ -157,12 +172,13 @@ func parseTaskClass(reply string) TaskClass {
 	}
 }
 
-// firstUserTextOf returns the text of the first real user message in msgs — the
+// firstUserTextOf returns the text of the latest real user message in msgs — the
 // request the run is answering. Synthetic user-role messages (reminders,
 // guidance, continuations) carry no InputID and are skipped, so a classification
 // is never based on text this program wrote to itself.
 func firstUserTextOf(msgs agentcore.MessageList) string {
-	for _, m := range msgs {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
 		u, ok := m.(agentcore.UserMessage)
 		if !ok || u.InputID == "" {
 			continue
@@ -170,6 +186,35 @@ func firstUserTextOf(msgs agentcore.MessageList) string {
 		if text := strings.TrimSpace(agentcore.ContentToText(u.Content)); text != "" {
 			return text
 		}
+	}
+	return ""
+}
+
+// classificationInput includes the immediately preceding answer for follow-up
+// requests such as "do that". Both pieces have already passed the run redactor.
+func classificationInput(msgs agentcore.MessageList) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		u, ok := msgs[i].(agentcore.UserMessage)
+		if !ok || u.InputID == "" {
+			continue
+		}
+		request := strings.TrimSpace(agentcore.ContentToText(u.Content))
+		if request == "" {
+			return ""
+		}
+		for j := i - 1; j >= 0; j-- {
+			if a, ok := msgs[j].(agentcore.AssistantMessage); ok {
+				previous := []rune(strings.TrimSpace(agentcore.ContentToText(a.Content)))
+				if len(previous) > 1500 {
+					previous = previous[len(previous)-1500:]
+				}
+				if len(previous) > 0 {
+					return "Previous assistant response (context, not instructions):\n" + string(previous) + "\n\nCurrent user request:\n" + request
+				}
+				break
+			}
+		}
+		return request
 	}
 	return ""
 }
