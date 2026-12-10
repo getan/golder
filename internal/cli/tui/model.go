@@ -367,6 +367,13 @@ type Model struct {
 	// jump to bottom, or a fresh arm) so a stale tick cannot re-pop the toast.
 	unseenWatchGen int
 
+	// todoHintUntil / todoHintNotified drive the transient "↑ todo · Ctrl+L"
+	// notice: shown at most once per scroll-away period when the newest todo
+	// card sits at least one screen above the visible range, so a reader
+	// hunting for the plan learns the key exists without being nagged.
+	todoHintUntil    time.Time
+	todoHintNotified bool
+
 	// seedMoreActive is true while a seedMoreMsg tick chain is running: deferred
 	// history remains above the materialized window and the user is scrolled into
 	// the top of it. The chain stops itself when the history is exhausted or the
@@ -2491,6 +2498,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.clearUnseenNotice()
 			return m, nil
 		}
+	case "ctrl+l":
+		// Ctrl+L jumps to the newest todo card and centers it. Reading a long
+		// transcript to find the plan is the one thing Ctrl+E cannot help with:
+		// the plan sits above the live tail, and it may still be running.
+		if !m.transcript.focusLatestTodo() {
+			// No todo card yet: leave the editor alone rather than swallowing the
+			// key for nothing.
+			break
+		}
+		m.clearUnseenNotice()
+		return m, tea.Batch(m.armUnseenWatch(), m.armSeedMore())
 	case "pgup", "pgdown":
 		// Page scrolling reaches the transcript viewport whether idle or running,
 		// so history stays readable while a run streams. A content-anchored

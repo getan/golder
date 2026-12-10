@@ -618,6 +618,103 @@ func (t *transcript) jumpToBottom() {
 	t.vp.GotoBottom()
 }
 
+// latestTodoBlock returns the block index and card of the newest todo card, or
+// ok=false when the transcript holds none. todo renders as its own card (it is
+// not an exploration tool), so a plain backward scan is exact.
+func (t transcript) latestTodoBlock() (int, *toolCard, bool) {
+	for i := len(t.blocks) - 1; i >= 0; i-- {
+		if c := t.blocks[i].card; c != nil && c.name == "todo" {
+			return i, c, true
+		}
+	}
+	return 0, nil, false
+}
+
+// focusLatestTodo scrolls the newest todo card to the vertical middle of the
+// viewport and clears stick-to-bottom, so the plan stays in view while the run
+// keeps streaming below it. Deferred history above the materialized window is
+// rendered first; a todo card is normally near the tail, so that costs at most a
+// chunk or two. It reports false when there is no todo card at all.
+func (t *transcript) focusLatestTodo() bool {
+	idx, card, ok := t.latestTodoBlock()
+	if !ok {
+		return false
+	}
+	t.materializeThrough(idx)
+	t.follow = false
+	t.reflow()
+	span, ok := t.cardSpans[card]
+	if !ok {
+		return false
+	}
+	t.centerSpan(span)
+	return true
+}
+
+// materializeThrough renders deferred history until block idx is inside the
+// materialized window. It is bounded by the chunks materializeChunk returns:
+// each call makes progress, and the target is the newest todo card.
+func (t *transcript) materializeThrough(idx int) {
+	for t.matStart > idx {
+		deadline := time.Now().Add(lazySeedBudget)
+		if t.materializeChunk(deadline) == 0 {
+			return
+		}
+	}
+}
+
+// centerSpan scrolls so the line range [first,last] sits in the middle of the
+// viewport, clamped to the scrollable range. The span indexes the content built
+// by the last reflow, so callers lay out first.
+func (t *transcript) centerSpan(span [2]int) {
+	h := t.vp.Height()
+	if h <= 0 {
+		return
+	}
+	total := t.vp.TotalLineCount()
+	mid := (span[0] + span[1]) / 2
+	off := mid - h/2
+	if max := total - h; off > max {
+		off = max
+	}
+	if off < 0 {
+		off = 0
+	}
+	t.vp.SetYOffset(off)
+	// A focus jump is a deliberate position, not a request to resume following.
+	// syncFollow would re-arm follow whenever the card sits near the tail, which
+	// is exactly the case where the next streamed line would push it away again.
+	t.follow = false
+	t.extendSeed()
+}
+
+// todoSpan returns the rendered line range of the newest todo card in the last
+// layout. ok=false means no todo card has been rendered yet.
+func (t transcript) todoSpan() (span [2]int, ok bool) {
+	_, card, found := t.latestTodoBlock()
+	if !found {
+		return span, false
+	}
+	span, ok = t.cardSpans[card]
+	return span, ok
+}
+
+// todoFarAbove reports whether the newest todo card lies at least one viewport
+// above the visible range: the case where finding it by scrolling is genuinely
+// expensive and the hint is worth showing. A card on screen or within the next
+// screen below is left alone.
+func (t transcript) todoFarAbove() bool {
+	span, ok := t.todoSpan()
+	if !ok {
+		return false
+	}
+	h := t.vp.Height()
+	if h <= 0 || t.follow {
+		return false
+	}
+	return span[1] < t.vp.YOffset()-h
+}
+
 // scrollToRow positions the viewport so the scrollbar thumb aligns with the
 // given viewport row y (0-based). It is the inverse of the thumb-position math
 // in scrollbar(): pressing or dragging on row y maps that row to the matching
