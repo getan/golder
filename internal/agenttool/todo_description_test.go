@@ -15,7 +15,7 @@ func TestTodoDescriptionPinsFirstCall(t *testing.T) {
 	for _, want := range []string{
 		"FIRST tool call",
 		"same message as the one- or two-sentence plan",
-		"Skip this tool for trivial single-step requests",
+		"If no tools are needed, answer directly without calling todo",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("todo description is missing %q: %s", want, desc)

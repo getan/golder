@@ -145,21 +145,9 @@ type RunConfig struct {
 	// that want it set it explicitly (see cli/run.NewConfig).
 	FirstTurnNudge bool
 
-	// ClassifyTasks, when true, asks the side model once at run start whether the
-	// request is an ANSWER (text only) or WORK (needs tools). The answer never
-	// reaches the person and never appears as a turn; it only decides whether the
-	// early-stop guards apply.
-	//
-	// The guards exist for one failure: a model that announces work and stops
-	// before doing it. They must not fire for a request that was only ever meant
-	// to be answered — a question answered in one paragraph is complete, and
-	// nudging it buys a pointless extra turn. Guessing that from the answer's
-	// length or wording was the earlier approach; this replaces the guess at its
-	// source.
-	//
-	// On any classifier failure the class stays Unknown and the guards behave
-	// exactly as before, which is the safe direction for a coding agent.
-	ClassifyTasks bool
+	// RequireInitialTodo gates local tool execution until this run successfully
+	// creates a non-empty todo list. Text-only answers remain unaffected.
+	RequireInitialTodo bool
 
 	// OnStop, when set, is consulted right before the run would end naturally (no
 	// tool calls and no follow-up messages). Returning a decision with Block=true
@@ -301,14 +289,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// once before the run records its start index; every later append goes
 	// through the same helpers below.
 	agentCtx.Messages = redactMessages(redact.SeamUserPrompt, agentCtx.Messages)
-	// Decide once, before the first turn, whether this run is allowed to end
-	// after a text answer. The side call never becomes a message the person sees
-	// and never enters agentCtx.Messages: it only sets the class used by the
-	// early-stop guards below.
-	class := TaskClassUnknown
-	if cfg.ClassifyTasks {
-		class = ClassifyTask(ctx, &cfg, classificationInput(agentCtx.Messages))
-	}
 
 	// Adopt or create the run's budget state and publish it into the run
 	// context: the tools and the budget reminder read it back, so every surface
@@ -436,6 +416,14 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// outer pass, so a second settle ends the run normally.
 	acted := false
 	nudged := false
+	// The list must be newly accepted in this run, not an old resumed list.
+	needFirstTodo := false
+	if cfg.RequireInitialTodo && cfg.Batch.Registry != nil {
+		tool, ok := cfg.Batch.Registry.Get("todo")
+		_, needFirstTodo = tool.(*agenttool.TodoTool)
+		needFirstTodo = ok && needFirstTodo
+	}
+	todoGateRefusals := 0
 
 	for { // outer loop: pending / follow-up messages
 		// stalls counts consecutive turns that produced nothing the person can
@@ -461,6 +449,17 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			}
 
 			lcfg := cfg.LoopConfig
+			if needFirstTodo {
+				inner := lcfg.TransformContext
+				lcfg.TransformContext = func(ctx context.Context, msgs agentcore.MessageList) agentcore.MessageList {
+					if inner != nil {
+						msgs = inner(ctx, msgs)
+					}
+					out := append(agentcore.MessageList(nil), msgs...)
+					return append(out, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(
+						"If this request can be answered without tools, answer directly. Otherwise briefly explain your approach and call todo first, alone; after it succeeds, use the other tools. Ask first if a decision or authorization is needed."))}})
+				}
+			}
 			sid := cfg.SessionID
 			if sid == "" && strings.HasPrefix(lcfg.Provider, "opencode") {
 				sid = processSessionID()
@@ -503,6 +502,28 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 
 			calls := toAgentToolCalls(assistant.ToolCalls())
 			server := serverToolCalls(assistant.ToolCalls())
+			// Local calls are not dispatched until a standalone todo call succeeds.
+			// Hosted calls have already run at the provider and cannot be gated here.
+			if needFirstTodo && len(calls) > 0 && !isInitialTodo(calls) {
+				todoGateRefusals++
+				results := make([]agentcore.ToolResultMessage, 0, len(calls))
+				for _, call := range calls {
+					result := agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: call.ID, ToolName: call.Name, IsError: true,
+						Content: agentcore.ContentList{agentcore.NewTextContent("Not executed: call todo alone first with a non-empty task list. Then retry this tool. If you can answer without tools, answer directly.")}}
+					results = append(results, result)
+					agentCtx.Messages = append(agentCtx.Messages, result)
+				}
+				checkpoint(false)
+				if err := emit(agentcore.TurnEndEvent{Message: assistant, ToolResults: results}); err != nil {
+					finish()
+					return
+				}
+				if todoGateRefusals >= 2 || afterTurn(ctx, agentCtx, &cfg, true, emit, tel) {
+					finish()
+					return
+				}
+				continue
+			}
 			if len(calls) > 0 || len(server) > 0 {
 				acted = true
 			}
@@ -653,6 +674,17 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			if len(calls) > 0 {
 				toolResults, allTerminate = agenttool.ExecuteToolCalls(toolCtx, cfg.Batch, calls, emitFrom)
 			}
+			if needFirstTodo && len(calls) == 1 && calls[0].Name == "todo" && len(toolResults) == 1 && !toolResults[0].IsError {
+				if tool, ok := cfg.Batch.Registry.Get("todo"); ok {
+					if todo, ok := tool.(*agenttool.TodoTool); ok && todo.Store != nil && len(todo.Store.Snapshot()) > 0 {
+						needFirstTodo = false
+					}
+				}
+			}
+			if needFirstTodo && len(calls) == 1 && calls[0].Name == "todo" {
+				// Invalid or refused todo calls must not create an infinite retry loop.
+				todoGateRefusals++
+			}
 			for i := range toolResults {
 				if r := redact.Default(); r != nil {
 					if m, ok := r.Message(redact.SeamToolOutput, toolResults[i]).(agentcore.ToolResultMessage); ok {
@@ -665,6 +697,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			// tool batch does not discard its output.
 			checkpoint(false)
 			if err := emit(agentcore.TurnEndEvent{Message: assistant, ToolResults: toolResults}); err != nil {
+				finish()
+				return
+			}
+			if needFirstTodo && todoGateRefusals >= 2 {
 				finish()
 				return
 			}
@@ -707,12 +743,14 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				continue // outer loop: keep the run alive
 			}
 		}
-		// A run classified ANSWER has done its job when it replied in text; nudging
-		// it would buy a pointless extra turn for a one-paragraph answer. Unknown
-		// keeps the historical behavior, which is the safe direction.
-		if cfg.FirstTurnNudge && class != TaskClassAnswer && !nudged && !acted && ctx.Err() == nil && (firstTurnPreamble(agentCtx.Messages) || class == TaskClassWork && workStoppedWithoutQuestion(agentCtx.Messages)) {
+		if cfg.FirstTurnNudge && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
 			nudged = true
-			agentCtx.Messages = append(agentCtx.Messages, firstTurnNudgeGuidance())
+			guidance := firstTurnNudgeGuidance()
+			if needFirstTodo {
+				guidance = agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent(
+					"If this request needs tools, briefly explain the approach and call todo first, alone. If a concrete decision or authorization is needed, ask instead; otherwise answer directly if no tools are needed.")}}
+			}
+			agentCtx.Messages = append(agentCtx.Messages, guidance)
 			checkpoint(false)
 			continue
 		}
@@ -1089,17 +1127,6 @@ func firstTurnPreamble(msgs agentcore.MessageList) bool {
 	return hasIntentMarker(text)
 }
 
-// workStoppedWithoutQuestion gives a classified work request one bounded chance
-// to act, while leaving explicit questions to the user alone.
-func workStoppedWithoutQuestion(msgs agentcore.MessageList) bool {
-	last := agentcore.LastAssistantOf(msgs)
-	if last == nil || last.StopReason != agentcore.StopReasonEndTurn {
-		return false
-	}
-	text := strings.TrimSpace(agentcore.ContentToText(last.Content))
-	return text != "" && !strings.ContainsAny(text, "?？")
-}
-
 // intentMarkers are the phrasings that announce an action instead of reporting
 // one. Matched case-insensitively over the whole short answer.
 var intentMarkers = []string{
@@ -1188,6 +1215,18 @@ func failToolCallsFromTruncatedMessage(agentCtx *agentcore.AgentContext, assista
 		agentCtx.Messages = append(agentCtx.Messages, r)
 	}
 	return results
+}
+
+// isInitialTodo refuses an empty list or a mixed batch before dispatch. A real
+// todo still goes through the normal tool validation and authorization path.
+func isInitialTodo(calls []agentcore.AgentToolCall) bool {
+	if len(calls) != 1 || calls[0].Name != "todo" {
+		return false
+	}
+	var args struct {
+		Todos []json.RawMessage `json:"todos"`
+	}
+	return json.Unmarshal(calls[0].Arguments, &args) == nil && len(args.Todos) > 0
 }
 
 // toAgentToolCalls converts the assistant message's ToolCallContent blocks into

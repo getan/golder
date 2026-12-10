@@ -144,7 +144,7 @@ func TestBuildSystemPromptOpensWithAPlan(t *testing.T) {
 		}
 	}
 	// It belongs near the front: before the todo guide it qualifies.
-	if strings.Index(got, "Open with the plan") > strings.Index(got, "When a task has multiple steps") {
+	if strings.Index(got, "Open with the plan") > strings.Index(got, "When a request needs tools") {
 		t.Error("the plan rule should precede the todo guide")
 	}
 }

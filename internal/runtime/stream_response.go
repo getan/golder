@@ -98,8 +98,7 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 	// There is deliberately no provider-specific prompt rewriting here. A rule
 	// that only applies to one provider makes the prompt depend on routing, so
 	// the same session behaves differently after a /provider switch; the
-	// execution contract belongs in the base prompt, and the run-level task
-	// classification decides whether stopping early is allowed at all.
+	// execution contract belongs in the base prompt and run-level guards.
 	systemPrompt := agentCtx.SystemPrompt
 	if r := redact.Default(); r != nil {
 		systemPrompt = r.Text(redact.SeamSession, "", systemPrompt)

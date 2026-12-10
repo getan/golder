@@ -138,12 +138,12 @@ func (t *TodoTool) Name() string { return "todo" }
 // decision than a distant paragraph, so the "first call, same message as the
 // plan sentence" rule is stated here too.
 func (t *TodoTool) Description() string {
-	return "Plan multi-step work as the FIRST tool call of the task, in the same message " +
+	return "Plan work requiring tools as the FIRST tool call of the task, in the same message " +
 		"as the one- or two-sentence plan. Submit the ENTIRE list every call; it replaces " +
 		"the previous list. Each item has a content string and a status of pending, " +
 		"in_progress, or completed; an item with no status is taken as pending. Keep " +
 		"exactly one item in_progress at a time and mark items completed as soon as they " +
-		"are done. Skip this tool for trivial single-step requests."
+		"are done. If no tools are needed, answer directly without calling todo."
 }
 
 // Schema implements AgentTool.
