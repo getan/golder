@@ -830,6 +830,10 @@ func NewConfig(model, providerName string, thinking agentcore.ThinkingLevel, pro
 		// and end_turn, before any todo list exists to consult (see
 		// runtime.RunConfig.FirstTurnNudge).
 		FirstTurnNudge: true,
+		// Classify the request once, silently, so a question answered in one
+		// paragraph is not nudged as if it were an unfinished task (see
+		// runtime.RunConfig.ClassifyTasks).
+		ClassifyTasks: true,
 	}
 	// Due session-local reminders ride the follow-up seam (issue #565): when the
 	// run is about to settle, the loop consults the scheduler and queues each due

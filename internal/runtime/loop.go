@@ -145,6 +145,22 @@ type RunConfig struct {
 	// that want it set it explicitly (see cli/run.NewConfig).
 	FirstTurnNudge bool
 
+	// ClassifyTasks, when true, asks the side model once at run start whether the
+	// request is an ANSWER (text only) or WORK (needs tools). The answer never
+	// reaches the person and never appears as a turn; it only decides whether the
+	// early-stop guards apply.
+	//
+	// The guards exist for one failure: a model that announces work and stops
+	// before doing it. They must not fire for a request that was only ever meant
+	// to be answered — a question answered in one paragraph is complete, and
+	// nudging it buys a pointless extra turn. Guessing that from the answer's
+	// length or wording was the earlier approach; this replaces the guess at its
+	// source.
+	//
+	// On any classifier failure the class stays Unknown and the guards behave
+	// exactly as before, which is the safe direction for a coding agent.
+	ClassifyTasks bool
+
 	// OnStop, when set, is consulted right before the run would end naturally (no
 	// tool calls and no follow-up messages). Returning a decision with Block=true
 	// keeps the loop running: any Guidance is appended as a user-role message to
@@ -285,6 +301,15 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// once before the run records its start index; every later append goes
 	// through the same helpers below.
 	agentCtx.Messages = redactMessages(redact.SeamUserPrompt, agentCtx.Messages)
+	// Decide once, before the first turn, whether this run is allowed to end
+	// after a text answer. The side call never becomes a message the person sees
+	// and never enters agentCtx.Messages: it only sets the class used by the
+	// early-stop guards below.
+	class := TaskClassUnknown
+	if cfg.ClassifyTasks {
+		class = ClassifyTask(ctx, &cfg, firstUserTextOf(agentCtx.Messages))
+	}
+
 	// Adopt or create the run's budget state and publish it into the run
 	// context: the tools and the budget reminder read it back, so every surface
 	// sees the same live figures. The window and rollover capability follow this
@@ -509,7 +534,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				// not a result. Ask it once more, with a bounded budget so a model
 				// that keeps re-declaring incomplete work cannot loop forever.
 				carryOn := false
-				if stall == 0 && ctx.Err() == nil && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
+				// Same rule as the first-turn nudge: an ANSWER never needs the todo
+				// list, so an open item left over from an earlier WORK turn in the
+				// same session must not drag this run back into it.
+				if stall == 0 && ctx.Err() == nil && class != TaskClassAnswer && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
 					if unfinished < unfinishedContinueMax {
 						unfinished++
 						carryOn = true
@@ -681,7 +709,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				continue // outer loop: keep the run alive
 			}
 		}
-		if cfg.FirstTurnNudge && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
+		// A run classified ANSWER has done its job when it replied in text; nudging
+		// it would buy a pointless extra turn for a one-paragraph answer. Unknown
+		// keeps the historical behavior, which is the safe direction.
+		if cfg.FirstTurnNudge && class != TaskClassAnswer && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
 			nudged = true
 			agentCtx.Messages = append(agentCtx.Messages, firstTurnNudgeGuidance())
 			checkpoint(false)

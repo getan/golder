@@ -152,8 +152,10 @@ const planGuide = "Open with the plan: with your first tool calls of a non-trivi
 	"two sentences what you are going to do and why — the approach, and the files or areas it touches. " +
 	"Not a script of every step, and no narration after that. Then work. The sentence does not wait for " +
 	"a round of its own: write it in the same message as the first tool calls, so the plan costs no " +
-	"extra turn and does not delay the work. If the task takes a todo list, that same message carries " +
-	"the todo call as its first tool call. If the request leaves a real " +
+	"extra turn and does not delay the work. If the task takes a todo list, the sentence comes first " +
+	"and the todo call follows it in that same message — opening with a bare list of tasks reads as " +
+	"abrupt, and the person wants to know what you understood before they see the steps. If the " +
+	"request leaves a real " +
 	"fork in approach — two plausible designs, an ambiguous target, a choice that is costly to undo — " +
 	"ask the one question that decides it before you start, instead of picking for the user and " +
 	"redoing the work later."
@@ -166,9 +168,11 @@ const todoGuide = "When a task has multiple steps or is non-trivial, use the tod
 	"list); each item has a content string and a status of pending, in_progress, or completed. " +
 	"Keep exactly one item in_progress at a time, and mark an item completed as soon as it is " +
 	"done before starting the next. Skip the todo tool for trivial single-step requests. " +
-	"On a multi-step task the todo call is the FIRST tool call you make, and it goes in the " +
-	"same opening message as the plan sentence: the plan text and the todo call are one turn, " +
-	"not two. Do not spend a round on prose and call the todo tool afterwards — the list is " +
+	"On a multi-step task say one or two sentences about the approach first, then make the todo " +
+	"call in that same message: the todo call is the FIRST tool call you make, but it is not the " +
+	"first thing you write. Never send a bare todo list with no sentence — the plan explains the " +
+	"list, and the two belong to one turn, not two. Do not spend a whole round on prose and call " +
+	"the todo tool afterwards either — the list is " +
 	"what makes the remaining steps visible and keeps the run from ending early. Never end a " +
 	"turn by describing the next step — \"I'll now check X\" is a progress report, not a " +
 	"result. Call the tool that does it, or give the final answer."

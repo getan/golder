@@ -743,7 +743,10 @@ func TestCodeSearchGuideForbidsShellFileViewing(t *testing.T) {
 // satisfied the earlier guide never reached the later one, so a multi-step task
 // opened with narration and the todo call landed after unrelated reads.
 //
-// The rule is now one message, two things: the plan sentence and the todo call.
+// The rule is one message with two things in it, in this order: a sentence about
+// the approach, then the todo call. Requiring todo to be the first *thing written*
+// read as abrupt — a bare list of tasks with no explanation — so it is now the
+// first *tool call* rather than the first words of the turn.
 func TestBuildSystemPromptPlanAndTodoShareOneMessage(t *testing.T) {
 	got, err := BuildSystemPrompt(PromptConfig{
 		WorkingDir: "/work/proj",
@@ -754,10 +757,13 @@ func TestBuildSystemPromptPlanAndTodoShareOneMessage(t *testing.T) {
 		t.Fatalf("BuildSystemPrompt: %v", err)
 	}
 	for _, want := range []string{
+		// The plan sentence and the tool calls are one turn.
 		"same message as the first tool calls",
-		"the todo call as its first tool call",
-		"the FIRST tool call you make",
-		"the plan text and the todo call are one turn",
+		// Inside that turn, the sentence comes first and todo is the first tool.
+		"the sentence comes first",
+		"the todo call is the FIRST tool call you make",
+		// A bare list is explicitly discouraged.
+		"Never send a bare todo list with no sentence",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt is missing %q, so the plan/todo contradiction can return:\n%s", want, got)
@@ -783,7 +789,7 @@ func TestBuildSystemPromptTodoGuideFollowsPlanGuide(t *testing.T) {
 		t.Fatalf("BuildSystemPrompt: %v", err)
 	}
 	plan := strings.Index(got, "Open with the plan")
-	todo := strings.Index(got, "the FIRST tool call you make")
+	todo := strings.Index(got, "the todo call is the FIRST tool call you make")
 	if plan < 0 || todo < 0 {
 		t.Fatalf("guides missing: plan=%d todo=%d", plan, todo)
 	}

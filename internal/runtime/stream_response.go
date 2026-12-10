@@ -94,7 +94,13 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 		msgs = cfg.ConvertToLlm(msgs)
 	}
 	// 3. shape the LLM context.
-	systemPrompt := provider.SystemPromptFor(cfg.Provider, agentCtx.SystemPrompt)
+	//
+	// There is deliberately no provider-specific prompt rewriting here. A rule
+	// that only applies to one provider makes the prompt depend on routing, so
+	// the same session behaves differently after a /provider switch; the
+	// execution contract belongs in the base prompt, and the run-level task
+	// classification decides whether stopping early is allowed at all.
+	systemPrompt := agentCtx.SystemPrompt
 	if r := redact.Default(); r != nil {
 		systemPrompt = r.Text(redact.SeamSession, "", systemPrompt)
 	}

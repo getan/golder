@@ -629,6 +629,10 @@ func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
 		// One bounded second chance for a short plan-only answer; see
 		// runtime.RunConfig.FirstTurnNudge.
 		FirstTurnNudge: true,
+		// Classify the request once, silently, so a question answered in one
+		// paragraph is not nudged as if it were an unfinished task (see
+		// runtime.RunConfig.ClassifyTasks).
+		ClassifyTasks: true,
 	}
 	run.InstallExtensions(&cfg, s.extensions, s.prompt)
 	// The session's gates and the per-turn hook seams, from the one assembly

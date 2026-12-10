@@ -658,6 +658,10 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 		// One bounded second chance for a short plan-only answer; see
 		// runtime.RunConfig.FirstTurnNudge.
 		FirstTurnNudge: true,
+		// Classify the request once, silently, so a question answered in one
+		// paragraph is not nudged as if it were an unfinished task (see
+		// runtime.RunConfig.ClassifyTasks).
+		ClassifyTasks: true,
 		PersistCompaction: func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
 			return cli.PersistCompaction(deps, before, summary)
 		},
