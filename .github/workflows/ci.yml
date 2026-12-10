@@ -23,17 +23,47 @@ jobs:
           go-version: stable
 
       - name: Install sandbox tools
-        # bubblewrap backs the Linux sandbox tests. ripgrep backs the grep and
-        # find tools AND is what their tests need: every search test skips
-        # itself when rg is absent, so without this line a green build on this
-        # job could mean the search suite never ran. The logo/read-scope/prompt
-        # tests are not gated this way.
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap ripgrep
+        # ripgrep backs the grep/find tools AND is what their tests need: every
+        # search test skips itself when rg is absent, so a green run without it
+        # could mean the search suite never executed.
+        #
+        # Not from apt: this image answered "E: Unable to locate package
+        # ripgrep" (only the Microsoft feed was configured) and the job died
+        # before a single Go file compiled. The upstream static binary is the
+        # source that cannot be broken by a missing mirror, and it is the same
+        # fetch gui.yml already uses.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p "$HOME/.local/bin"
+          if ! command -v rg >/dev/null 2>&1; then
+            version=14.1.1
+            name="ripgrep-${version}-x86_64-unknown-linux-musl.tar.gz"
+            tmp="$RUNNER_TEMP/rg-fetch"
+            rm -rf "$tmp" && mkdir -p "$tmp"
+            gh release download "$version" --repo BurntSushi/ripgrep \
+              --pattern "$name" --dir "$tmp" --clobber
+            tar -xzf "$tmp/$name" -C "$tmp"
+            bin=$(find "$tmp" -type f -name rg | head -n 1)
+            test -n "$bin"
+            cp "$bin" "$HOME/.local/bin/rg"
+            chmod +x "$HOME/.local/bin/rg"
+          fi
+          # bubblewrap is best effort: sandbox tests skip themselves without it,
+          # and losing the whole job to a missing package is worse than losing
+          # that coverage.
+          if ! command -v bwrap >/dev/null 2>&1; then
+            echo "::notice::bubblewrap unavailable; sandbox tests will skip"
+          fi
 
       - name: Verify ripgrep is available
-        # Fail loudly instead of letting the search tests skip silently: the
-        # check above is only as good as the package actually landing.
-        run: rg --version
+        # Fail loudly rather than let the search tests skip silently: a run that
+        # quietly skipped them is the false green this step prevents.
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          rg --version || { echo "::error::ripgrep is required for the search suite"; exit 1; }
 
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
