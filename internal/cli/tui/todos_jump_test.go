@@ -98,37 +98,68 @@ func TestCtrlLWithoutTodoIsNoOp(t *testing.T) {
 	}
 }
 
-// TestTodoHintOnlyWhenFarAbove pins the corner hint: it appears only when the
-// newest todo card is at least one screen above the view, at most once per
-// scroll-away period, and never while pinned to the bottom.
+// TestTodoHintOnlyWhenFarAbove pins the corner hint: it stays away while the
+// plan is visible or merely one screen up, appears once the card is genuinely
+// out of reach (todoHintScreens), and does not re-pop on the next heartbeat.
 func TestTodoHintOnlyWhenFarAbove(t *testing.T) {
 	m := todoJumpFixture(t, 3, 120)
 	if m.todoHintVisible() {
 		t.Fatal("hint must not show while pinned to the bottom")
 	}
-	// Scrolled up but still within a screen of the card: no hint.
 	m.transcript.follow = false
 	span, _ := m.transcript.todoSpan()
-	m.transcript.vp.SetYOffset(span[0] + 2)
+	// One screen above the card is still a wheel flick away: no hint.
+	m.transcript.vp.SetYOffset(span[0] + m.transcript.vp.Height())
 	if m.transcript.todoFarAbove() {
-		t.Fatal("a card within the same screen is not far above")
+		t.Fatal("a card one screen above is not far enough")
 	}
-	// Scroll far past it, then run one watch tick.
-	m.transcript.vp.SetYOffset(m.transcript.vp.TotalLineCount() - 1)
+	// Two screens up is the threshold.
+	m.transcript.vp.SetYOffset(span[0] + 2*m.transcript.vp.Height())
+	if got := m.transcript.todoScreensAbove(); got < todoHintScreens {
+		t.Fatalf("two screens above measured as %d screens", got)
+	}
+	if !m.transcript.todoFarAbove() {
+		t.Fatal("a card two screens above should be far above")
+	}
 	m = apply(t, m, unseenWatchMsg{gen: m.unseenWatchGen})
 	if !m.todoHintVisible() {
-		t.Fatal("a card at least a screen above should raise the hint")
+		t.Fatal("a card two screens above should raise the hint")
 	}
 	block := stripANSI(m.toastBlock())
 	if !strings.Contains(block, "Ctrl+L") {
 		t.Fatalf("hint does not name the key: %q", block)
 	}
-	// The hint is one-shot per scroll-away period: clear it and tick again.
+	// Not on the very next heartbeat: the repeat interval is measured in tens
+	// of seconds, and 250ms later is not one of them.
 	m.todoHintUntil = time.Time{}
-	m.unseenNotified = false
+	m.todoHintNotifiedAt = time.Now()
 	m = apply(t, m, unseenWatchMsg{gen: m.unseenWatchGen})
 	if !m.todoHintUntil.IsZero() {
-		t.Fatal("the hint must not re-pop in the same scroll-away period")
+		t.Fatal("the hint must not re-pop before its repeat interval elapses")
+	}
+}
+
+// TestTodoHintRepeatTightensWithDistance pins the schedule: no hint below the
+// threshold, then progressively shorter waits as the plan falls further behind.
+// The rule is "frequency by need", not a fixed nag.
+func TestTodoHintRepeatTightensWithDistance(t *testing.T) {
+	below := todoHintIntervalFor(todoHintScreens - 1)
+	if below != 0 {
+		t.Fatalf("below the threshold the interval must be 0, got %s", below)
+	}
+	var prev time.Duration
+	for screens := todoHintScreens; screens <= 20; screens++ {
+		got := todoHintIntervalFor(screens)
+		if got <= 0 {
+			t.Fatalf("%d screens above produced no interval", screens)
+		}
+		if prev != 0 && got > prev {
+			t.Fatalf("interval grew with distance: %d screens -> %s, previous %s", screens, got, prev)
+		}
+		prev = got
+	}
+	if todoHintIntervalFor(20) >= todoHintIntervalFor(todoHintScreens) {
+		t.Fatal("far away must repeat more often than just past the threshold")
 	}
 }
 
@@ -146,5 +177,12 @@ func TestTodoHintHidesOnJump(t *testing.T) {
 	m = next.(Model)
 	if m.todoHintVisible() || m.transcript.todoFarAbove() {
 		t.Fatal("after Ctrl+L the card is on screen, so the hint must be gone")
+	}
+	// Returning to the bottom also resets the repeat clock, so a fresh
+	// scroll-away shows the hint immediately rather than waiting out an old
+	// interval.
+	m.clearUnseenNotice()
+	if !m.todoHintNotifiedAt.IsZero() {
+		t.Fatal("clearing the notice must reset the repeat clock")
 	}
 }

@@ -179,7 +179,85 @@ func renderStyledMarkdown(src string, width int) string {
 	if width > 0 {
 		trimmed = ansi.Hardwrap(trimmed, width, false)
 	}
+	// glamour only breaks prose at spaces, so a paragraph with no spaces in it
+	// — Chinese, most visibly — is emitted as ONE line carrying one SGR run. The
+	// Hardwrap above then cuts it at the column, and every row after the first
+	// begins with no style at all: it renders in the terminal default (white)
+	// while the row above keeps the paragraph color. That is the "second line
+	// went white" report, and it is why only unindented rows looked wrong —
+	// list items and quotes are laid out by glamour's own block machinery, which
+	// re-emits the style on each row it produces.
+	//
+	// Make every line self-contained instead: re-open the carried SGR at the
+	// line start and reset at its end, so slicing the string into viewport rows
+	// can never lose a style that lived only on a previous line.
+	trimmed = sealANSILines(trimmed)
 	// Link against the URLs still intact in src: glamour and Hardwrap may have
 	// split one URL across lines, and a fragment alone is a truncated target.
 	return linkifyOSC8FromSource(trimmed, src)
+}
+
+// sealANSILines makes every line of an ANSI-styled string self-contained: the
+// SGR attributes active at a line's start are re-emitted there, and a reset
+// closes the line. Later per-line processing (truncation, selection painting,
+// viewport slicing) then cannot drop a style that lived only on a previous
+// line. Blank lines are left untouched — a bare escape on an empty row is
+// invisible but bloats the buffer the transcript keeps for every block.
+func sealANSILines(s string) string {
+	if !strings.Contains(s, "\x1b[") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	start := make([]string, len(lines))
+	style := ""
+	for i, line := range lines {
+		start[i] = style
+		style = advanceSGR(line, style)
+	}
+	var out strings.Builder
+	out.Grow(len(s) + len(lines)*8)
+	for i, line := range lines {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		if strings.TrimSpace(line) == "" {
+			out.WriteString(line)
+			continue
+		}
+		out.WriteString(start[i])
+		out.WriteString(line)
+		// The line may open a style of its own without closing it; the carried
+		// prefix is not the only source of stray attributes.
+		if advanceSGR(line, start[i]) != "" {
+			out.WriteString(ansi.ResetStyle)
+		}
+	}
+	return out.String()
+}
+
+// advanceSGR returns the SGR state after one line, starting from state. Only
+// CSI ... m sequences matter here: they are what glamour and chroma emit for
+// text attributes. A reset (bare "m" or "0m") clears the state; any other
+// sequence is appended, which is equivalent to replaying them in order.
+func advanceSGR(line, state string) string {
+	for i := 0; i < len(line); i++ {
+		if line[i] != 0x1b || i+1 >= len(line) || line[i+1] != '[' {
+			continue
+		}
+		j := i + 2
+		for j < len(line) && (line[j] >= '0' && line[j] <= '9' || line[j] == ';' || line[j] == ':') {
+			j++
+		}
+		if j >= len(line) || line[j] != 'm' {
+			continue
+		}
+		params := line[i+2 : j]
+		if params == "" || params == "0" {
+			state = ""
+		} else {
+			state += line[i : j+1]
+		}
+		i = j
+	}
+	return state
 }

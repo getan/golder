@@ -699,20 +699,39 @@ func (t transcript) todoSpan() (span [2]int, ok bool) {
 	return span, ok
 }
 
-// todoFarAbove reports whether the newest todo card lies at least one viewport
-// above the visible range: the case where finding it by scrolling is genuinely
-// expensive and the hint is worth showing. A card on screen or within the next
-// screen below is left alone.
-func (t transcript) todoFarAbove() bool {
+// todoHintScreens is how many full screens the newest todo card must sit above
+// the view before the Ctrl+L hint is worth showing. The hint is not decoration:
+// it exists for the moment the plan has scrolled genuinely out of reach. Two
+// screens is the floor — a card one screen up is a single flick of the wheel —
+// and the repeat rate tightens only as the gap grows past that floor, so a
+// reader who stays near the plan is not nagged.
+const todoHintScreens = 2
+
+// todoScreensAbove reports how many full viewport heights the newest todo card
+// sits above the top of the visible range, or 0 when any part of the card is on
+// screen, the view is pinned to the bottom, or there is no card yet. The card's
+// first line is the reference: "the plan is three screens up" means its heading
+// is three screens away, which is how a reader judges the distance.
+func (t transcript) todoScreensAbove() int {
 	span, ok := t.todoSpan()
 	if !ok {
-		return false
+		return 0
 	}
 	h := t.vp.Height()
 	if h <= 0 || t.follow {
-		return false
+		return 0
 	}
-	return span[1] < t.vp.YOffset()-h
+	gap := t.vp.YOffset() - span[0]
+	if gap <= 0 {
+		return 0
+	}
+	return gap / h
+}
+
+// todoFarAbove reports whether the card is far enough above that reaching it by
+// scrolling is real work (see todoHintScreens).
+func (t transcript) todoFarAbove() bool {
+	return t.todoScreensAbove() >= todoHintScreens
 }
 
 // scrollToRow positions the viewport so the scrollbar thumb aligns with the

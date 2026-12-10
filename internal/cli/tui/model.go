@@ -367,12 +367,13 @@ type Model struct {
 	// jump to bottom, or a fresh arm) so a stale tick cannot re-pop the toast.
 	unseenWatchGen int
 
-	// todoHintUntil / todoHintNotified drive the transient "↑ todo · Ctrl+L"
-	// notice: shown at most once per scroll-away period when the newest todo
-	// card sits at least one screen above the visible range, so a reader
-	// hunting for the plan learns the key exists without being nagged.
-	todoHintUntil    time.Time
-	todoHintNotified bool
+	// todoHintUntil / todoHintNotifiedAt drive the transient
+	// "↑ todo is above · Ctrl+L" notice. It appears once the newest todo card
+	// sits at least todoHintScreens screens above the view, then repeats on an
+	// interval that tightens with distance (todoHintIntervalFor): the farther
+	// the plan has scrolled away, the more often the key is worth naming.
+	todoHintUntil      time.Time
+	todoHintNotifiedAt time.Time
 
 	// seedMoreActive is true while a seedMoreMsg tick chain is running: deferred
 	// history remains above the materialized window and the user is scrolled into

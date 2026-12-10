@@ -29,11 +29,34 @@ const unseenWatchInterval = 250 * time.Millisecond
 // unseenToastTTL is how long the toast stays on screen once popped.
 const unseenToastTTL = 3 * time.Second
 
-// todoHintTTL is how long the "todo is above · Ctrl+L" hint stays on screen.
-// The unseen notice is driven by a watch chain because it reacts to content
-// arriving; this hint reacts to a scroll position, so a plain deadline and one
-// expiry tick are enough.
-const todoHintTTL = 3 * time.Second
+// todoHintTTL matches unseenToastTTL: the two notices share the same corner, so
+// a fixed, familiar dwell time reads as one kind of transient message. The key
+// to discoverability is how often the hint returns (todoHintRepeat), not how
+// long each showing lingers.
+const todoHintTTL = unseenToastTTL
+
+// todoHintIntervalFor returns how long to wait between showings of the Ctrl+L
+// hint when the plan sits the given number of screens above the view. Zero means
+// "not far enough, do not show": the hint answers a real problem (the plan is
+// out of reach), not a schedule. Past the threshold the interval tightens with
+// distance — two to three screens away is a slow reminder, while ten screens up
+// in a long run is the moment the key actually needs to be in front of the
+// reader — and every other toast (the unseen notice) still wins the corner
+// while it lives.
+func todoHintIntervalFor(screens int) time.Duration {
+	switch {
+	case screens < todoHintScreens:
+		return 0
+	case screens < 3:
+		return 90 * time.Second
+	case screens < 6:
+		return 45 * time.Second
+	case screens < 12:
+		return 20 * time.Second
+	default:
+		return 10 * time.Second
+	}
+}
 
 // unseenWatchMsg is one heartbeat of the unseen-content watch. gen lets a
 // superseded chain (cleared notice, jump to bottom, fresh arm) drop its ticks.
@@ -64,7 +87,7 @@ func (m *Model) clearUnseenNotice() {
 	m.unseenToastUntil = time.Time{}
 	m.unseenNotified = false
 	m.todoHintUntil = time.Time{}
-	m.todoHintNotified = false
+	m.todoHintNotifiedAt = time.Time{}
 	if m.unseenWatchActive {
 		m.unseenWatchActive = false
 		m.unseenWatchGen++
@@ -91,13 +114,17 @@ func (m *Model) stepUnseenWatch(msg unseenWatchMsg) tea.Cmd {
 		m.unseenToastUntil = time.Time{}
 	}
 	// The todo hint answers the other question a scrolled-up reader has: where
-	// did the plan go? It pops once per scroll-away period, only when the card
-	// is really out of reach (one full screen above the view).
-	if m.transcript.todoFarAbove() && !m.todoHintNotified {
-		m.todoHintNotified = true
-		m.todoHintUntil = time.Now().Add(todoHintTTL)
+	// did the plan go? It appears the first moment the card is genuinely out of
+	// reach, then repeats on an interval that shrinks as the gap grows. The
+	// repeat clock lives in todoHintNotifiedAt; a jump or a return to the bottom
+	// clears it, so the first showing after a fresh scroll-away is immediate.
+	now := time.Now()
+	if interval := todoHintIntervalFor(m.transcript.todoScreensAbove()); interval > 0 &&
+		(m.todoHintNotifiedAt.IsZero() || now.Sub(m.todoHintNotifiedAt) >= interval) {
+		m.todoHintNotifiedAt = now
+		m.todoHintUntil = now.Add(todoHintTTL)
 	}
-	if !m.todoHintUntil.IsZero() && !time.Now().Before(m.todoHintUntil) {
+	if !m.todoHintUntil.IsZero() && !now.Before(m.todoHintUntil) {
 		m.todoHintUntil = time.Time{}
 	}
 	return unseenWatchTick(m.unseenWatchGen)
@@ -137,7 +164,7 @@ func (m Model) toastBlock() string {
 		return m.theme.Toast.Render(fmt.Sprintf(" ↓ %d new %s · Ctrl+E to jump ", n, word))
 	}
 	if m.todoHintVisible() {
-		return m.theme.Toast.Render(" ↑ todo · Ctrl+L to jump ")
+		return m.theme.Toast.Render(" ↑ todo is above · Ctrl+L to jump ")
 	}
 	return ""
 }
