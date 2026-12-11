@@ -178,6 +178,7 @@ workspace daemon（后台常驻，拥有 pane）
 - **比 codex-cli 更容易定制**：纯 Go，单语言、单二进制，没有 Node/Python 运行时；加一个工具、一个 provider 或一条审批规则，都在同一个 `go build` 里完成。
 - **常驻内存约 50–100 MB**：同类里的第一梯队，长时间挂着跑也不占机器。
 - **扩展不必改核心**：`/extensions` 统一管理声明式 CLI 工具、标准 MCP 服务、旧 RPC 插件和 Skills；来源显式信任，工具调用仍经过同一审批门。详见 [扩展指南](docs/extensions-usage.md)。
+- **第三方客户端放在独立仓库**：[`golder-extras`](https://github.com/getan/golder-extras) 收录以普通 MCP 来源接入的可选程序：`golder-netease`（全屏网易云音乐播放器，支持我喜欢的音乐、漫游、搜索和播放队列）与 `golder-telegram`。它们不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装；`golder-netease connect` 一条命令即可完成注册。
 
 <table>
 <tr>

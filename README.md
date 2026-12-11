@@ -172,6 +172,7 @@ workspace daemon (persistent, owns the panes)
 - **Easier to customize than codex-cli.** Pure Go: one language, one binary, no Node/Python runtime. A new tool, provider or approval rule is one `go build` away.
 - **~50–100 MB resident.** Top tier for this class of agent, so it can stay open all day.
 - **Extensible without changing the core.** `/extensions` manages declarative CLI tools, standard MCP services, legacy RPC plugins and Skills. Sources are explicitly trusted, and tool calls still pass through the same approval gate. See [the extension guide](docs/extensions-usage.md).
+- **Third-party clients live in their own repository.** [`golder-extras`](https://github.com/getan/golder-extras) holds optional programs that register as ordinary MCP sources: `golder-netease` (a full-screen NetEase Cloud Music player with liked songs, personal FM/漫游, search and the play queue) and `golder-telegram`. Neither ships with Golder, appears in its first-party extension list, or is installed by it; `golder-netease connect` registers the player in one command.
 
 <table>
 <tr>
