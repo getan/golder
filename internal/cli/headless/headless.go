@@ -89,6 +89,10 @@ func Run(ctx context.Context, p RunParams, out, errOut io.Writer) int {
 	}
 	run.ConfigureMemoryScopes(env.Tools, env.Cwd, hs.header.ID)
 	runCfg := run.NewConfig(p.Model, env.ProviderName, thinking, env.Provider, creds, run.ToolRegistry(env.Tools), run.TodoReminders(env.Tools), env.Schedule, env.Budget)
+	// One-shot runs are the user's own top-level task, so a local tool must wait
+	// for the first todo. NewConfig stays neutral: manager workers and sub-agents
+	// reuse it and have their own task protocol (see RequireInitialTodo).
+	runCfg.RequireInitialTodo = true
 	run.InstallExtensions(&runCfg, env.Extensions, env.Prompt)
 	// Resolve the window from the models.dev catalog when it knows the model,
 	// falling back to the REPL/TUI default. This keeps auto-compaction, the

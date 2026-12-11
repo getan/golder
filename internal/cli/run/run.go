@@ -829,8 +829,7 @@ func NewConfig(model, providerName string, thinking agentcore.ThinkingLevel, pro
 		// it settles: several providers answer a multi-step request with a plan
 		// and end_turn, before any todo list exists to consult (see
 		// runtime.RunConfig.FirstTurnNudge).
-		FirstTurnNudge:     true,
-		RequireInitialTodo: true,
+		FirstTurnNudge: true,
 	}
 	// Due session-local reminders ride the follow-up seam (issue #565): when the
 	// run is about to settle, the loop consults the scheduler and queues each due
