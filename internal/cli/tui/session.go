@@ -75,7 +75,11 @@ type runSession struct {
 	computerEnabled bool
 	reminders       *runtime.ReminderRegistry
 	schedule        *agenttool.Schedule
-	creds           *provider.CredentialStore
+	// wake is the session's single scheduler wake timer. Model is a value that
+	// Update copies, so a timer owned there would be duplicated on every
+	// keystroke; this pointer lives for exactly as long as the session.
+	wake  *scheduleWake
+	creds *provider.CredentialStore
 	// snap is the shared file-snapshot recorder backing /rewind (nil when the
 	// file tools are disabled). Each completed turn commits a restore point so
 	// /rewind can roll files and the conversation back together.
@@ -445,6 +449,11 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		// one. The session id goes with it so a restored pane comes back on the
 		// same conversation; see hostStart.
 		host: hostcompat.OpenSession(hostcompat.Options{ErrLog: hostLogWriter(opts)}),
+	}
+	if s.schedule != nil {
+		// One timer per session. It is bound to Program.Send and armed by Run
+		// once the program exists; arming here would fire into no consumer.
+		s.wake = newScheduleWake(s.schedule)
 	}
 	if opts.Manager != nil {
 		s.managerPrompt = opts.SysPrompt

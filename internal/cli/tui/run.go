@@ -140,6 +140,14 @@ func Run(opts Options) (runErr error) {
 	// trace.program already supplied a timing output option.
 	programOpts = append(programOpts, tea.WithOutput(output))
 	p := tea.NewProgram(model, programOpts...)
+	// The scheduler's one wake timer delivers through the program, not through
+	// a run channel: a reminder that comes due while the session is idle has no
+	// run to drain it, and Program.Send is the only seam valid in both states.
+	if s.wake != nil {
+		s.wake.bind(func(msg tea.Msg) { p.Send(msg) })
+		defer s.wake.Close()
+		s.wake.Arm()
+	}
 	trace.event("program constructed")
 	trace.event("program begin")
 	_, err = p.Run()

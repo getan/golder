@@ -1087,10 +1087,21 @@ func (m Model) Init() tea.Cmd {
 // Ctrl+D).
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
-	if model, ok := next.(Model); ok {
-		model.publishMobileSnapshot()
+	model, ok := next.(Model)
+	if !ok {
+		return next, cmd
 	}
-	return next, cmd
+	// A due reminder is an ordinary user turn. Delivery happens here rather
+	// than in update's switch because it starts a run and replaces the model.
+	if _, isWake := msg.(scheduleWakeMsg); isWake {
+		next, cmd = model.handleScheduleWake()
+		model, _ = next.(Model)
+	}
+	// Every message that can leave the session idle re-arms the one timer, so
+	// a new settle exit cannot silently forget scheduled reminders.
+	model.rearmScheduleWakeAfter(msg)
+	model.publishMobileSnapshot()
+	return model, cmd
 }
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
