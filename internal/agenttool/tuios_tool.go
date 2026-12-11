@@ -152,7 +152,7 @@ const tuiosControlSchema = `{
     "expect":{"type":"string","description":"For run: return as soon as pane output matches this RE2 regex."},
     "name":{"type":"string","description":"For new: pane name; for rename: new pane name."},
     "cwd":{"type":"string","description":"For new: pane cwd; defaults to the golder workspace."},
-    "workspace":{"type":"integer","minimum":1,"description":"For new: workspace; omit for current."},
+    "workspace":{"type":"integer","minimum":1,"description":"For new: workspace; omit for the agent's own workspace."},
     "width":{"type":"integer","minimum":1,"description":"For resize: columns."},
     "height":{"type":"integer","minimum":1,"description":"For resize: rows."},
     "follow":{"type":"boolean","description":"For move: switch to the target workspace."},
@@ -898,10 +898,6 @@ func (t *TuiosTool) newWindow(ctx context.Context, a tuiosArgs) (agentcore.Agent
 	if cwd == "" {
 		cwd = t.cwd
 	}
-	focus := !t.Control.TaskOwned
-	if a.Focus != nil {
-		focus = *a.Focus
-	}
 	closeOnExit := false
 	if a.CloseOnExit != nil {
 		closeOnExit = *a.CloseOnExit
@@ -918,10 +914,26 @@ func (t *TuiosTool) newWindow(ctx context.Context, a tuiosArgs) (agentcore.Agent
 			return tuiosError(errors.New("argv entries must not contain control characters")), nil
 		}
 	}
-	res, err := t.Control.launch(ctx, c, tuiosctl.NewWindowParams{
+	focus := !t.Control.TaskOwned
+	if a.Focus != nil {
+		focus = *a.Focus
+	}
+	params := tuiosctl.NewWindowParams{
 		Name: a.Name, Cwd: cwd, Workspace: a.Workspace, Command: a.Argv,
 		Focus: focus, CloseOnExit: closeOnExit, KeepOpen: keepOpen,
-	}, a.Network == "on", false, false)
+	}
+	// An owned helper belongs in the workspace holding this agent's own pane,
+	// regardless of which workspace the person happens to be looking at. An
+	// explicit workspace still wins; the guard resolves the location afresh so
+	// a moved agent pane is followed on the next creation.
+	if a.Workspace == 0 && tuiosctl.FromEnv().PaneID != "" {
+		workspace, err := c.CallerWorkspace(ctx)
+		if err != nil {
+			return tuiosError(err), nil
+		}
+		params.Workspace = workspace
+	}
+	res, err := t.Control.launch(ctx, c, params, a.Network == "on", false, false)
 	if err != nil {
 		return tuiosError(err), nil
 	}

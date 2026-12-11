@@ -106,7 +106,7 @@ func (f *tuiosFake) result(verb string, params map[string]any) any {
 		return map[string]any{
 			"type": "window_list", "total": 2, "focused_window_id": "w1",
 			"windows": []map[string]any{
-				{"window_id": "w1", "display_name": "golder", "focused": true},
+				{"window_id": "w1", "display_name": "golder", "focused": true, "workspace": 1},
 				{"window_id": "w2", "display_name": "build", "focused": false, "workspace": 2},
 			},
 		}
@@ -307,6 +307,64 @@ func TestTuiosNewKeepsArgvPaneForFailureInspection(t *testing.T) {
 	if err != nil || !res.IsError || !strings.Contains(agentcore.ContentToText(res.Content), "cannot both be true") {
 		t.Fatalf("conflicting lifecycle flags = %+v, %v", res, err)
 	}
+}
+
+// A new pane belongs in the workspace holding golder's own pane, not the one
+// the person happens to be viewing. An explicit workspace still overrides it.
+func TestTuiosNewFollowsAgentWorkspaceNotFocus(t *testing.T) {
+	f, sock := startTuiosFake(t)
+	useTuiosFake(t, sock)
+	f.answer = func(verb string, p map[string]any) any {
+		switch verb {
+		case "list-windows":
+			return map[string]any{
+				"type": "window_list", "total": 2,
+				"current_workspace": 7, "focused_window_id": "user",
+				"windows": []map[string]any{
+					{"window_id": "w1", "workspace": 3},
+					{"window_id": "user", "workspace": 7, "focused": true},
+				},
+			}
+		case "new-window":
+			return map[string]any{"window_id": "new"}
+		}
+		return map[string]any{"type": "ok"}
+	}
+	tool := newTuiosTool(t, true)
+
+	if res, err := tool.Execute(context.Background(), "1",
+		json.RawMessage(`{"action":"new","argv":["/bin/sh"],"focus":false}`), nil); err != nil || res.IsError {
+		t.Fatalf("new failed: %v %s", err, agentcore.ContentToText(res.Content))
+	}
+	if got := lastNewWindowWorkspace(t, f); got != 3 {
+		t.Fatalf("new pane workspace = %d, want the agent workspace 3", got)
+	}
+
+	f.mu.Lock()
+	f.verbs = nil
+	f.params = nil
+	f.mu.Unlock()
+	if res, err := tool.Execute(context.Background(), "1",
+		json.RawMessage(`{"action":"new","argv":["/bin/sh"],"workspace":5,"focus":false}`), nil); err != nil || res.IsError {
+		t.Fatalf("explicit workspace failed: %v %s", err, agentcore.ContentToText(res.Content))
+	}
+	if got := lastNewWindowWorkspace(t, f); got != 5 {
+		t.Fatalf("explicit workspace = %d, want 5", got)
+	}
+}
+
+func lastNewWindowWorkspace(t *testing.T, f *tuiosFake) int {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.verbs) - 1; i >= 0; i-- {
+		if f.verbs[i] == "new-window" {
+			got, _ := f.params[i]["workspace"].(float64)
+			return int(got)
+		}
+	}
+	t.Fatal("new-window was not called")
+	return 0
 }
 
 func TestTuiosMoveResizeRename(t *testing.T) {

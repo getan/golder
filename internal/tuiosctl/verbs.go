@@ -135,18 +135,32 @@ func (c *Client) NewWindowInCallerWorkspace(ctx context.Context, p NewWindowPara
 	if c.opts.PaneID == "" {
 		return NewWindowResult{}, errors.New("cannot locate caller workspace: no agent pane id")
 	}
+	workspace, err := c.CallerWorkspace(ctx)
+	if err != nil {
+		return NewWindowResult{}, err
+	}
+	p.Workspace = workspace
+	p.Focus = false // opening a helper must not steal focus back
+	return c.NewWindow(ctx, p)
+}
+
+// CallerWorkspace returns the workspace holding this client's own pane. It
+// never falls back to the focused workspace: a person browsing another
+// workspace is not a reason to create an agent helper there.
+func (c *Client) CallerWorkspace(ctx context.Context) (int, error) {
+	if c.opts.PaneID == "" {
+		return 0, errors.New("cannot locate caller workspace: no agent pane id")
+	}
 	list, err := c.ListWindows(ctx)
 	if err != nil {
-		return NewWindowResult{}, fmt.Errorf("locate agent pane workspace: %w", err)
+		return 0, fmt.Errorf("locate agent pane workspace: %w", err)
 	}
 	for _, window := range list.Windows {
 		if window.WindowID == c.opts.PaneID && window.Workspace > 0 {
-			p.Workspace = window.Workspace
-			p.Focus = false // opening a helper must not steal focus back
-			return c.NewWindow(ctx, p)
+			return window.Workspace, nil
 		}
 	}
-	return NewWindowResult{}, fmt.Errorf("agent pane %q has no known workspace; refusing to use the focused workspace", c.opts.PaneID)
+	return 0, fmt.Errorf("agent pane %q has no known workspace; refusing to use the focused workspace", c.opts.PaneID)
 }
 
 func missingParam(err error, param string) bool {
