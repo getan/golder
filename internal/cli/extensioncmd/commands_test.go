@@ -61,6 +61,31 @@ func TestHTTPConfigRequiresNoConnectionAndJSONIsClean(t *testing.T) {
 	}
 }
 
+// TestMCPAddStateDirPersistsForDaemonExtensions covers a real gap: extensions
+// that keep a login and a Unix socket need the persistent HOME that state_dir
+// provides (and the short path it implies under $GOLDER_HOME). `mcp add` had
+// no way to request it, so such extensions fell back to a throwaway HOME.
+func TestMCPAddStateDirPersistsForDaemonExtensions(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	var out, errs bytes.Buffer
+	if code := Run("mcp", []string{"add", "player", "--transport", "stdio", "--state-dir", "--", "/definitely/missing/player", "mcp"}, strings.NewReader(""), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	c, err := extensions.LoadConfig(extensions.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.MCP.Servers["player"].StateDir {
+		t.Fatalf("state_dir was not saved: %+v", c.MCP.Servers["player"])
+	}
+
+	out.Reset()
+	errs.Reset()
+	if code := Run("mcp", []string{"add", "remote", "--transport", "http", "--state-dir", "--url", "https://example.invalid/mcp"}, strings.NewReader(""), &out, &errs); code == 0 {
+		t.Fatal("state_dir accepted for an http source")
+	}
+}
+
 func TestExtensionsListLeavesSkillsToSkills(t *testing.T) {
 	t.Setenv("GOLDER_HOME", t.TempDir())
 	m, err := extensions.New(extensions.Options{})

@@ -184,6 +184,21 @@ func processEnv(c SourceConfig, home string) ([]string, error) {
 	return provider.ScrubEnv(os.Environ(), allow), nil
 }
 
+// newExtensionHome creates the throwaway HOME for one extension launch.
+//
+// The HOME must stay short: extensions commonly keep a Unix socket under it
+// (a local player daemon, for example), and sun_path is capped at 104 bytes
+// on macOS and 108 on Linux. os.TempDir() is /var/folders/<...>/T on macOS,
+// where a descriptive "golder-extension-*" name alone pushed such sockets
+// over the limit. /tmp keeps the HOME short; MkdirTemp still makes it
+// owner-only and unpredictable.
+func newExtensionHome() (string, error) {
+	if dir, err := os.MkdirTemp("/tmp", "gx-*"); err == nil {
+		return dir, nil
+	}
+	return os.MkdirTemp("", "gx-*")
+}
+
 func prepareCommand(ctx context.Context, c SourceConfig, cwd string, argv []string, logs io.Writer) (*exec.Cmd, func(), error) {
 	if len(argv) == 0 {
 		return nil, nil, errors.New("missing executable")
@@ -192,7 +207,7 @@ func prepareCommand(ctx context.Context, c SourceConfig, cwd string, argv []stri
 	if e != nil {
 		return nil, nil, errors.New("extension executable not found")
 	}
-	tmp, e := os.MkdirTemp("", "golder-extension-*")
+	tmp, e := newExtensionHome()
 	if e != nil {
 		return nil, nil, e
 	}
