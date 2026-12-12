@@ -166,7 +166,16 @@ func (r *SeatbeltRunner) writeCallProfile(policy CallPolicy) (string, error) {
 		}
 		metaRule = fmt.Sprintf("(allow file-read-metadata %s)\n", strings.Join(quoted, " "))
 	}
-	network := "(deny network*)"
+	// Network is about egress, not about local IPC. "(deny network*)" also
+	// covers AF_UNIX, so an extension that talks to its own daemon over a
+	// socket under its HOME failed with EPERM and reported it as "no running
+	// daemon". Leaving Unix sockets open costs nothing: they are bounded by the
+	// file rules above, which already confine the extension to its own state
+	// and to the directories this policy allows. IP traffic stays denied.
+	network := "(deny network*)\n" +
+		"(allow network-outbound network-bind)\n" +
+		"(deny network-outbound (remote ip \"*:*\"))\n" +
+		"(deny network-bind (local ip \"*:*\"))"
 	if policy.Network {
 		network = "(allow network*)"
 	}
