@@ -126,7 +126,7 @@ func TestDrainStreamResetsPerTurn(t *testing.T) {
 	turns := 0
 	_, err := DrainStream(ctx, stream, StreamHandler{
 		OnText:    func(d string) { b.WriteString(d) },
-		OnTurnEnd: func(agentcore.AssistantMessage, []agentcore.ToolResultMessage, TurnStall) { turns++ },
+		OnTurnEnd: func(agentcore.AssistantMessage, []agentcore.ToolResultMessage) { turns++ },
 	})
 	if err != nil {
 		t.Fatalf("DrainStream: %v", err)
@@ -153,7 +153,7 @@ func TestDrainStreamOnTurnEndResults(t *testing.T) {
 
 	var gotResults int
 	_, err := DrainStream(ctx, stream, StreamHandler{
-		OnTurnEnd: func(_ agentcore.AssistantMessage, rs []agentcore.ToolResultMessage, _ TurnStall) {
+		OnTurnEnd: func(_ agentcore.AssistantMessage, rs []agentcore.ToolResultMessage) {
 			gotResults = len(rs)
 		},
 	})

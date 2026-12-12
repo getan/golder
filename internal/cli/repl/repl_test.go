@@ -582,12 +582,10 @@ func (p *reasoningOnlyProvider) StreamCompletion(ctx context.Context, req provid
 	return s, nil
 }
 
-// TestREPLNotesReasoningOnlyTurn: a model that keeps ending its turn with
-// reasoning and nothing else no longer stops the run silently. The loop asks it
-// to carry on, up to its budget, and the REPL says which attempt it is on — so
-// the person can tell "it stalled and is retrying" from "it finished" — and
-// says so when the budget runs out. It is not a protocol mismatch, so it must
-// not send anyone hunting for a --model/--base-url mistake.
+// TestREPLNotesReasoningOnlyTurn: a turn that is reasoning and nothing else ends
+// the run, and the REPL says so rather than going quiet. There is no automatic
+// retry: the note tells the person to send another message. It is not a protocol
+// mismatch, so it must not send anyone hunting for a --model/--base-url mistake.
 func TestREPLNotesReasoningOnlyTurn(t *testing.T) {
 	p := &reasoningOnlyProvider{}
 	deps, _ := newTestDeps(t, p)
@@ -597,17 +595,14 @@ func TestREPLNotesReasoningOnlyTurn(t *testing.T) {
 		t.Fatalf("runREPL: %v", err)
 	}
 	got := out.String()
-	if !strings.Contains(got, "carrying on automatically (attempt 1 of 2)") {
-		t.Errorf("the first stall must say the run is carrying on, out=%q", got)
-	}
-	if !strings.Contains(got, "stopping here") {
-		t.Errorf("a model that never answers must end with a stated reason, out=%q", got)
+	if !strings.Contains(got, "reasoning only") {
+		t.Errorf("a reasoning-only turn must be named, out=%q", got)
 	}
 	if strings.Contains(got, "empty response from the model") {
 		t.Errorf("reasoning-only turn got the empty-response note, out=%q", got)
 	}
-	if p.calls != 3 {
-		t.Errorf("provider called %d times, want 3 (one turn plus the two-continuation budget)", p.calls)
+	if p.calls != 1 {
+		t.Errorf("provider called %d times, want 1: a reasoning-only turn is not retried automatically", p.calls)
 	}
 }
 

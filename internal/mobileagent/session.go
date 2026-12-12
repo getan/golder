@@ -412,7 +412,7 @@ func (s *Session) run(ctx context.Context, runID string) {
 				})
 			}
 		},
-		OnTurnEnd: func(agentcore.AssistantMessage, []agentcore.ToolResultMessage, runtime.TurnStall) {
+		OnTurnEnd: func(agentcore.AssistantMessage, []agentcore.ToolResultMessage) {
 			thinkingPrinted = 0
 		},
 	})

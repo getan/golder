@@ -83,9 +83,9 @@ func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime
 		OnText: func(delta string) {
 			ch <- textDeltaMsg{delta: delta}
 		},
-		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage, stall runtime.TurnStall) {
+		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage) {
 			accountOutput(msg)
-			ch <- turnEndMsg{msg: msg, results: results, stall: stall}
+			ch <- turnEndMsg{msg: msg, results: results}
 		},
 		OnEvent: func(ev agentcore.AgentEvent) {
 			// Deliver SessionEnd/PreCompact hook events first, then translate into

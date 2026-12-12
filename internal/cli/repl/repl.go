@@ -745,7 +745,7 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 		OnText: func(delta string) {
 			reply.WriteString(delta)
 		},
-		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage, stall runtime.TurnStall) {
+		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage) {
 			flushReply()
 			for _, c := range msg.ToolCalls() {
 				fmt.Fprintf(out, "  %s %s\n", ui.Colorize(ui.Enabled(), ui.Green, "→ tool:"), ui.ToolCallLabel(c))
@@ -773,18 +773,13 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 				interruptNoticePrinted = true
 			default:
 				// A turn that ends cleanly (end_turn) but produces nothing the
-				// person can act on has three shapes and they need different
-				// words. A stall comes first: the model reasoned without answering
-				// and the loop is already carrying on, so the line says that
-				// rather than telling the person to do it. Failing that, no
-				// content at all means the endpoint accepted the request but sent
-				// back nothing usable (e.g. a 200 whose body was not in the wire
-				// format this protocol expects), and reasoning with nothing else
-				// means the loop stopped after its continuation budget.
-				switch {
-				case stall.Count > 0:
-					fmt.Fprintln(out, runtime.StallNote(stall))
-				case len(results) == 0 && !msg.HasVisibleOutput():
+				// person can act on has two shapes and they need different words.
+				// No content at all means the endpoint accepted the request but
+				// sent back nothing usable (e.g. a 200 whose body was not in the
+				// wire format this protocol expects); reasoning with nothing else
+				// is a model that never turned its thinking into an answer, and
+				// the run ended there.
+				if len(results) == 0 && !msg.HasVisibleOutput() {
 					note := ui.Colorize(ui.Enabled(), ui.Yellow, "note:")
 					if msg.HasThinking() {
 						fmt.Fprintf(out, "%s the model ended this turn with reasoning only — "+

@@ -23,7 +23,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.10.0
 	github.com/getan/kitty-browse v0.2.19
-	github.com/getan/tuios-mini v0.10.47
+	github.com/getan/tuios-mini v0.10.48
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
 	github.com/mmonterroca/docxgo/v2 v2.16.0
@@ -43,6 +43,7 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.55.0
 	mvdan.cc/sh/v3 v3.14.1
+	tuios.dev/vt v0.2.0
 )
 
 require (
@@ -137,7 +138,6 @@ require (
 	tuios.dev/progstatus v0.1.0 // indirect
 	tuios.dev/shot v0.2.0 // indirect
 	tuios.dev/swatch v0.1.0 // indirect
-	tuios.dev/vt v0.2.0
 )
 
 // One input decoder for the workspace client, agent TUI and embedded browser.

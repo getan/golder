@@ -663,7 +663,7 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 			}
 			upsertAssistant(assistantText + delta)
 		},
-		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage, stall runtime.TurnStall) {
+		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage) {
 			if text := agentcore.ContentToText(msg.Content); text != "" {
 				upsertAssistant(text)
 			}
@@ -683,9 +683,7 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 			case agentcore.StopReasonAborted:
 				c.addNotice("Interrupted.", false)
 			default:
-				if stall.Count > 0 {
-					c.addNotice(runtime.StallNote(stall), false)
-				} else if len(results) == 0 && !msg.HasVisibleOutput() && assistantText == "" {
+				if len(results) == 0 && !msg.HasVisibleOutput() && assistantText == "" {
 					c.addNotice("The model ended this turn with no answer and no tool call.", true)
 				}
 			}

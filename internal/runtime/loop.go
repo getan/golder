@@ -385,32 +385,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		observeBudget(cfg.Budget, agentCtx)
 	}
 
-	// A stall is usually a model that spent its whole response reasoning. Asking
-	// it again at the same (often "max") effort tends to reproduce the same
-	// reasoning-only turn, which is exactly the opencode-go / deepseek loop.
-	// Lower the effort for the continuation and restore the user's level as soon
-	// as the model acts or answers, so this is a recovery step, not a settings
-	// change.
-	originalThinking := cfg.ThinkingLevel
-	stallThinkingLow := false
-	lowerThinkingForStall := func() {
-		if stallThinkingLow {
-			return
-		}
-		if cfg.ThinkingLevel == "" || cfg.ThinkingLevel == agentcore.ThinkingOff || cfg.ThinkingLevel == agentcore.ThinkingMinimal {
-			return
-		}
-		stallThinkingLow = true
-		cfg.ThinkingLevel = agentcore.ThinkingMinimal
-	}
-	restoreThinking := func() {
-		if !stallThinkingLow {
-			return
-		}
-		cfg.ThinkingLevel = originalThinking
-		stallThinkingLow = false
-	}
-
 	// acted records whether this run ever asked for a tool (local or hosted).
 	// nudged makes the first-turn nudge one-shot for the whole run, not one per
 	// outer pass, so a second settle ends the run normally.
@@ -426,15 +400,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	todoGateRefusals := 0
 
 	for { // outer loop: pending / follow-up messages
-		// stalls counts consecutive turns that produced nothing the person can
-		// act on (no visible text, no tool call, reasoning only). It is the state
-		// behind stallContinueMax: a model that ends a turn that way has not
-		// finished the work, and the loop asks it to carry on rather than ending
-		// the run on a silent turn. It is per pass of the outer loop — each pass
-		// begins with new material for the model (a user message, a steering
-		// message, or the OnStop guidance), and a fresh nudge deserves a fresh
-		// budget — while "consecutive" is measured across the inner loop's turns.
-		stalls := 0
 		// unfinished counts consecutive settled turns that ended while the model's
 		// own todo list still had an open item. It is reset by a turn that makes
 		// progress (text plus a tool call) or by anything else resuming the loop.
@@ -528,27 +493,11 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				acted = true
 			}
 			if len(calls) == 0 && len(server) == 0 {
-				// A turn that produced nothing the person can act on did not answer
-				// anything: reasoning alone is not output (HasVisibleOutput), and the
-				// shape is a model that spent its whole response thinking and then
-				// stopped. The loop used to treat that as a natural end, so the run
-				// simply stopped — the person saw the last tool card and nothing
-				// else, with no error to explain it. Now the model is asked to carry
-				// on, up to stallContinueMax times; after that the run stops with the
-				// reason said out loud rather than in silence.
-				stall := 0
-				if assistant.HasThinking() && !assistant.HasVisibleOutput() && ctx.Err() == nil {
-					stalls++
-					stall = stalls
-					if stalls <= stallContinueMax {
-						agentCtx.Messages = append(agentCtx.Messages, stallContinuation())
-						checkpoint(false)
-						lowerThinkingForStall()
-					}
-				} else {
-					stalls = 0
-					restoreThinking()
-				}
+				// A reasoning-only turn is a finished turn that said nothing: the
+				// run ends here and each front-end names it. It is not continued —
+				// a retry at the same effort reproduces the same silent turn, and
+				// one clear note serves the person better than automatic retries.
+				//
 				// Visible prose and no tool call is normally a finished answer.
 				// It is not finished when the model's own todo list still has an
 				// open item: "I'll check the config next" is a progress report,
@@ -556,52 +505,41 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				// that keeps re-declaring incomplete work cannot loop forever.
 				carryOn := false
 				// A todo declared in this run is stronger evidence than the classifier.
-				if stall == 0 && ctx.Err() == nil && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
+				if ctx.Err() == nil && cfg.UnfinishedWork != nil && cfg.UnfinishedWork() {
 					if unfinished < unfinishedContinueMax {
 						unfinished++
 						carryOn = true
 						agentCtx.Messages = append(agentCtx.Messages, unfinishedWorkContinuation())
 						checkpoint(false)
 					}
-				} else if stall == 0 {
+				} else {
 					unfinished = 0
 				}
 				ev := agentcore.TurnEndEvent{Message: assistant}
 				switch {
-				case stall > 0:
-					// The turn is reported as what it was, with the limit, so every
-					// front-end can say whether the run is carrying on by itself
-					// (Stalled <= StallLimit) or has stopped (Stalled > StallLimit).
-					ev.Stalled, ev.StallLimit = stall, stallContinueMax
 				case carryOn:
-					ev.Stalled, ev.StallLimit = unfinished, unfinishedContinueMax
-				case unfinished > 0:
-					// The continuation budget is spent while the plan is still open.
-					// Report it as stopped rather than ending silently.
-					ev.Stalled, ev.StallLimit = unfinished+1, unfinishedContinueMax
+					// A turn that continues inside this run reports nothing special:
+					// the front-end sees the next turn begin. When the budget is
+					// spent the run simply ends, and the open todo list is what says
+					// the work is unfinished.
 				}
 				if err := emit(ev); err != nil {
 					finish()
 					return
 				}
-				// hadToolExecution is true for a stall on purpose: the continuation
-				// message was just fed back, so this is the same "the model has new
-				// material" boundary at which steering messages are pulled.
-				if afterTurn(ctx, agentCtx, &cfg, stall > 0 || carryOn, emit, tel) {
+				// A continuation message was just fed back, so this is the same
+				// "the model has new material" boundary at which steering messages
+				// are pulled.
+				if afterTurn(ctx, agentCtx, &cfg, carryOn, emit, tel) {
 					finish()
 					return
-				}
-				if stall > 0 && stall <= stallContinueMax {
-					continue // carry on inside this run; the model was asked to finish
 				}
 				if carryOn {
 					continue // the open todo list asked for the next step
 				}
 				break // exit inner loop → consult follow-up messages
 			}
-			stalls = 0 // the model acted: whatever it was stuck on, it is not stuck now
 			unfinished = 0
-			restoreThinking()
 
 			// Inject the run-level emitter into the context so tools (notably the
 			// generic task tool) can retrieve it via ProgressEmitterFromContext and
