@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/tuiosctl"
 )
 
 type ManagerOptions struct {
@@ -37,6 +38,49 @@ type managerPanel struct {
 	notice string
 }
 
+// managerRow is one selectable line in the panel. Most rows are live workers.
+// A task whose worker is gone still needs a person and still needs to be
+// reachable, so it becomes a row of its own — otherwise it is counted in "need
+// attention" while being impossible to select, read, or dismiss.
+type managerRow struct {
+	// Worker is the live worker this row represents, or nil for an orphan task.
+	Worker *manager.WorkerView
+	// TaskID is the task this row acts on, when it has one.
+	TaskID string
+	// Task carries the record behind an orphan row, so rendering and the details
+	// view need no second lookup.
+	Task manager.Task
+}
+
+// managerRows builds the selectable rows: every worker in view order, then every
+// attention task that no worker row already covers.
+func (m Model) managerRows() []managerRow {
+	p := m.managerPanel
+	rows := make([]managerRow, 0, len(p.view.Workers)+len(p.view.Attention))
+	covered := make(map[string]struct{}, len(p.view.Workers))
+	for i := range p.view.Workers {
+		worker := &p.view.Workers[i]
+		rows = append(rows, managerRow{Worker: worker, TaskID: worker.TaskID})
+		if worker.TaskID != "" {
+			covered[worker.TaskID] = struct{}{}
+		}
+	}
+	if m.opts.Manager == nil || m.opts.Manager.Core == nil {
+		return rows
+	}
+	for _, id := range p.view.Attention {
+		if _, ok := covered[id]; ok {
+			continue
+		}
+		task, ok := m.opts.Manager.Core.Task(id)
+		if !ok {
+			continue
+		}
+		rows = append(rows, managerRow{TaskID: id, Task: task})
+	}
+	return rows
+}
+
 type managerRefreshMsg struct {
 	view    manager.WorkspaceView
 	err     error
@@ -48,6 +92,13 @@ type managerReviewMsg struct {
 	text  string
 	err   error
 	key   string
+}
+
+// managerPreviewMsg carries one worker's captured pane output back to the panel.
+type managerPreviewMsg struct {
+	worker string
+	text   string
+	err    error
 }
 
 func managerRefresh(opts *ManagerOptions, scan bool) tea.Cmd {
@@ -134,62 +185,121 @@ func (m Model) updateManager(msg managerRefreshMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(next, review)
 }
 
-func (m *Model) managerKey(key string) bool {
+// managerKey handles one key and reports whether it was consumed, plus any
+// command it started. Previewing a worker's pane needs a command (the capture is
+// a round trip to the workspace daemon), and it must not run inline: blocking the
+// key handler would freeze the whole TUI for the duration of that call.
+func (m *Model) managerKey(key string) (bool, tea.Cmd) {
 	p := &m.managerPanel
 	switch key {
 	case "f6":
 		p.focused = !p.focused
-		return true
+		return true, nil
 	case "f7":
 		if m.opts.Manager.Review != nil {
 			p.disabled = !p.disabled
 		}
-		return true
+		return true, nil
 	}
 	if !p.focused {
-		return false
+		return false, nil
 	}
 	switch key {
 	case "up":
 		p.selected = max(0, p.selected-1)
 	case "down":
-		p.selected = min(max(0, len(p.view.Workers)-1), p.selected+1)
+		p.selected = min(max(0, len(m.managerRows())-1), p.selected+1)
 	case "enter":
 		p.details = !p.details
 	case "space":
 		// Fold the selected worker to one line. With several workers the
 		// expanded blocks are what makes the panel tall, so the fold is per
 		// worker rather than all-or-nothing.
-		p.toggleCollapsed()
+		if rows := m.managerRows(); len(rows) > 0 {
+			p.toggleCollapsed(rows[min(p.selected, len(rows)-1)])
+		}
 	case "esc":
 		p.focused, p.details = false, false
 	case "d":
 		p.dismissSelected(m)
+	case "o":
+		return true, m.previewSelected()
 	default:
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
-// dismissSelected closes the selected worker's current task.
+// previewSelected captures the selected worker's pane so its output can be read
+// without leaving the manager. It returns a command because the capture is a
+// round trip to the workspace daemon: doing it inline would freeze the TUI for
+// the duration of that call.
 //
-// This runs inline rather than through a tea.Cmd because the panel's key handler
-// has no command channel: a dismissal is one local append with no network, so
-// the cost of doing it synchronously is a single short write, and the result can
-// be shown immediately. A refusal is surfaced in notice — a key that silently
-// does nothing when a task cannot be closed reads as broken.
+// Only a live worker has a pane to capture. An orphan row reports that instead
+// of silently doing nothing — its evidence is what the operator wants, and that
+// is on the details block (enter), not here.
+func (m *Model) previewSelected() tea.Cmd {
+	p := &m.managerPanel
+	rows := m.managerRows()
+	if len(rows) == 0 || p.selected >= len(rows) {
+		p.notice = "nothing selected"
+		return nil
+	}
+	row := rows[p.selected]
+	if row.Worker == nil {
+		p.notice = "no worker for this task; press enter for its evidence"
+		return nil
+	}
+	paneID := row.Worker.PaneID
+	if paneID == "" {
+		p.notice = managerWorkerName(*row.Worker) + ": no pane"
+		return nil
+	}
+	if !tuiosctl.Available() {
+		p.notice = "pane preview needs a tuios workspace"
+		return nil
+	}
+	name := managerWorkerName(*row.Worker)
+	p.notice = "capturing " + name + "…"
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		client, err := tuiosctl.Dial(ctx, tuiosctl.FromEnv())
+		if err != nil {
+			return managerPreviewMsg{worker: name, err: err}
+		}
+		defer client.Close()
+		capture, err := client.CapturePane(ctx, paneID, "visible", 40, false)
+		if err != nil {
+			return managerPreviewMsg{worker: name, err: err}
+		}
+		return managerPreviewMsg{worker: name, text: capture.Content}
+	}
+}
+
+// dismissSelected closes the selected row's task.
+//
+// This runs inline because a dismissal is one local append with no network: the
+// cost is a single short write, and the result can be shown immediately. A
+// refusal is surfaced in notice — a key that silently does nothing when a task
+// cannot be closed reads as broken.
 func (p *managerPanel) dismissSelected(m *Model) {
-	if len(p.view.Workers) == 0 || p.selected >= len(p.view.Workers) {
-		p.notice = "no worker selected"
+	rows := m.managerRows()
+	if len(rows) == 0 || p.selected >= len(rows) {
+		p.notice = "nothing selected"
 		return
 	}
-	row := p.view.Workers[p.selected]
+	row := rows[p.selected]
 	// Report the row's own state before the core guard: a worker with no task is
 	// a no-op whatever the manager's state is, and "no task" is the actionable
 	// message. Mentioning an unrelated problem first would send the operator
 	// looking in the wrong place.
 	if row.TaskID == "" {
-		p.notice = row.Name + ": no task"
+		name := "worker"
+		if row.Worker != nil {
+			name = managerWorkerName(*row.Worker)
+		}
+		p.notice = name + ": no task"
 		return
 	}
 	if m.opts.Manager == nil || m.opts.Manager.Core == nil {
@@ -208,14 +318,19 @@ func (p *managerPanel) dismissSelected(m *Model) {
 	p.selected = min(p.selected, max(0, len(p.view.Workers)-1))
 }
 
-// toggleCollapsed flips one worker's fold state. The map is created on first
-// use so an untouched panel needs no initialization and every worker starts
-// expanded, which is the state that shows what it is doing.
-func (p *managerPanel) toggleCollapsed() {
-	if p.selected >= len(p.view.Workers) {
+// toggleCollapsed flips the selected row's fold state. The map is created on
+// first use so an untouched panel needs no initialization and every worker
+// starts expanded, which is the state that shows what it is doing.
+//
+// It takes the row rather than indexing the worker slice: the selection can now
+// land on an orphan task row, whose index is past the end of that slice.
+func (p *managerPanel) toggleCollapsed(row managerRow) {
+	if row.Worker == nil {
+		// An orphan row has no process to fold away; folding would hide the only
+		// thing it exists to show.
 		return
 	}
-	id := p.view.Workers[p.selected].ID
+	id := row.Worker.ID
 	if p.collapsed[id] {
 		delete(p.collapsed, id)
 		return
@@ -257,10 +372,11 @@ func (m Model) managerLines(width int) []string {
 	// Only quote the dismiss key while it would do something. CanDismissTask is
 	// the same predicate the action applies, so the hint cannot promise an action
 	// the action itself would refuse.
+	rows := m.managerRows()
 	canDismiss := false
-	if p.focused && len(p.view.Workers) > 0 && m.opts.Manager.Core != nil {
-		selected := min(p.selected, len(p.view.Workers)-1)
-		if id := p.view.Workers[selected].TaskID; id != "" {
+	if p.focused && len(rows) > 0 && m.opts.Manager.Core != nil {
+		selected := min(p.selected, len(rows)-1)
+		if id := rows[selected].TaskID; id != "" {
 			canDismiss = m.opts.Manager.Core.CanDismissTask(id)
 		}
 	}
@@ -270,13 +386,13 @@ func (m Model) managerLines(width int) []string {
 	if p.notice != "" {
 		lines = append(lines, "· "+p.notice)
 	}
-	if len(p.view.Workers) == 0 {
+	if len(rows) == 0 {
 		lines = append(lines, "No workers discovered")
 		return lines
 	}
 	if !p.focused {
-		selected := min(p.selected, len(p.view.Workers)-1)
-		lines = append(lines, managerWorkerLines(m.theme, "> ", p.view.Workers[selected])...)
+		selected := min(p.selected, len(rows)-1)
+		lines = append(lines, m.managerRowLines("> ", rows[selected])...)
 	} else {
 		// An expanded worker costs up to three lines and a folded one a single
 		// line, so the visible window is measured in lines rather than workers:
@@ -285,14 +401,14 @@ func (m Model) managerLines(width int) []string {
 		budget := max(expandedLines, m.height/3)
 		// The selection can outlive the worker it pointed at: a refresh may drop
 		// entries while the panel keeps its index.
-		selected := min(p.selected, len(p.view.Workers)-1)
+		selected := min(p.selected, len(rows)-1)
 		start := selected
-		for start > 0 && budget-managerWorkerCost(p, p.view.Workers[start-1]) >= expandedLines {
+		for start > 0 && budget-m.managerRowCost(rows[start-1]) >= expandedLines {
 			start--
-			budget -= managerWorkerCost(p, p.view.Workers[start])
+			budget -= m.managerRowCost(rows[start])
 		}
-		for i := start; i < len(p.view.Workers); i++ {
-			cost := managerWorkerCost(p, p.view.Workers[i])
+		for i := start; i < len(rows); i++ {
+			cost := m.managerRowCost(rows[i])
 			if i > start && cost > budget {
 				break
 			}
@@ -301,21 +417,11 @@ func (m Model) managerLines(width int) []string {
 			if i == selected {
 				marker = "> "
 			}
-			row := p.view.Workers[i]
-			if p.collapsed[row.ID] {
-				lines = append(lines, managerCollapsedWorkerLine(m.theme, marker, row))
-				continue
-			}
-			lines = append(lines, managerWorkerLines(m.theme, marker, row)...)
+			lines = append(lines, m.managerRowLines(marker, rows[i])...)
 		}
 	}
-	if p.details && p.selected < len(p.view.Workers) {
-		r := p.view.Workers[p.selected]
-		lines = append(lines, fmt.Sprintf("%s · %s · %d files · %d tokens · %s · dispatchable=%t", r.Step, r.LastTool, r.Files, r.Tokens, r.Tests, r.Dispatchable))
-		lines = append(lines, strings.Join([]string{r.TaskID, r.Reason, r.QuestionID, r.Question, r.Verdict}, " "))
-		if r.Recommendation != "" && m.height >= 20 {
-			lines = append(lines, "Advisory: "+r.Recommendation)
-		}
+	if p.details && p.selected < len(rows) {
+		lines = append(lines, m.managerRowDetails(rows[p.selected])...)
 	}
 	for i := range lines {
 		// A line that already carries SGR was sanitised field by field by its own
@@ -461,4 +567,76 @@ func managerWorkerCost(p managerPanel, row manager.WorkerView) int {
 		cost++
 	}
 	return cost
+}
+
+// managerRowLines renders one row, live worker or orphan task.
+func (m Model) managerRowLines(marker string, row managerRow) []string {
+	if row.Worker != nil {
+		if m.managerPanel.collapsed[row.Worker.ID] {
+			return []string{managerCollapsedWorkerLine(m.theme, marker, *row.Worker)}
+		}
+		return managerWorkerLines(m.theme, marker, *row.Worker)
+	}
+	lines := []string{marker + managerOrphanHeadline(m.theme, row.Task)}
+	if row.Task.Goal != "" {
+		lines = append(lines, "    "+manager.Brief(row.Task.Goal, 200))
+	}
+	if row.Task.BlockedReason != "" {
+		lines = append(lines, "    reason: "+manager.Brief(row.Task.BlockedReason, 120))
+	}
+	return lines
+}
+
+// managerOrphanHeadline is the identity line for a task with no worker.
+//
+// It is deliberately not the worker's glyph or colour: a worker row means "a
+// process you can talk to", and this row means "a record nothing can advance".
+// Using the same marker for both would invite the operator to press keys that
+// only make sense on a live one.
+func managerOrphanHeadline(theme Theme, task manager.Task) string {
+	head := "◇ " + manager.Brief(task.ID, 80) + "  " + manager.Brief(string(task.Status), 40) + "  (no worker)"
+	return theme.System.Render(head)
+}
+
+// managerRowCost is how many lines a row occupies. It must match what
+// managerRowLines emits: the visible window is measured in lines, so a mismatch
+// either hides rows that would fit or overflows the reserved space.
+func (m Model) managerRowCost(row managerRow) int {
+	if row.Worker != nil {
+		return managerWorkerCost(m.managerPanel, *row.Worker)
+	}
+	cost := 1
+	if row.Task.Goal != "" {
+		cost++
+	}
+	if row.Task.BlockedReason != "" {
+		cost++
+	}
+	return cost
+}
+
+// managerRowDetails is the expanded detail block for the selected row.
+func (m Model) managerRowDetails(row managerRow) []string {
+	if row.Worker != nil {
+		r := row.Worker
+		lines := []string{fmt.Sprintf("%s · %s · %d files · %d tokens · %s · dispatchable=%t", r.Step, r.LastTool, r.Files, r.Tokens, r.Tests, r.Dispatchable)}
+		lines = append(lines, strings.Join([]string{r.TaskID, r.Reason, r.QuestionID, r.Question, r.Verdict}, " "))
+		if r.Recommendation != "" && m.height >= 20 {
+			lines = append(lines, "Advisory: "+r.Recommendation)
+		}
+		return lines
+	}
+	// An orphan row has no worker to describe, so its detail block is the record
+	// itself: this is the only place the operator can read what the task produced
+	// after the process that produced it is gone.
+	task := row.Task
+	lines := []string{fmt.Sprintf("%s · %s · %d tokens", task.ID, task.Status, task.Progress.Tokens)}
+	if len(task.Evidence) == 0 {
+		lines = append(lines, "no evidence recorded")
+		return lines
+	}
+	for _, evidence := range task.Evidence {
+		lines = append(lines, "["+manager.Brief(evidence.Source, 32)+"] "+manager.Brief(evidence.Summary, 600))
+	}
+	return lines
 }

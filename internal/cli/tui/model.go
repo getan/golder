@@ -31,6 +31,7 @@ import (
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/history"
 	"github.com/getan/golder/internal/judge"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/memory"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
@@ -1118,6 +1119,23 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case managerRefreshMsg:
 		return m.updateManager(msg)
+	case managerPreviewMsg:
+		if m.opts.Manager == nil {
+			return m, nil
+		}
+		switch {
+		case msg.err != nil:
+			m.managerPanel.notice = "preview failed: " + manager.Brief(msg.err.Error(), 120)
+		case strings.TrimSpace(msg.text) == "":
+			m.managerPanel.notice = msg.worker + ": pane is empty"
+		default:
+			// The capture can be tens of lines, so it goes to the transcript where
+			// it scrolls and stays readable; the notice only says where to look.
+			m.managerPanel.notice = "captured " + msg.worker
+			m.transcript.addSystem("Pane · " + msg.worker + "\n" + strings.TrimRight(msg.text, "\n"))
+		}
+		m.relayout()
+		return m, nil
 	case managerReviewMsg:
 		if m.opts.Manager == nil {
 			return m, nil
@@ -1533,9 +1551,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.resume.pending && msg.String() == "esc" {
 			return m.cancelResume(), nil
 		}
-		if m.opts.Manager != nil && !m.approval.active && !m.pendingTrust && m.managerKey(msg.String()) {
-			m.relayout()
-			return m, nil
+		if m.opts.Manager != nil && !m.approval.active && !m.pendingTrust {
+			if handled, cmd := m.managerKey(msg.String()); handled {
+				m.relayout()
+				return m, cmd
+			}
 		}
 		return m.handleKey(msg)
 

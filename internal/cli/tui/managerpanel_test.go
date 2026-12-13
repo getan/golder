@@ -28,7 +28,10 @@ func TestManagerPanelShowsAttentionAndDetails(t *testing.T) {
 			t.Errorf("missing %q in compact panel %s", want, compact)
 		}
 	}
-	if !m.managerKey("f6") || !m.managerKey("enter") {
+	if handled, _ := m.managerKey("f6"); !handled {
+		t.Fatal("manager panel did not accept focus")
+	}
+	if handled, _ := m.managerKey("enter"); !handled {
 		t.Fatal("manager panel did not accept selection")
 	}
 	text := strings.Join(m.managerLines(100), "\n")
@@ -130,7 +133,9 @@ func TestManagerDismissKeyGuards(t *testing.T) {
 				m.managerPanel.focused = true
 				return &m
 			},
-			expect: "no worker selected",
+			// "nothing selected" rather than "no worker selected": a row can now be
+			// an orphan task, so naming a worker would be wrong for that case.
+			expect: "nothing selected",
 		},
 		{
 			name: "core unavailable",
@@ -150,7 +155,7 @@ func TestManagerDismissKeyGuards(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := tc.model()
-			if !m.managerKey("d") {
+			if handled, _ := m.managerKey("d"); !handled {
 				t.Fatal("dismiss key was not consumed")
 			}
 			if got := m.managerPanel.notice; !strings.Contains(got, tc.expect) {
@@ -168,7 +173,7 @@ func TestManagerDismissKeyWithoutTask(t *testing.T) {
 	m.opts.Manager = &ManagerOptions{}
 	m.managerPanel.focused = true
 	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "idle-worker"}}}
-	if !m.managerKey("d") {
+	if handled, _ := m.managerKey("d"); !handled {
 		t.Fatal("dismiss key was not consumed")
 	}
 	if got := m.managerPanel.notice; !strings.Contains(got, "no task") {
@@ -184,7 +189,7 @@ func TestManagerDismissKeyNeedsFocus(t *testing.T) {
 	m.height = 24
 	m.opts.Manager = &ManagerOptions{}
 	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w"}}}
-	if m.managerKey("d") {
+	if handled, _ := m.managerKey("d"); handled {
 		t.Fatal("dismiss key acted while the panel was unfocused")
 	}
 	if got := m.managerPanel.notice; got != "" {
@@ -249,5 +254,135 @@ func TestManagerHeaderHidesDismissWhenUnfocused(t *testing.T) {
 	joined := strings.Join(m.managerLines(120), "\n")
 	if strings.Contains(joined, "d dismiss") {
 		t.Fatalf("hint offered while the panel is unfocused: %q", joined)
+	}
+}
+
+// TestManagerOrphanRowIsDistinctFromAWorker pins the visual contract: a row for a
+// task whose worker is gone must not reuse the worker glyph. The glyph promises a
+// process you can talk to, and this row is a record nothing can advance.
+func TestManagerOrphanRowIsDistinctFromAWorker(t *testing.T) {
+	theme := DefaultTheme()
+	task := manager.Task{ID: "task-orphan", Status: manager.TaskFailed, BlockedReason: "worker_destroyed"}
+
+	orphan := managerOrphanHeadline(theme, task)
+	if !strings.Contains(orphan, "◇") {
+		t.Errorf("orphan headline lacks its own glyph: %q", orphan)
+	}
+	if strings.Contains(orphan, "⏺") {
+		t.Errorf("orphan headline reuses the worker glyph: %q", orphan)
+	}
+	if !strings.Contains(orphan, "no worker") {
+		t.Errorf("orphan headline does not say the worker is gone: %q", orphan)
+	}
+
+	// The worker path is asserted separately so the two can never converge by
+	// accident.
+	worker := managerWorkerHeadline(theme, manager.WorkerView{ID: "ws/w", Name: "w", Status: manager.WorkerIdle})
+	if !strings.Contains(worker, "⏺") {
+		t.Errorf("worker headline lost its glyph: %q", worker)
+	}
+}
+
+// TestManagerOrphanRowCostMatchesLines keeps the line budget honest for orphan
+// rows too: the panel decides what fits by counting lines.
+func TestManagerOrphanRowCostMatchesLines(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	cases := []manager.Task{
+		{ID: "bare", Status: manager.TaskFailed},
+		{ID: "goal", Status: manager.TaskFailed, Goal: "survey the project"},
+		{ID: "reason", Status: manager.TaskBlocked, Goal: "g", BlockedReason: "worker_destroyed"},
+	}
+	for _, task := range cases {
+		row := managerRow{TaskID: task.ID, Task: task}
+		got := m.managerRowCost(row)
+		if want := len(m.managerRowLines("  ", row)); got != want {
+			t.Errorf("cost(%s) = %d, rendered %d lines", task.ID, got, want)
+		}
+	}
+}
+
+// TestManagerOrphanDetailsShowEvidence is the reason the row exists: after the
+// process is gone, evidence is the only surviving record of what it produced.
+func TestManagerOrphanDetailsShowEvidence(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+
+	withEvidence := managerRow{TaskID: "t1", Task: manager.Task{ID: "t1", Status: manager.TaskFailed,
+		Evidence: []manager.Evidence{{Source: "agent", Summary: "wrote the regression test"}}}}
+	joined := strings.Join(m.managerRowDetails(withEvidence), "\n")
+	if !strings.Contains(joined, "wrote the regression test") {
+		t.Fatalf("evidence missing from details: %q", joined)
+	}
+
+	empty := managerRow{TaskID: "t2", Task: manager.Task{ID: "t2", Status: manager.TaskFailed}}
+	if got := strings.Join(m.managerRowDetails(empty), "\n"); !strings.Contains(got, "no evidence recorded") {
+		t.Fatalf("empty evidence should say so: %q", got)
+	}
+}
+
+// TestManagerRowsWithoutCoreKeepsWorkers documents the bound: orphan rows need
+// the core to resolve a task id into a record, so without one the panel shows
+// only the workers it already has rather than dropping rows or panicking.
+func TestManagerRowsWithoutCoreKeepsWorkers(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.view = manager.WorkspaceView{
+		Workers:   []manager.WorkerView{{ID: "ws/a"}, {ID: "ws/b"}},
+		Attention: []string{"task-lost"},
+	}
+	rows := m.managerRows()
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want the 2 workers", len(rows))
+	}
+	for _, row := range rows {
+		if row.Worker == nil {
+			t.Fatal("invented an orphan row without a core to resolve it")
+		}
+	}
+}
+
+// TestManagerPreviewGuards pins the two states the preview key must explain
+// rather than ignore.
+func TestManagerPreviewGuards(t *testing.T) {
+	t.Run("nothing selected", func(t *testing.T) {
+		m := NewModel(Options{})
+		m.height = 24
+		m.opts.Manager = &ManagerOptions{}
+		m.managerPanel.focused = true
+		if cmd := m.previewSelected(); cmd != nil {
+			t.Fatal("preview started without a selection")
+		}
+		if got := m.managerPanel.notice; !strings.Contains(got, "nothing selected") {
+			t.Fatalf("notice = %q", got)
+		}
+	})
+
+	t.Run("worker without a pane", func(t *testing.T) {
+		m := NewModel(Options{})
+		m.height = 24
+		m.opts.Manager = &ManagerOptions{}
+		m.managerPanel.focused = true
+		m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "nameless-pane"}}}
+		if cmd := m.previewSelected(); cmd != nil {
+			t.Fatal("preview started for a worker with no pane")
+		}
+		if got := m.managerPanel.notice; !strings.Contains(got, "no pane") {
+			t.Fatalf("notice = %q", got)
+		}
+	})
+}
+
+// TestManagerKeyPreviewIsConsumed pins that `o` reaches the panel instead of the
+// prompt while the panel is focused.
+func TestManagerKeyPreviewIsConsumed(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.focused = true
+	handled, _ := m.managerKey("o")
+	if !handled {
+		t.Fatal("preview key was not consumed")
 	}
 }
