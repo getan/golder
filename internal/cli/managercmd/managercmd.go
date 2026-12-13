@@ -36,9 +36,13 @@ const usage = `usage: golder manager <command> [flags]
   review --task ID --verdict approve|needs_changes|reject
          [--comments CSV] [--requested-evidence CSV]
   reopen <task-id> [--wait=false]   send review comments back to the worker
-  dismiss <task-id>               close a task that can no longer progress:
+  dismiss <task-id> | --orphans   close a task that can no longer progress:
                                   a failed task, or a blocked/review task whose
                                   worker is gone. Not a verdict.
+         [--include-review] [--min-age D]
+                                  with --orphans, sweep every such task at once.
+                                  --include-review also closes orphaned reviews,
+                                  which are otherwise left for a human verdict.
   send|advise|ask|evidence --task ID --body TEXT
   tasks [--json]                  list tasks
 `
@@ -324,7 +328,34 @@ func runDismiss(ctx context.Context, m *manager.Manager, args []string, stdout, 
 	fs := flag.NewFlagSet("manager dismiss", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	orphans := fs.Bool("orphans", false, "close every task that can no longer progress")
+	includeReview := fs.Bool("include-review", false, "with --orphans, also close reviewed work whose worker is gone")
+	minAge := fs.Duration("min-age", 0, "with --orphans, skip tasks touched more recently than this")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *orphans {
+		if fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "golder manager dismiss: --orphans takes no task id")
+			return 2
+		}
+		closed, err := m.DismissOrphans(ctx, manager.DismissOrphansRequest{IncludeReview: *includeReview, MinAge: *minAge})
+		if err != nil {
+			fmt.Fprintln(stderr, "golder manager:", err)
+			return 1
+		}
+		for _, task := range closed {
+			if code := printTask(stdout, stderr, task, *jsonOut); code != 0 {
+				return code
+			}
+		}
+		if len(closed) == 0 {
+			fmt.Fprintln(stdout, "no tasks to dismiss")
+		}
+		return 0
+	}
+	if *includeReview || *minAge != 0 {
+		fmt.Fprintln(stderr, "golder manager dismiss: --include-review and --min-age require --orphans")
 		return 2
 	}
 	if fs.NArg() != 1 {

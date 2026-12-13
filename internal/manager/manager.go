@@ -113,8 +113,21 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 	if _, err := m.tasks.Prune(time.Now().UTC(), DefaultPrunePolicy()); err != nil {
 		m.audit("tasks.prune_failed", "", "", map[string]any{"error": err.Error()})
 	}
+	// Dead tasks are cleared on open, so a manager does not accumulate one stuck
+	// record per destroyed worker. The age bound keeps this from racing a worker
+	// that is being torn down right now, and reviews are never swept: those are
+	// deliverables, and only an operator may close one.
+	if _, err := m.DismissOrphans(context.Background(), DismissOrphansRequest{MinAge: orphanDismissMinAge}); err != nil {
+		m.audit("tasks.dismiss_orphans_failed", "", "", map[string]any{"error": err.Error()})
+	}
 	return m, nil
 }
+
+// orphanDismissMinAge is how long a dead task must have been idle before the
+// automatic sweep takes it. Long enough that a worker shutting down normally has
+// finished writing, short enough that the record does not linger across a
+// session.
+const orphanDismissMinAge = time.Hour
 
 // HandleWorkerEvent applies a structured worker notification received over GWP.
 func (m *Manager) HandleWorkerEvent(ctx context.Context, workerID, method string, params json.RawMessage) error {
@@ -846,22 +859,88 @@ func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
 	if !ok {
 		return Task{}, ErrTaskNotFound
 	}
-	switch task.Status {
-	case TaskFailed:
-		// Always dismissible: no transition accepts a failed task.
-	case TaskBlocked, TaskReview:
-		// Dismissible only once the worker is gone; until then the ordinary
-		// path (unblock, review, reopen) still exists.
-		if _, alive := m.registry.Get(task.Assignee); alive {
-			return Task{}, fmt.Errorf("manager: task %s is %s and worker %s still exists; review, reopen or destroy it first", taskID, task.Status, task.Assignee)
-		}
-	default:
-		return Task{}, fmt.Errorf("manager: task %s is %s; only a failed task, or a blocked/review task whose worker is gone, can be dismissed", taskID, task.Status)
+	// A single dismissal names one task, so it may close an orphaned review: the
+	// operator is looking at exactly this task and asking for it. The bulk forms
+	// default to leaving reviews alone because those act without that look.
+	if ok, why := m.dismissableLocked(task, true); !ok {
+		return Task{}, fmt.Errorf("manager: task %s: %s", taskID, why)
 	}
 	m.leases.Release(task.WriteScope.LeaseID)
 	task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
 	task.Status, task.BlockedReason = TaskDismissed, ""
 	return m.appendTaskLocked(EventTaskDismissed, task)
+}
+
+// dismissableLocked decides whether one task may be closed right now. It is the
+// single place that answers the question, so a single dismissal and a sweep can
+// never disagree about what is safe.
+//
+// includeReview admits reviewed work at all. A review is a deliverable someone
+// should look at, so the bulk paths leave it off by default: closing one without
+// being asked would discard work the operator never saw. A single dismissal
+// passes true — it names one task, which is the operator asking.
+func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string) {
+	_, alive := m.registry.Get(task.Assignee)
+	switch task.Status {
+	case TaskFailed:
+		// Always dismissible: no transition accepts a failed task.
+		return true, ""
+	case TaskBlocked:
+		if alive {
+			return false, fmt.Sprintf("blocked and worker %s still exists; review, reopen or destroy it first", task.Assignee)
+		}
+		return true, ""
+	case TaskReview:
+		if !includeReview {
+			return false, "review awaits an operator verdict"
+		}
+		if alive {
+			return false, fmt.Sprintf("review and worker %s still exists; review, reopen or destroy it first", task.Assignee)
+		}
+		return true, ""
+	}
+	return false, fmt.Sprintf("%s can still progress", task.Status)
+}
+
+// DismissOrphansRequest bounds a bulk sweep.
+type DismissOrphansRequest struct {
+	// IncludeReview also closes reviewed work whose worker is gone. Off by
+	// default because a review is a deliverable, not litter.
+	IncludeReview bool
+	// MinAge skips tasks touched more recently than this, so a sweep does not
+	// race a worker that is being torn down right now.
+	MinAge time.Duration
+}
+
+// DismissOrphans closes every task that can no longer progress. This is the
+// batch form of DismissTask: a manager that accumulates dead tasks — one per
+// destroyed worker — should be able to clear them in one call instead of asking
+// the operator for one command per task.
+//
+// A task that can still move is never touched, and one that fails to append
+// stops the sweep rather than leaving the store half-written.
+func (m *Manager) DismissOrphans(_ context.Context, req DismissOrphansRequest) ([]Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	var closed []Task
+	for _, task := range m.tasks.List() {
+		if ok, _ := m.dismissableLocked(task, req.IncludeReview); !ok {
+			continue
+		}
+		if req.MinAge > 0 && now.Sub(task.UpdatedAt) < req.MinAge {
+			continue
+		}
+		m.leases.Release(task.WriteScope.LeaseID)
+		task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+		task.Status, task.BlockedReason = TaskDismissed, ""
+		updated, err := m.appendTaskLocked(EventTaskDismissed, task)
+		if err != nil {
+			return closed, err
+		}
+		closed = append(closed, updated)
+	}
+	return closed, nil
 }
 
 // ReopenTask asks a worker to revise after needs_changes.

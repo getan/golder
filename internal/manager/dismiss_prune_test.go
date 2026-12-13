@@ -291,3 +291,116 @@ func TestPruneDisabledIsNoOp(t *testing.T) {
 		t.Error("zero policy dropped a task")
 	}
 }
+
+// TestDismissOrphansOnlyTakesDeadWork is the safety property that matters: a
+// sweep must close exactly the tasks nothing can advance, and touch nothing else.
+func TestDismissOrphansOnlyTakesDeadWork(t *testing.T) {
+	ctx := t.Context()
+	m := newTestManager(t)
+	live, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "live", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTask(t, m, "orphan-failed", TaskFailed, "gone")
+	seedTask(t, m, "orphan-blocked", TaskBlocked, "gone")
+	seedTask(t, m, "orphan-review", TaskReview, "gone")
+	seedTask(t, m, "live-blocked", TaskBlocked, live.ID)
+	seedTask(t, m, "live-review", TaskReview, live.ID)
+	seedTask(t, m, "still-queued", TaskQueued, "")
+	seedTask(t, m, "still-running", TaskRunning, "")
+
+	closed, err := m.DismissOrphans(ctx, DismissOrphansRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]TaskStatus, len(closed))
+	for _, task := range closed {
+		got[task.ID] = task.Status
+	}
+	want := []string{"orphan-failed", "orphan-blocked"}
+	if len(got) != len(want) {
+		t.Fatalf("swept %d tasks (%v), want %v", len(got), got, want)
+	}
+	for _, id := range want {
+		if got[id] != TaskDismissed {
+			t.Errorf("%s not dismissed (closed=%v)", id, got)
+		}
+	}
+	// A review stays put without an operator: it is a deliverable, not litter.
+	if status := mustTask(t, m, "orphan-review").Status; status != TaskReview {
+		t.Errorf("orphaned review was swept to %s", status)
+	}
+	for _, id := range []string{"live-blocked", "live-review", "still-queued", "still-running"} {
+		if status := mustTask(t, m, id).Status; status == TaskDismissed {
+			t.Errorf("%s was swept but can still progress", id)
+		}
+	}
+}
+
+// TestDismissOrphansIncludeReviewGatesTheDeliverable pins the opt-in: swept
+// reviews need both the flag and a dead worker.
+func TestDismissOrphansIncludeReviewGatesTheDeliverable(t *testing.T) {
+	ctx := t.Context()
+	m := newTestManager(t)
+	live, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "live", Project: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTask(t, m, "orphan-review", TaskReview, "gone")
+	seedTask(t, m, "live-review", TaskReview, live.ID)
+
+	if _, err := m.DismissOrphans(ctx, DismissOrphansRequest{IncludeReview: true}); err != nil {
+		t.Fatal(err)
+	}
+	if status := mustTask(t, m, "orphan-review").Status; status != TaskDismissed {
+		t.Errorf("orphaned review status = %s, want dismissed", status)
+	}
+	if status := mustTask(t, m, "live-review").Status; status != TaskReview {
+		t.Errorf("review with a live worker was swept to %s", status)
+	}
+}
+
+// TestDismissOrphansMinAgeSkipsFreshTasks keeps the automatic sweep from racing
+// a worker that is still shutting down.
+func TestDismissOrphansMinAgeSkipsFreshTasks(t *testing.T) {
+	ctx := t.Context()
+	m := newTestManager(t)
+	seedTask(t, m, "fresh", TaskFailed, "gone")
+	// seedTask stamps UpdatedAt via appendTaskLocked, so the task is brand new.
+	closed, err := m.DismissOrphans(ctx, DismissOrphansRequest{MinAge: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(closed) != 0 {
+		t.Fatalf("swept %d fresh tasks, want 0", len(closed))
+	}
+	if status := mustTask(t, m, "fresh").Status; status != TaskFailed {
+		t.Errorf("fresh task status = %s, want failed", status)
+	}
+}
+
+// TestDismissOrphansIdempotent: a second sweep has nothing left to do.
+func TestDismissOrphansIdempotent(t *testing.T) {
+	ctx := t.Context()
+	m := newTestManager(t)
+	seedTask(t, m, "orphan", TaskFailed, "gone")
+	if _, err := m.DismissOrphans(ctx, DismissOrphansRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := m.DismissOrphans(ctx, DismissOrphansRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(closed) != 0 {
+		t.Fatalf("second sweep closed %d tasks, want 0", len(closed))
+	}
+}
+
+func mustTask(t *testing.T, m *Manager, id string) Task {
+	t.Helper()
+	task, ok := m.Task(id)
+	if !ok {
+		t.Fatalf("task %s not found", id)
+	}
+	return task
+}
