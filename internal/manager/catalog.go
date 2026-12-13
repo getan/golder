@@ -22,3 +22,20 @@ func ReadView(root string, now time.Time) (WorkspaceView, error) {
 	}
 	return ProjectView(workers.List(), tasks.List(), now), nil
 }
+
+// ReadTasks returns the full task records without taking the writer lease.
+//
+// ReadView is not enough for a caller that wants evidence: the projection keeps
+// only what a row displays. This reads the same store with the same read-only
+// open, so it can run while a manager owns the session — which is exactly when an
+// operator wants to look at a task without interrupting the manager.
+func ReadTasks(root string) ([]Task, error) {
+	if root == "" {
+		return nil, errors.New("manager: state directory is unavailable")
+	}
+	tasks, err := OpenTaskStore(filepath.Join(root, "tasks.jsonl"), filepath.Join(root, "tasks.snapshot.json"))
+	if err != nil {
+		return nil, err
+	}
+	return tasks.List(), nil
+}

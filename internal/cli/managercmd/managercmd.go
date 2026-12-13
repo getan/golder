@@ -71,6 +71,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 		return 0
 	}
 	root := golderhome.File("manager")
+	// tasks is a pure read, so it must not take the writer lease: an operator
+	// wants to inspect a task while a manager owns the session, and NewManager
+	// below would refuse exactly then.
+	if args[0] == "tasks" {
+		return runTasksReadOnly(root, args[1:], stdout, stderr)
+	}
 	m, err := manager.NewManager(root, workspacebackend.NewWorkspaceBackend(version))
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager:", err)
@@ -106,8 +112,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 		return runDismiss(ctx, m, args[1:], stdout, stderr)
 	case "send", "advise", "ask", "evidence":
 		return runMessage(ctx, m, args[0], args[1:], stdout, stderr)
-	case "tasks":
-		return runTasks(m, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "golder manager: unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -473,15 +477,36 @@ func runDestroy(ctx context.Context, m *manager.Manager, args []string, stdout, 
 	return 0
 }
 
-func runTasks(m *manager.Manager, args []string, stdout, stderr io.Writer) int {
+// runTasksReadOnly answers the same query from the on-disk projection, without
+// the writer lease. This is the form the CLI uses: taking the lease would refuse
+// the read exactly when it is most wanted — while a manager owns the session.
+func runTasksReadOnly(root string, args []string, stdout, stderr io.Writer) int {
+	jsonOut, code := parseTasksFlags(args, stderr)
+	if code != 0 {
+		return code
+	}
+	tasks, err := manager.ReadTasks(root)
+	if err != nil {
+		fmt.Fprintln(stderr, "golder manager:", err)
+		return 1
+	}
+	return printTasks(stdout, stderr, tasks, jsonOut)
+}
+
+func parseTasksFlags(args []string, stderr io.Writer) (bool, int) {
 	fs := flag.NewFlagSet("manager tasks", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return false, 2
 	}
-	tasks := m.Tasks()
-	if *jsonOut {
+	return *jsonOut, 0
+}
+
+// printTasks is the single renderer both paths use, so a live read and a
+// lock-free read can never disagree about what "tasks" prints.
+func printTasks(stdout, stderr io.Writer, tasks []manager.Task, jsonOut bool) int {
+	if jsonOut {
 		return writeJSON(stdout, tasks, stderr)
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
