@@ -188,6 +188,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		providerReady: providerReady, providerIssue: providerIssue,
 		steering: make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
+		pane:  newPaneFeed(stderr),
 	}
 	w.tools = append(w.env.Tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})
 	for _, name := range []string{"task_progress", "task_evidence", "task_submit_review"} {
@@ -246,6 +247,10 @@ type worker struct {
 	// providerIssue explains a false value to the manager.
 	providerReady bool
 	providerIssue string
+	// pane is the operator's live view of this worker's body text. It is nil
+	// when the worker was not started behind a terminal, and every method on a
+	// nil feed is a no-op.
+	pane *paneFeed
 
 	mu           sync.Mutex
 	peers        map[*workerproto.Peer]struct{}
@@ -566,6 +571,7 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 				needsOperator.Store(true)
 			}
 		}
+		w.pane.event(event)
 		w.reportEvent(ctx, task, runID, event)
 	}})
 	w.mu.Lock()
