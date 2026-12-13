@@ -107,6 +107,12 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
+	// Bounded history: settled tasks past the retention policy are forgotten
+	// here, before any worker can observe them. Pruning is housekeeping, so a
+	// failure is not worth refusing to start over — the next open retries.
+	if _, err := m.tasks.Prune(time.Now().UTC(), DefaultPrunePolicy()); err != nil {
+		m.audit("tasks.prune_failed", "", "", map[string]any{"error": err.Error()})
+	}
 	return m, nil
 }
 
@@ -820,6 +826,42 @@ func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest
 	default:
 		return Task{}, fmt.Errorf("manager: invalid review verdict %q", req.Verdict)
 	}
+}
+
+// DismissTask closes a task that can no longer progress and needs no decision.
+//
+// This exists because failed had no exit at all: no transition accepts a failed
+// task, so it stayed in view attention permanently, and a forced worker destroy
+// pushed its still-active tasks into exactly that state. Dismissing is not a
+// verdict — it records that the outcome was abandoned, which is worth keeping
+// distinct from approving it.
+//
+// A task that can still make progress is refused. A blocked task whose worker
+// is alive may yet resume, and a review with a live worker still has its normal
+// path, so dismissing those would be discarding work that is not yet lost.
+func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, ok := m.tasks.Get(taskID)
+	if !ok {
+		return Task{}, ErrTaskNotFound
+	}
+	switch task.Status {
+	case TaskFailed:
+		// Always dismissible: no transition accepts a failed task.
+	case TaskBlocked, TaskReview:
+		// Dismissible only once the worker is gone; until then the ordinary
+		// path (unblock, review, reopen) still exists.
+		if _, alive := m.registry.Get(task.Assignee); alive {
+			return Task{}, fmt.Errorf("manager: task %s is %s and worker %s still exists; review, reopen or destroy it first", taskID, task.Status, task.Assignee)
+		}
+	default:
+		return Task{}, fmt.Errorf("manager: task %s is %s; only a failed task, or a blocked/review task whose worker is gone, can be dismissed", taskID, task.Status)
+	}
+	m.leases.Release(task.WriteScope.LeaseID)
+	task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
+	task.Status, task.BlockedReason = TaskDismissed, ""
+	return m.appendTaskLocked(EventTaskDismissed, task)
 }
 
 // ReopenTask asks a worker to revise after needs_changes.

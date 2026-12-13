@@ -205,9 +205,94 @@ func cloneReview(review Review) Review {
 func (s *TaskStore) Snapshot() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.snapshotLocked()
+}
+
+// PrunePolicy bounds the task history. A manager that never forgets grows
+// without limit: every progress event appends a record, and the snapshot keeps
+// every task it ever saw.
+type PrunePolicy struct {
+	// Keep is how many settled tasks to retain, newest first. Zero disables the
+	// count bound.
+	Keep int
+	// MaxAge drops settled tasks last updated longer ago than this. Zero
+	// disables the age bound.
+	MaxAge time.Duration
+}
+
+// DefaultPrunePolicy keeps a useful recent history without unbounded growth.
+const (
+	defaultPruneKeep   = 200
+	defaultPruneMaxAge = 7 * 24 * time.Hour
+)
+
+// DefaultPrunePolicy is what the manager applies when it opens a store.
+func DefaultPrunePolicy() PrunePolicy {
+	return PrunePolicy{Keep: defaultPruneKeep, MaxAge: defaultPruneMaxAge}
+}
+
+// settled reports whether a task is finished, and therefore prunable. A task
+// that can still move — queued, running, blocked, review — is never dropped:
+// dropping it would lose work someone is waiting on.
+func settled(status TaskStatus) bool {
+	switch status {
+	case TaskDone, TaskFailed, TaskDismissed:
+		return true
+	}
+	return false
+}
+
+// Prune drops settled tasks beyond the policy and returns how many went.
+//
+// The log file is left alone. Replay skips every record at or below the
+// snapshot sequence, so rewriting the snapshot is what actually forgets a task;
+// appending a tombstone first would only make the log grow to record a deletion
+// from a file that is never re-read past the snapshot.
+func (s *TaskStore) Prune(now time.Time, policy PrunePolicy) (int, error) {
+	if policy.Keep <= 0 && policy.MaxAge <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var winners []Task
+	for _, task := range s.tasks {
+		if settled(task.Status) {
+			winners = append(winners, task)
+		}
+	}
+	// Newest first, so the count bound keeps the most recent outcomes.
+	sort.Slice(winners, func(i, j int) bool {
+		if winners[i].UpdatedAt.Equal(winners[j].UpdatedAt) {
+			return winners[i].ID > winners[j].ID
+		}
+		return winners[i].UpdatedAt.After(winners[j].UpdatedAt)
+	})
+
+	drop := make(map[string]struct{})
+	for i, task := range winners {
+		if policy.Keep > 0 && i >= policy.Keep {
+			drop[task.ID] = struct{}{}
+			continue
+		}
+		if policy.MaxAge > 0 && now.Sub(task.UpdatedAt) > policy.MaxAge {
+			drop[task.ID] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return 0, nil
+	}
+	for id := range drop {
+		delete(s.tasks, id)
+	}
+	return len(drop), s.snapshotLocked()
+}
+
+// snapshotLocked writes the snapshot while the caller holds the lock.
+func (s *TaskStore) snapshotLocked() error {
 	rows := make([]Task, 0, len(s.tasks))
 	for _, task := range s.tasks {
-		rows = append(rows, task)
+		rows = append(rows, cloneTask(task))
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	return writeJSONAtomic(s.snapshot, taskSnapshot{Seq: s.seq, Tasks: rows})

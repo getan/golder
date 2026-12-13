@@ -159,6 +159,14 @@ const (
 	TaskChangesRequested TaskStatus = "changes_requested"
 	TaskDone             TaskStatus = "done"
 	TaskFailed           TaskStatus = "failed"
+	// TaskDismissed is a terminal state for a task that needs no decision: its
+	// worker is gone, so there is nothing left to review or retry. It exists
+	// because failed had no exit at all — it stayed in view attention forever,
+	// and destroying a worker forced its active tasks into exactly that state.
+	//
+	// This is deliberately not a verdict. Review failed work, or dismiss it;
+	// dismissing discards the outcome without pretending it passed.
+	TaskDismissed TaskStatus = "dismissed"
 )
 
 type WriteScope struct {
@@ -293,6 +301,7 @@ const (
 	EventTaskChangesRequested EventKind = "task.changes_requested"
 	EventTaskDone             EventKind = "task.done"
 	EventTaskFailed           EventKind = "task.failed"
+	EventTaskDismissed        EventKind = "task.dismissed"
 	EventWorkerQuestion       EventKind = "worker.question"
 	EventWorkerExplanation    EventKind = "worker.explanation"
 	EventWorkerAnswer         EventKind = "worker.answer"

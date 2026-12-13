@@ -125,6 +125,12 @@ func taskPriority(status TaskStatus) int {
 		return 5
 	case TaskDone:
 		return 7
+	// Dismissed ranks below done on purpose: it is the weakest outcome, so a
+	// worker carrying both a dismissed and any other task still shows the other
+	// one. Either way it sits outside attention, which is the point — a task
+	// nobody needs to act on should not ask for action.
+	case TaskDismissed:
+		return 8
 	default:
 		return 6
 	}

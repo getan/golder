@@ -36,6 +36,9 @@ const usage = `usage: golder manager <command> [flags]
   review --task ID --verdict approve|needs_changes|reject
          [--comments CSV] [--requested-evidence CSV]
   reopen <task-id> [--wait=false]   send review comments back to the worker
+  dismiss <task-id>               close a task that can no longer progress:
+                                  a failed task, or a blocked/review task whose
+                                  worker is gone. Not a verdict.
   send|advise|ask|evidence --task ID --body TEXT
   tasks [--json]                  list tasks
 `
@@ -95,6 +98,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 		return runReview(ctx, m, args[1:], stdout, stderr)
 	case "reopen":
 		return runReopen(ctx, m, args[1:], stdout, stderr)
+	case "dismiss":
+		return runDismiss(ctx, m, args[1:], stdout, stderr)
 	case "send", "advise", "ask", "evidence":
 		return runMessage(ctx, m, args[0], args[1:], stdout, stderr)
 	case "tasks":
@@ -308,6 +313,25 @@ func runReview(ctx context.Context, m *manager.Manager, args []string, stdout, s
 		return 2
 	}
 	task, err := m.ReviewTask(ctx, taskID, manager.ReviewRequest{Verdict: verdict, Comments: splitCSV(comments), RequestedEvidence: splitCSV(evidence)})
+	if err != nil {
+		fmt.Fprintln(stderr, "golder manager:", err)
+		return 1
+	}
+	return printTask(stdout, stderr, task, *jsonOut)
+}
+
+func runDismiss(ctx context.Context, m *manager.Manager, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("manager dismiss", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "golder manager dismiss: task id required")
+		return 2
+	}
+	task, err := m.DismissTask(ctx, fs.Arg(0))
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager:", err)
 		return 1
