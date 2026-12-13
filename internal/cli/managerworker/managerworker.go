@@ -37,6 +37,27 @@ import (
 	"github.com/getan/golder/internal/workerproto"
 )
 
+// providerReadiness is the worker's local configuration check: can this worker
+// build a request at all? It sends no network request, so a transient gateway
+// outage still surfaces at dispatch time instead of at startup.
+//
+// Credential availability must come from Status.Available and never from
+// ResolvedValue. An inherited provider environment variable is deliberately
+// left ambient — ResolvedValue stays empty and the runtime reads the variable
+// itself — so testing the resolved value reports a working environment
+// credential as missing.
+func providerReadiness(model, baseURL, providerName string, credential launchcfg.CredentialResult) (bool, string) {
+	switch {
+	case model == "":
+		return false, "no model resolved for this worker"
+	case baseURL == "" && providerName == "":
+		return false, "no provider or base URL configured"
+	case !credential.Status.Available:
+		return false, "no credential resolved for provider " + providerName
+	}
+	return true, ""
+}
+
 // Run executes the hidden manager-worker mode. It blocks until the process is
 // interrupted or the listener fails.
 func Run(ctx context.Context, args []string, stderr io.Writer) int {
@@ -158,17 +179,8 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		defer env.Memory.Close()
 	}
 	// A worker that cannot build a request must not accept a task only to fail it
-	// minutes later. This is a local configuration check and sends no network
-	// request, so a transient outage still surfaces at dispatch time.
-	providerReady, providerIssue := true, ""
-	switch {
-	case model == "":
-		providerReady, providerIssue = false, "no model resolved for this worker"
-	case cfg.BaseURL == "" && providerName == "":
-		providerReady, providerIssue = false, "no provider or base URL configured"
-	case credential.ResolvedValue() == "":
-		providerReady, providerIssue = false, "no credential resolved for provider "+providerName
-	}
+	// minutes later.
+	providerReady, providerIssue := providerReadiness(model, cfg.BaseURL, providerName, credential)
 	w := &worker{
 		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
 		writeEnabled:  strings.Contains(","+*capabilities+",", ",write,"),

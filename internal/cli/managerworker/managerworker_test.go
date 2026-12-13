@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/cli/launchcfg"
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/workerproto"
 )
@@ -189,5 +190,60 @@ func TestTruncateRunes(t *testing.T) {
 func TestRunRejectsMissingFlags(t *testing.T) {
 	if code := Run(context.Background(), []string{"--socket", "s"}, nil); code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
+	}
+}
+
+// TestProviderReadinessAcceptsAmbientEnvironmentCredential pins the regression
+// that made every worker report "no credential resolved for provider
+// commandcode" while running fine: an inherited provider environment variable
+// leaves ResolvedValue empty by design, so readiness must read Status.Available.
+func TestProviderReadinessAcceptsAmbientEnvironmentCredential(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("COMMANDCODE_API_KEY", "env-secret-must-not-be-returned")
+
+	credential := launchcfg.ResolveCredential("commandcode", "", "")
+	if credential.ResolvedValue() != "" {
+		t.Fatalf("environment credential unexpectedly resolved a value: %q", credential.ResolvedValue())
+	}
+	if !credential.Status.Available || credential.Status.Source != launchcfg.CredentialEnvironment {
+		t.Fatalf("status = %+v", credential.Status)
+	}
+
+	ready, issue := providerReadiness("deepseek/deepseek-v4.1-flash", "", "commandcode", credential)
+	if !ready || issue != "" {
+		t.Fatalf("readiness = %v %q, want a ready worker", ready, issue)
+	}
+}
+
+// TestProviderReadinessReportsMissingCredential keeps the check honest: a
+// provider with neither a named nor an environment credential is not ready.
+func TestProviderReadinessReportsMissingCredential(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	// A developer machine may well export the provider key this test needs to
+	// be absent; an empty value is what EnvCredentialVar already rejects.
+	t.Setenv("COMMANDCODE_API_KEY", "")
+
+	credential := launchcfg.ResolveCredential("commandcode", "", "")
+	if credential.Status.Available || credential.Status.Source != launchcfg.CredentialMissing {
+		t.Fatalf("status = %+v", credential.Status)
+	}
+
+	ready, issue := providerReadiness("deepseek/deepseek-v4.1-flash", "", "commandcode", credential)
+	if ready || issue != "no credential resolved for provider commandcode" {
+		t.Fatalf("readiness = %v %q", ready, issue)
+	}
+}
+
+// TestProviderReadinessRejectsUnconfiguredWorker covers the two local
+// configuration misses that come before the credential check.
+func TestProviderReadinessRejectsUnconfiguredWorker(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	credential := launchcfg.ResolveCredential("", "", "")
+
+	if ready, issue := providerReadiness("", "", "", credential); ready || issue != "no model resolved for this worker" {
+		t.Fatalf("missing model = %v %q", ready, issue)
+	}
+	if ready, issue := providerReadiness("m", "", "", credential); ready || issue != "no provider or base URL configured" {
+		t.Fatalf("missing provider = %v %q", ready, issue)
 	}
 }
