@@ -469,7 +469,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			server := serverToolCalls(assistant.ToolCalls())
 			// Local calls are not dispatched until a standalone todo call succeeds.
 			// Hosted calls have already run at the provider and cannot be gated here.
-			if needFirstTodo && len(calls) > 0 && !isInitialTodo(calls) {
+			// A batch made only of read-only lookups is exempt: it changes nothing
+			// the initial plan is meant to precede, and gating it made a plain
+			// status query impossible to answer.
+			if needFirstTodo && len(calls) > 0 && !isInitialTodo(calls) && !onlyReadOnlyCalls(calls) {
 				todoGateRefusals++
 				results := make([]agentcore.ToolResultMessage, 0, len(calls))
 				for _, call := range calls {
