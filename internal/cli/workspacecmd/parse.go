@@ -29,20 +29,21 @@ import (
 // read. Every field is either absent or exactly what the person typed; nothing
 // here consults the environment, the working directory or the filesystem.
 type parsed struct {
-	command  Command
-	help     bool
-	cwd      string
-	session  string
-	name     string
-	legacy   string
-	socket   string
-	config   string
-	stateDir string
-	headless bool
-	shell    bool
-	nested   bool
-	json     bool
-	appear   Appearance
+	command   Command
+	help      bool
+	cwd       string
+	session   string
+	name      string
+	legacy    string
+	socket    string
+	config    string
+	stateDir  string
+	headless  bool
+	shell     bool
+	nested    bool
+	noRestore bool
+	json      bool
+	appear    Appearance
 	// agentArgs is the argv after "--": the golder agent's own arguments. It
 	// is a copy, so a later mutation of the caller's slice cannot change what
 	// the backend is handed.
@@ -154,6 +155,10 @@ func parse(args []string) (parsed, error) {
 			if p.nested, err = boolOf(name, value, hasValue); err != nil {
 				return p, err
 			}
+		case "--no-restore":
+			if p.noRestore, err = boolOf(name, value, hasValue); err != nil {
+				return p, err
+			}
 		case "--ascii-only":
 			if p.appear.ASCIIOnly, err = boolOf(name, value, hasValue); err != nil {
 				return p, err
@@ -203,6 +208,7 @@ func (p parsed) validate() error {
 			"--cwd": p.cwd != "", "--socket": p.socket != "", "--config": p.config != "",
 			"--state-dir": p.stateDir != "", "--headless": p.headless, "--shell": p.shell,
 			"--nested": p.nested && p.command != CommandAttach, "--json": p.json,
+			"--no-restore": p.noRestore,
 		} {
 			if given {
 				return usagef("%s does not apply to --legacy sessions", flag)
@@ -247,6 +253,8 @@ func (p parsed) validate() error {
 		return usagef("--state-dir is recorded with a new session; golder workspace %s uses the recorded state", p.command)
 	case p.nested && p.command != CommandAttach:
 		return usagef("--nested applies to starting a workspace, not %s", p.command)
+	case p.noRestore:
+		return usagef("--no-restore starts a fresh layout; golder workspace %s starts nothing", p.command)
 	}
 	if p.command != CommandAttach && (p.appear.ASCIIOnly || p.appear.NoAnimations || p.appear.Theme != "") {
 		return usagef("the appearance flags draw a workspace window; they apply to run, new and attach, not %s", p.command)

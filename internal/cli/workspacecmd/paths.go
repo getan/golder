@@ -80,6 +80,10 @@ type Options struct {
 	// Nested records that --nested was given: this workspace was asked for
 	// inside another multiplexer, and the person knows.
 	Nested bool
+	// NoRestore asks for a fresh layout instead of the one the workspace was
+	// last left in. Restoring is the default, because a workspace that forgets
+	// its tabs and their panes reads as having thrown the work away.
+	NoRestore bool
 	// Host is the multiplexer this process runs in, as hostcompat names it
 	// ("golder-workspace", "tuios", "herdr", "tmux", "zellij", "screen"), or
 	// "" in a plain terminal. A backend may use it to say where the workspace
@@ -166,6 +170,7 @@ func resolve(p parsed, deps Deps) (Options, error) {
 		Headless:         p.headless,
 		Shell:            p.shell,
 		Nested:           p.nested,
+		NoRestore:        p.noRestore,
 		AgentArgs:        p.agentArgs,
 		Appearance:       p.appear,
 		JSON:             p.json,

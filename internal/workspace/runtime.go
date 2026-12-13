@@ -146,6 +146,12 @@ func (b *Backend) Start(ctx context.Context, opts workspacecmd.Options) (workspa
 		PermissionsMode: "strict", Grants: workspacePaneGrants(),
 		StopWhenEmpty: true,
 		HarnessDir:    harnessDir,
+		// A workspace should come back as it was left: same tabs, same split
+		// trees, same folders. --no-restore asks for a fresh layout instead.
+		Restore: !opts.NoRestore,
+		// The panes are new shells either way; this brings the conversations
+		// back by typing each harness's resume command into its restored shell.
+		ResumeAgents: "auto",
 	})
 	if err != nil {
 		cancel()

@@ -129,6 +129,12 @@ func TestParseFlags(t *testing.T) {
 			why:  "nested",
 		},
 		{
+			name: "--no-restore",
+			args: []string{"--no-restore"},
+			want: func(p parsed) bool { return p.noRestore },
+			why:  "a workspace that should start with a fresh layout",
+		},
+		{
 			name: "--ascii-only",
 			args: []string{"--ascii-only"},
 			want: func(p parsed) bool { return p.appear.ASCIIOnly },
@@ -257,6 +263,7 @@ func TestParseUsageErrors(t *testing.T) {
 		{name: "agent args on stop", args: []string{"stop", "--", "x"}, want: "no agent arguments"},
 		{name: "headless on status", args: []string{"status", "--headless"}, want: "--headless"},
 		{name: "shell on stop", args: []string{"stop", "--shell"}, want: "--shell"},
+		{name: "no-restore on status", args: []string{"status", "--no-restore"}, want: "--no-restore"},
 		{name: "shell with agent args", args: []string{"--shell", "--", "x"}, want: "--shell starts no agent"},
 	}
 	for _, tc := range cases {
