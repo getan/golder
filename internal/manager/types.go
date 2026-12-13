@@ -22,6 +22,44 @@ const (
 	WorkerDestroyed WorkerStatus = "destroyed"
 )
 
+// Worker reasons qualify a status instead of overloading WorkerUnknown: a
+// worker that has not finished its handshake is starting/hello_pending, not
+// lost, and a worker whose control endpoint cannot be reached names the link
+// that failed.
+const (
+	WorkerReasonHelloPending         = "hello_pending"
+	WorkerReasonWorkspaceUnreachable = "workspace_unreachable"
+	WorkerReasonGWPUnreachable       = "gwp_unreachable"
+	WorkerReasonProcessExited        = "process_exited"
+	WorkerReasonStaleHeartbeat       = "stale_heartbeat"
+)
+
+// FailureCode classifies a terminal task failure so a caller can decide whether
+// retrying is safe without reading a transcript.
+type FailureCode string
+
+const (
+	FailureProviderUnreachable FailureCode = "provider_unreachable"
+	FailureAuthentication      FailureCode = "authentication_failed"
+	FailureRateLimited         FailureCode = "rate_limited"
+	FailureModelNotFound       FailureCode = "model_not_found"
+	FailureInvalidRequest      FailureCode = "invalid_request"
+	FailureOperatorRequired    FailureCode = "operator_required"
+	FailureCleanup             FailureCode = "cleanup_incomplete"
+	FailureTaskRuntime         FailureCode = "task_runtime_failed"
+)
+
+// TaskFailure is the structured reason a task ended failed. Message is bounded
+// and must already be redacted by the reporter.
+type TaskFailure struct {
+	Code      FailureCode `json:"code"`
+	Message   string      `json:"message"`
+	Source    string      `json:"source"`
+	Retryable bool        `json:"retryable"`
+	Attempt   int         `json:"attempt"`
+	CreatedAt time.Time   `json:"createdAt"`
+}
+
 // Worker is one agent pane, not a whole workspace.
 type Worker struct {
 	ID             string       `json:"id"`
@@ -38,6 +76,8 @@ type Worker struct {
 	Role           string       `json:"role"`
 	Capabilities   []string     `json:"capabilities"`
 	Status         WorkerStatus `json:"status"`
+	Reason         string       `json:"reason,omitempty"`
+	LastError      string       `json:"lastError,omitempty"`
 	PID            int          `json:"pid,omitempty"`
 	Template       string       `json:"template,omitempty"`
 	GWPSocket      string       `json:"gwpSocket,omitempty"`
@@ -215,6 +255,7 @@ type Task struct {
 	RunID              string            `json:"runId,omitempty"`
 	Status             TaskStatus        `json:"status"`
 	BlockedReason      string            `json:"blockedReason,omitempty"`
+	Failure            *TaskFailure      `json:"failure,omitempty"`
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`
 	WriteScope         WriteScope        `json:"writeScope"`

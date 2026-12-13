@@ -157,11 +157,24 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	if env.Memory != nil {
 		defer env.Memory.Close()
 	}
+	// A worker that cannot build a request must not accept a task only to fail it
+	// minutes later. This is a local configuration check and sends no network
+	// request, so a transient outage still surfaces at dispatch time.
+	providerReady, providerIssue := true, ""
+	switch {
+	case model == "":
+		providerReady, providerIssue = false, "no model resolved for this worker"
+	case cfg.BaseURL == "" && providerName == "":
+		providerReady, providerIssue = false, "no provider or base URL configured"
+	case credential.ResolvedValue() == "":
+		providerReady, providerIssue = false, "no credential resolved for provider "+providerName
+	}
 	w := &worker{
 		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
-		writeEnabled: strings.Contains(","+*capabilities+",", ",write,"),
-		baseGrants:   baseGrants,
-		steering:     make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
+		writeEnabled:  strings.Contains(","+*capabilities+",", ",write,"),
+		baseGrants:    baseGrants,
+		providerReady: providerReady, providerIssue: providerIssue,
+		steering: make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
 	}
 	w.tools = append(w.env.Tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})
@@ -217,6 +230,10 @@ type worker struct {
 	project      string
 	token        string
 	writeEnabled bool
+	// providerReady is the local configuration check reported in worker.hello.
+	// providerIssue explains a false value to the manager.
+	providerReady bool
+	providerIssue string
 
 	mu           sync.Mutex
 	peers        map[*workerproto.Peer]struct{}
@@ -278,7 +295,9 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 		}
 		return json.RawMessage(`{"stopped":true}`), nil
 	case "worker.hello":
-		return json.Marshal(manager.WorkerHello{PID: os.Getpid(), PaneID: os.Getenv("TUIOS_PANE_ID"), Project: w.project, Provider: w.env.ProviderName, Model: w.model})
+		return json.Marshal(manager.WorkerHello{PID: os.Getpid(), PaneID: os.Getenv("TUIOS_PANE_ID"),
+			Project: w.project, Provider: w.env.ProviderName, Model: w.model,
+			ProviderReady: w.providerReady, ProviderIssue: w.providerIssue})
 	case "worker.status":
 		w.mu.Lock()
 		status := struct {

@@ -358,6 +358,13 @@ func (b *WorkspaceBackend) bindWorker(ctx context.Context, worker Worker, status
 			worker.WorkerInstance = status.Instance + ":" + hello.PaneID
 			worker.Status, worker.PID = WorkerReady, hello.PID
 			worker.Project, worker.Provider, worker.Model = hello.Project, hello.Provider, hello.Model
+			// A worker that cannot build a request should say so before a task is
+			// dispatched, not after it fails minutes later.
+			if !hello.ProviderReady {
+				worker.LastError = hello.ProviderIssue
+			} else {
+				worker.LastError = ""
+			}
 			worker.StartedAt = time.Now().UTC()
 			return worker, nil
 		}

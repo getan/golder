@@ -60,7 +60,7 @@ func TestManagerToolDefaultsBeforeApproval(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	project := permissions.Canonical(t.TempDir())
-	tools := managerTools(m, project, true)
+	tools := managerTools(m, project, true, permissions.New(permissions.Ask))
 	for _, tc := range []struct {
 		name, args string
 		want       map[string]string
@@ -114,7 +114,7 @@ func TestManagerCanReadAndPatchWithoutAWorker(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	project, outside := permissions.Canonical(t.TempDir()), t.TempDir()
-	tools := projectTools(m, project)
+	tools := projectTools(m, project, nil)
 	reg := run.ToolRegistry(tools)
 	for _, name := range []string{"read", "grep", "find", "view_image", "apply_patch", "todo", "get_context_remaining", "new_context", "bash", "write_stdin", "webfetch", "websearch"} {
 		if _, ok := reg.Get(name); !ok {
@@ -122,8 +122,11 @@ func TestManagerCanReadAndPatchWithoutAWorker(t *testing.T) {
 		}
 	}
 	bash, _ := reg.Get("bash")
-	if !bash.(*agenttool.BashTool).InspectOnly {
-		t.Fatal("manager shell could bypass the write lease")
+	// The manager does first-line work itself (git, tests, builds), so its shell
+	// is writable; the lease now serializes dispatch instead. See
+	// run.ManagedSessionTools and manager.AssignTask.
+	if bash.(*agenttool.BashTool).InspectOnly {
+		t.Fatal("manager shell is read-only, so first-line work is impossible")
 	}
 	edit, _ := reg.Get("apply_patch")
 	args, _ := json.Marshal(map[string]string{"patch": "*** Begin Patch\n*** Add File: notes.txt\n+local edit\n*** End Patch"})

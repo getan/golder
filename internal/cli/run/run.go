@@ -379,10 +379,18 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 	return append(ProjectFileTools(cwd, ReadableExtraRoots()), builtinSessionTools(cwd, false, false)...)
 }
 
-// ManagedSessionTools uses the standard built-ins without giving shell helpers
-// a way around the Manager's repository write leases.
+// ManagedSessionTools is the built-in set for every agent the manager control
+// plane owns: the manager itself and each worker. Its shell is writable, exactly
+// like an ordinary golder session, because these agents do first-line work —
+// git, tests, builds — and a read-only shell made that impossible.
+//
+// This deliberately gives up the shell half of the repository write lease. A
+// shell command carries no lease, so an agent can touch a repository that a
+// leased agent is writing; the lease now only serializes task dispatch, where
+// the manager still refuses a second write task on the same repository.
+// taskOwned keeps the per-attempt pane lifecycle that workers rely on.
 func ManagedSessionTools(cwd string, taskOwned bool) []agentcore.AgentTool {
-	return builtinSessionTools(cwd, true, taskOwned)
+	return builtinSessionTools(cwd, false, taskOwned)
 }
 
 func builtinSessionTools(cwd string, inspectOnly, taskOwned bool) []agentcore.AgentTool {

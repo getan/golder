@@ -25,9 +25,12 @@ type managerPanel struct {
 	selected                              int
 	focused, details, reviewing, disabled bool
 	seen                                  map[string]bool
-	refreshFailed                         bool
-	lastScan                              time.Time
-	reviewRetryAt                         time.Time
+	// collapsed holds the workers rendered as one line. Expanded is the default:
+	// a folded row hides exactly the goal and progress that explain the task.
+	collapsed     map[string]bool
+	refreshFailed bool
+	lastScan      time.Time
+	reviewRetryAt time.Time
 }
 
 type managerRefreshMsg struct {
@@ -149,12 +152,35 @@ func (m *Model) managerKey(key string) bool {
 		p.selected = min(max(0, len(p.view.Workers)-1), p.selected+1)
 	case "enter":
 		p.details = !p.details
+	case "space":
+		// Fold the selected worker to one line. With several workers the
+		// expanded blocks are what makes the panel tall, so the fold is per
+		// worker rather than all-or-nothing.
+		p.toggleCollapsed()
 	case "esc":
 		p.focused, p.details = false, false
 	default:
 		return false
 	}
 	return true
+}
+
+// toggleCollapsed flips one worker's fold state. The map is created on first
+// use so an untouched panel needs no initialization and every worker starts
+// expanded, which is the state that shows what it is doing.
+func (p *managerPanel) toggleCollapsed() {
+	if p.selected >= len(p.view.Workers) {
+		return
+	}
+	id := p.view.Workers[p.selected].ID
+	if p.collapsed[id] {
+		delete(p.collapsed, id)
+		return
+	}
+	if p.collapsed == nil {
+		p.collapsed = make(map[string]bool)
+	}
+	p.collapsed[id] = true
 }
 
 func (m Model) managerLines(width int) []string {
@@ -172,25 +198,44 @@ func (m Model) managerLines(width int) []string {
 	if p.refreshFailed {
 		mode += " · partial refresh"
 	}
-	lines := []string{fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto", len(p.view.Workers), len(p.view.Attention), mode)}
+	lines := []string{fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto / space fold", len(p.view.Workers), len(p.view.Attention), mode)}
 	if len(p.view.Workers) == 0 {
 		lines = append(lines, "No workers discovered")
 		return lines
 	}
 	if !p.focused {
 		selected := min(p.selected, len(p.view.Workers)-1)
-		lines = append(lines, managerCompactWorkerLine(p.view.Workers[selected]))
+		lines = append(lines, managerWorkerLines("> ", p.view.Workers[selected])...)
 	} else {
-		rows := min(4, max(1, m.height/6))
-		start := max(0, p.selected-rows+1)
-		end := min(len(p.view.Workers), start+rows)
-		for i := start; i < end; i++ {
-			r := p.view.Workers[i]
+		// An expanded worker costs up to three lines and a folded one a single
+		// line, so the visible window is measured in lines rather than workers:
+		// folding a neighbour is what lets the selection show more of them.
+		const expandedLines = 3
+		budget := max(expandedLines, m.height/3)
+		// The selection can outlive the worker it pointed at: a refresh may drop
+		// entries while the panel keeps its index.
+		selected := min(p.selected, len(p.view.Workers)-1)
+		start := selected
+		for start > 0 && budget-managerWorkerCost(p, p.view.Workers[start-1]) >= expandedLines {
+			start--
+			budget -= managerWorkerCost(p, p.view.Workers[start])
+		}
+		for i := start; i < len(p.view.Workers); i++ {
+			cost := managerWorkerCost(p, p.view.Workers[i])
+			if i > start && cost > budget {
+				break
+			}
+			budget -= cost
 			marker := "  "
-			if i == p.selected {
+			if i == selected {
 				marker = "> "
 			}
-			lines = append(lines, fmt.Sprintf("%s%s  %s  %s", marker, managerWorkerName(r), managerWorkerState(r), r.Goal))
+			row := p.view.Workers[i]
+			if p.collapsed[row.ID] {
+				lines = append(lines, managerCollapsedWorkerLine(marker, row))
+				continue
+			}
+			lines = append(lines, managerWorkerLines(marker, row)...)
 		}
 	}
 	if p.details && p.selected < len(p.view.Workers) {
@@ -230,13 +275,73 @@ func managerWorkerState(row manager.WorkerView) string {
 	return state
 }
 
-func managerCompactWorkerLine(row manager.WorkerView) string {
-	progress := []string{row.Step, row.LastTool}
+// managerWorkerLines renders one worker as a small block: identity and state,
+// the goal on its own line, then live progress. Cramming the goal onto the
+// identity line truncated exactly the part that explains what the worker is
+// doing, which made the panel useless for a long task.
+func managerWorkerLines(marker string, row manager.WorkerView) []string {
+	lines := []string{fmt.Sprintf("%s%s  %s", marker, managerWorkerName(row), managerWorkerState(row))}
+	if row.Goal != "" {
+		lines = append(lines, "    "+row.Goal)
+	}
+	if progress := managerWorkerProgress(row); progress != "" {
+		lines = append(lines, "    "+progress)
+	}
+	return lines
+}
+
+func managerWorkerProgress(row manager.WorkerView) string {
+	parts := make([]string, 0, 8)
+	for _, value := range []string{row.Step, row.LastTool} {
+		if value != "" {
+			parts = append(parts, value)
+		}
+	}
 	if row.Files > 0 {
-		progress = append(progress, fmt.Sprintf("%d files", row.Files))
+		parts = append(parts, fmt.Sprintf("%d files", row.Files))
 	}
 	if row.Tokens > 0 {
-		progress = append(progress, fmt.Sprintf("%d tokens", row.Tokens))
+		parts = append(parts, fmt.Sprintf("%d tokens", row.Tokens))
 	}
-	return fmt.Sprintf("> %s  %s  %s  %s · dispatchable=%t", managerWorkerName(row), managerWorkerState(row), row.Goal, strings.Join(progress, " · "), row.Dispatchable)
+	if row.Tests != "" {
+		parts = append(parts, row.Tests)
+	}
+	parts = append(parts, fmt.Sprintf("dispatchable=%t", row.Dispatchable))
+	if row.Reason != "" {
+		parts = append(parts, "reason="+row.Reason)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// managerCollapsedWorkerLine is the folded form: one line that keeps identity,
+// state and whichever progress still answers "is it moving". The goal stays
+// last because it is the longest part and the least time-sensitive, so it is
+// the field that should lose the race for width.
+func managerCollapsedWorkerLine(marker string, row manager.WorkerView) string {
+	parts := []string{"▸ " + managerWorkerName(row), managerWorkerState(row)}
+	if row.Tokens > 0 {
+		parts = append(parts, fmt.Sprintf("%d tokens", row.Tokens))
+	}
+	if row.Goal != "" {
+		parts = append(parts, row.Goal)
+	}
+	return marker + strings.Join(parts, "  ")
+}
+
+// managerWorkerCost is how many lines a worker occupies in the panel. It has to
+// match what managerWorkerLines actually emits, because the visible window is
+// measured in lines: counting a folded row as three would hide workers that do
+// fit, and counting an expanded row as one would overflow the reserved space.
+func managerWorkerCost(p managerPanel, row manager.WorkerView) int {
+	if p.collapsed[row.ID] {
+		return 1
+	}
+	cost := 1 // identity and state
+	if row.Goal != "" {
+		cost++
+	}
+	if managerWorkerProgress(row) != "" {
+		cost++
+	}
+	return cost
 }

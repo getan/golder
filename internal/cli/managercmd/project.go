@@ -59,11 +59,13 @@ func localDirectory(base, raw string) (string, error) {
 	return resolved, nil
 }
 
-func projectTools(m *manager.Manager, project string) []agentcore.AgentTool {
+func projectTools(m *manager.Manager, project string, mode *permissions.State) []agentcore.AgentTool {
 	tools := run.ProjectFileTools(project, nil)
 	for i, tool := range tools {
-		tools[i] = projectFileTool{AgentTool: tool, manager: m, project: project, repo: session.ProjectRoot(project)}
+		tools[i] = projectFileTool{AgentTool: tool, manager: m, project: project, repo: session.ProjectRoot(project), mode: mode}
 	}
+	// The manager does first-line work itself, so its shell runs ordinary
+	// commands (git, tests, builds) exactly as an ordinary session does.
 	return append(tools, run.ManagedSessionTools(project, false)...)
 }
 
@@ -75,9 +77,15 @@ type projectFileTool struct {
 	manager *manager.Manager
 	project string
 	repo    string
+	mode    *permissions.State
 }
 
-func (t projectFileTool) RequiresOperatorConfirmation() bool { return t.Name() == "apply_patch" }
+// RequiresOperatorConfirmation follows the live mode. Outside ask, consent.go
+// denies every tool that declares this requirement, so a static true would leave
+// the manager unable to write at all in auto mode.
+func (t projectFileTool) RequiresOperatorConfirmation() bool {
+	return t.Name() == "apply_patch" && (t.mode == nil || t.mode.Mode() == permissions.Ask)
+}
 
 func (t projectFileTool) PrepareCall(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	return args, t.checkPaths(args)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -37,6 +38,7 @@ type interactiveConfig struct {
 	Thinking     string `toml:"thinking"`
 	AutoReview   *bool  `toml:"auto_review"`
 	MetadataOnly bool   `toml:"metadata_only"`
+	Permissions  string `toml:"permissions"`
 }
 
 func runInteractive(ctx context.Context, m *manager.Manager, root, version string, args []string, errOut io.Writer) int {
@@ -63,6 +65,7 @@ func runInteractive(ctx context.Context, m *manager.Manager, root, version strin
 	auto := fs.Bool("auto-review", cfg.AutoReview == nil || *cfg.AutoReview, "run bounded advisory reviews while idle")
 	projectArg := fs.String("project", "", "local project directory (default: current project root)")
 	fs.BoolVar(&cfg.MetadataOnly, "metadata-only", cfg.MetadataOnly, "never send worker evidence or narrative to the model")
+	fs.StringVar(&cfg.Permissions, "permissions", cfg.Permissions, "approval mode: auto (default) or ask")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
 	}
@@ -112,12 +115,17 @@ func runInteractive(ctx context.Context, m *manager.Manager, root, version strin
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tools := managerTools(m, project, cfg.MetadataOnly)
+	mode, err := resolveManagerMode(cfg.Permissions)
+	if err != nil {
+		fmt.Fprintln(errOut, "golder manager:", err)
+		return 2
+	}
+	perms := permissions.New(mode)
+	tools := managerTools(m, project, cfg.MetadataOnly, perms)
 	policy := run.NewToolPolicy(launch.AllowedTools, launch.DisallowedTools)
 	if !launch.NoTools {
-		tools = append(tools, run.ApplyToolPolicy(projectTools(m, project), policy)...)
+		tools = append(tools, run.ApplyToolPolicy(projectTools(m, project, perms), policy)...)
 	}
-	perms := permissions.New(permissions.Ask)
 	run.WirePermissionState(tools, perms)
 	defer run.KillShellSessions(tools)
 	if err := tui.Run(tui.Options{Model: vals.Model, ProviderName: providerName, Provider: prov, Credentials: creds,
@@ -130,6 +138,22 @@ func runInteractive(ctx context.Context, m *manager.Manager, root, version strin
 		return 1
 	}
 	return 0
+}
+
+// resolveManagerMode maps the manager's own setting onto an approval mode. The
+// manager defaults to auto like the main CLI; ask stays available because it is
+// the only mode in which consent.go lets a confirm-class tool run at all.
+func resolveManagerMode(value string) (permissions.Mode, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return permissions.Auto, nil
+	case "auto":
+		return permissions.Auto, nil
+	case "ask":
+		return permissions.Ask, nil
+	default:
+		return permissions.Auto, fmt.Errorf("unknown manager permissions mode %q (want auto or ask)", value)
+	}
 }
 
 func managerLaunchValues(cfg interactiveConfig, global config.FileConfig) launchcfg.Values {

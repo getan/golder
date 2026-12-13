@@ -262,6 +262,9 @@ func (m *Manager) FailTask(ctx context.Context, taskID string, attempt int, inst
 		return Task{}, fmt.Errorf("manager: cannot fail a %s task", task.Status)
 	}
 	task.Status, task.BlockedReason = TaskFailed, Brief(reason, 160)
+	code, retryable := ClassifyFailure(reason)
+	task.Failure = &TaskFailure{Code: code, Message: Brief(reason, 300), Source: "worker",
+		Retryable: retryable, Attempt: task.Attempt, CreatedAt: time.Now().UTC()}
 	m.leases.Release(task.WriteScope.LeaseID)
 	task.WriteScope.LeaseID = ""
 	m.setWorkerIdleLocked(task.Assignee)
@@ -276,6 +279,9 @@ func (m *Manager) WakeEvents() <-chan Event { return m.wake }
 
 // Workers returns the current registry snapshot.
 func (m *Manager) Workers() []Worker { return m.registry.List() }
+
+// WorkersByID returns one registered worker, for diagnostics projections.
+func (m *Manager) WorkersByID(id string) (Worker, bool) { return m.registry.Get(id) }
 
 // Tasks returns the current task snapshot.
 func (m *Manager) Tasks() []Task { return m.tasks.List() }
@@ -293,32 +299,82 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return nil
-	}
 	byInstance := make(map[string]Worker)
 	byID := make(map[string]Worker)
 	for _, worker := range workers {
 		byInstance[worker.WorkerInstance] = worker
 		byID[worker.ID] = worker
 	}
+
+	// Decide which workers need a control probe before taking the state lock: a
+	// probe waits on a socket, and holding m.mu across it would serialize every
+	// other manager operation behind the slowest worker.
+	now := time.Now()
+	var probes []Worker
+	for _, worker := range m.registry.List() {
+		if worker.GWPSocket == "" || worker.GWPTokenFile == "" || worker.Status == WorkerStopped {
+			continue // legacy discovered records are pruned at startup
+		}
+		if _, seen := byInstance[worker.WorkerInstance]; seen {
+			continue
+		}
+		if _, seen := byID[worker.ID]; seen {
+			continue
+		}
+		if now.Sub(worker.LastSeenAt) < registryProbeAfter {
+			continue // a worker seen a moment ago does not need the round trip
+		}
+		probes = append(probes, worker)
+	}
+	// Pane discovery is not proof of death: a freshly created worker pane reports
+	// an empty ForegroundCmd until its command settles, which used to downgrade a
+	// healthy GWP endpoint to unknown and make it undispatchable. Ask the worker
+	// itself, concurrently, and never read an inconclusive probe as a death.
+	probed := m.probeWorkers(ctx, probes)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
 	for _, worker := range m.registry.List() {
 		if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
 			continue // legacy discovered records are pruned at startup
+		}
+		if worker.Status == WorkerStopped {
+			continue
 		}
 		_, seen := byInstance[worker.WorkerInstance]
 		if !seen {
 			_, seen = byID[worker.ID]
 		}
-		if !seen && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 10*time.Second {
-			if err := m.registry.setStatus(ctx, worker.ID, WorkerUnknown); err != nil {
+		if !seen {
+			result, ok := probed[worker.ID]
+			if !ok {
+				// Inconclusive: the round's budget ran out before this probe ran.
+				// Leaving the record untouched is the only honest answer.
+				continue
+			}
+			if !result.alive {
+				worker.Status, worker.Reason = WorkerUnknown, WorkerReasonProcessExited
+				worker.LastError = Brief(probeFailure(result), 160)
+				if err := m.registry.Upsert(ctx, worker); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		// A worker proven reachable must not stay stuck in the unknown state an
+		// earlier failed probe left behind: that used to need an operator restart.
+		if worker.Status == WorkerUnknown {
+			worker.Status = WorkerReady
+			worker.Reason, worker.LastError = "", ""
+			if err := m.registry.Upsert(ctx, worker); err != nil {
 				return err
 			}
 			continue
 		}
-		if seen && worker.Status != WorkerStopped && time.Since(worker.LastSeenAt) >= 3*time.Second {
+		if time.Since(worker.LastSeenAt) >= 3*time.Second {
 			// Presence refreshes the heartbeat, not the runtime status or endpoint.
 			if err := m.registry.Upsert(ctx, worker); err != nil {
 				return err
@@ -571,8 +627,12 @@ func (m *Manager) AssignTask(ctx context.Context, taskID, workerID string) (Task
 			return Task{}, err
 		}
 	}
+	if worker.Status == WorkerStarting || worker.Reason == WorkerReasonHelloPending {
+		return Task{}, fmt.Errorf("manager: worker %s is still starting (%s); retry shortly or call workers_status", workerID, worker.Status)
+	}
 	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
-		return Task{}, fmt.Errorf("manager: worker %s is %s", workerID, worker.Status)
+		return Task{}, fmt.Errorf("manager: worker %s is %s (%s): %s; call workers_status, then workers_start or recreate it",
+			workerID, worker.Status, workerReasonOrNone(worker), Brief(worker.LastError, 160))
 	}
 	// A worker runs one task at a time (its process rejects a second assign).
 	// Refuse here, before mutating the task or taking a lease, so the manager
@@ -1015,18 +1075,24 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		_ = m.SyncTask(ctx, taskID)
+		// A sync failure is a fact about the worker, not a reason to hide the
+		// task's last known state: keep it and surface it with a settled task or
+		// a cancelled wait.
+		var syncErr error
+		if err := m.SyncTask(ctx, taskID); err != nil && ctx.Err() == nil {
+			syncErr = err
+		}
 		task, ok := m.tasks.Get(taskID)
 		if !ok {
 			return Task{}, ErrTaskNotFound
 		}
 		switch task.Status {
 		case TaskReview, TaskDone, TaskFailed, TaskBlocked:
-			return task, nil
+			return task, syncErr
 		}
 		select {
 		case <-ctx.Done():
-			return Task{}, ctx.Err()
+			return task, errors.Join(ctx.Err(), syncErr)
 		case <-ticker.C:
 		}
 	}

@@ -1,0 +1,74 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+const (
+	// registryProbeAfter is how long a worker may go unseen by pane discovery
+	// before the manager asks it directly.
+	registryProbeAfter = 3 * time.Second
+	// registryProbeBudget caps one round of probes. Workers still unprobed when
+	// it expires are left untouched rather than guessed at.
+	registryProbeBudget = 8 * time.Second
+	// registryProbeLimit bounds concurrent probes so a large registry does not
+	// open one socket per worker at once.
+	registryProbeLimit = 8
+)
+
+// workerProbe is one control-plane liveness answer.
+type workerProbe struct {
+	alive bool
+	err   error
+}
+
+func probeFailure(p workerProbe) string {
+	if p.err != nil {
+		return p.err.Error()
+	}
+	return "control probe failed"
+}
+
+// probeWorkers asks each worker for a liveness answer concurrently, inside one
+// shared budget. A probe that times out or is cut short is absent from the
+// result: an inconclusive round is not evidence that a worker died, and reading
+// it as one would downgrade a healthy worker on a slow host.
+func (m *Manager) probeWorkers(ctx context.Context, workers []Worker) map[string]workerProbe {
+	if len(workers) == 0 || m.backend == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, registryProbeBudget)
+	defer cancel()
+	var (
+		mu  sync.Mutex
+		out = make(map[string]workerProbe, len(workers))
+		sem = make(chan struct{}, registryProbeLimit)
+		wg  sync.WaitGroup
+	)
+	for _, worker := range workers {
+		wg.Add(1)
+		go func(worker Worker) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			err := m.backend.Send(ctx, worker, "ping", nil)
+			if err != nil && (ctx.Err() != nil ||
+				errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				// No answer is not the same answer as a refusal.
+				return
+			}
+			mu.Lock()
+			out[worker.ID] = workerProbe{alive: err == nil, err: err}
+			mu.Unlock()
+		}(worker)
+	}
+	wg.Wait()
+	return out
+}

@@ -39,6 +39,11 @@ type WorkerHello struct {
 	Project  string `json:"project"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// ProviderReady is the worker's own local configuration check (model
+	// resolved, provider known, credential present). It is not a network probe:
+	// a gateway outage still surfaces at dispatch time.
+	ProviderReady bool   `json:"providerReady"`
+	ProviderIssue string `json:"providerIssue,omitempty"`
 }
 
 type replayKey struct{}

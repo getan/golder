@@ -9,11 +9,13 @@ import (
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/permissions"
 )
 
 type controlTool struct {
 	name, description, schema string
 	confirm                   bool
+	mode                      *permissions.State
 	do                        func(context.Context, json.RawMessage) (any, error)
 }
 
@@ -41,9 +43,23 @@ func (t controlTool) Schema() json.RawMessage { return json.RawMessage(t.schema)
 func (t controlTool) ExecutionMode() agentcore.ToolExecutionMode {
 	return agentcore.ToolExecutionSequential
 }
-func (t controlTool) RequiresOperatorConfirmation() bool { return t.confirm }
+
+// RequiresOperatorConfirmation reports whether this call still needs a person's
+// exact approval. Outside ask, consent.go denies any tool that declares the
+// requirement, so a static answer would make the manager's whole control plane
+// inert in auto mode. tasks_review is the exception: it applies a verdict to a
+// worker's delivered work, and that stays a person's decision in every mode.
+func (t controlTool) RequiresOperatorConfirmation() bool {
+	if !t.confirm {
+		return false
+	}
+	if t.name == "tasks_review" {
+		return true
+	}
+	return t.mode == nil || t.mode.Mode() == permissions.Ask
+}
 func (t controlTool) Execute(ctx context.Context, id string, args json.RawMessage, _ agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
-	if t.confirm && !agentcore.OperatorConfirmedFor(ctx, id, t.name, args) {
+	if t.RequiresOperatorConfirmation() && !agentcore.OperatorConfirmedFor(ctx, id, t.name, args) {
 		return agentcore.AgentToolResult{}, errors.New("this manager action requires exact operator confirmation")
 	}
 	value, err := t.do(ctx, args)
@@ -57,16 +73,16 @@ func (t controlTool) Execute(ctx context.Context, id string, args json.RawMessag
 	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(string(data))}}, nil
 }
 
-func managerTools(m *manager.Manager, project string, metadataOnly bool) []agentcore.AgentTool {
+func managerTools(m *manager.Manager, project string, metadataOnly bool, mode *permissions.State) []agentcore.AgentTool {
 	const taskSchema = `{"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"additionalProperties":false}`
 	const messageSchema = `{"type":"object","properties":{"taskId":{"type":"string"},"body":{"type":"string","maxLength":4096}},"required":["taskId","body"],"additionalProperties":false}`
 	const workerSchema = `{"type":"object","properties":{"workerId":{"type":"string"}},"required":["workerId"],"additionalProperties":false}`
 	var tools []agentcore.AgentTool
 	add := func(name, description, schema string, confirm bool, f func(context.Context, json.RawMessage) (any, error)) {
-		tools = append(tools, controlTool{name, description, schema, confirm, f})
+		tools = append(tools, controlTool{name: name, description: description, schema: schema, confirm: confirm, mode: mode, do: f})
 	}
 	addPrepared := func(name, description, schema string, f func(context.Context, json.RawMessage) (any, error), prepare func(json.RawMessage) (json.RawMessage, error)) {
-		tools = append(tools, preparedControlTool{controlTool{name, description, schema, true, f}, prepare})
+		tools = append(tools, preparedControlTool{controlTool{name: name, description: description, schema: schema, confirm: true, mode: mode, do: f}, prepare})
 	}
 	add("project_context", "Read the current local project directory, default worker template, and built-in template capabilities. No platform registration is needed.", `{"type":"object","additionalProperties":false}`, false, func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"project": project, "repo": project, "defaultTemplate": defaultWorkerTemplate,
@@ -83,7 +99,12 @@ func managerTools(m *manager.Manager, project string, metadataOnly bool) []agent
 		return v
 	}
 	publicTask := func(task manager.Task, err error) (any, error) {
-		return map[string]any{"id": task.ID, "status": task.Status, "attempt": task.Attempt, "workerId": task.Assignee}, err
+		out := map[string]any{"id": task.ID, "status": task.Status, "attempt": task.Attempt,
+			"workerId": task.Assignee, "blockedReason": task.BlockedReason}
+		if task.Failure != nil {
+			out["failure"] = task.Failure
+		}
+		return out, err
 	}
 	for _, name := range []string{"workers_list", "tasks_report", "approvals_list"} {
 		add(name, "Read the current manager projection. Approvals are read-only; this cannot authorize any tool call.", `{"type":"object","additionalProperties":false}`, false, func(_ context.Context, _ json.RawMessage) (any, error) {
@@ -110,11 +131,8 @@ func managerTools(m *manager.Manager, project string, metadataOnly bool) []agent
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, err
 		}
-		if info, ok := m.ReviewInput(args.TaskID, metadataOnly); ok {
-			return info, nil
-		}
 		if task, ok := m.Task(args.TaskID); ok {
-			return publicTask(task, nil)
+			return taskDiagnostics(m, task, metadataOnly), nil
 		}
 		return nil, manager.ErrTaskNotFound
 	})
@@ -124,7 +142,14 @@ func managerTools(m *manager.Manager, project string, metadataOnly bool) []agent
 			return nil, err
 		}
 		w, err := m.CreateWorker(ctx, req)
-		return map[string]string{"id": w.ID, "instance": w.WorkerInstance, "workspace": w.Workspace, "paneId": w.PaneID, "project": w.Project, "template": w.Template}, err
+		out := map[string]any{"id": w.ID, "instance": w.WorkerInstance, "workspace": w.Workspace,
+			"paneId": w.PaneID, "project": w.Project, "template": w.Template,
+			"status": w.Status, "reason": w.Reason,
+			"dispatchable": w.Status == manager.WorkerReady || w.Status == manager.WorkerIdle}
+		if w.Status == manager.WorkerStarting {
+			out["nextStep"] = "wait for ready, or call workers_status"
+		}
+		return out, err
 	}, func(raw json.RawMessage) (json.RawMessage, error) {
 		// This shape mirrors the public schema, not the larger internal request.
 		var a struct {
@@ -282,4 +307,35 @@ func resolveDefault(value, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// taskDiagnostics is the single read that answers "what happened to this task".
+// It carries bounded facts and redacted evidence only — never a transcript — so
+// a caller does not have to cross-reference workers_status to explain a failure.
+func taskDiagnostics(m *manager.Manager, task manager.Task, metadataOnly bool) map[string]any {
+	out := map[string]any{
+		"id": task.ID, "status": task.Status, "attempt": task.Attempt,
+		"workerId": task.Assignee, "blockedReason": task.BlockedReason,
+		"step": task.Progress.Step, "lastTool": task.Progress.LastTool,
+		"tokens": task.Progress.Tokens, "files": len(task.Progress.FilesChanged),
+		"updatedAt": task.UpdatedAt,
+	}
+	if task.Failure != nil {
+		out["failure"] = task.Failure
+	}
+	if worker, ok := m.WorkersByID(task.Assignee); ok {
+		out["workerStatus"], out["workerReason"] = worker.Status, worker.Reason
+		out["workerLastError"], out["workerLastSeenAt"] = worker.LastError, worker.LastSeenAt
+	}
+	if !metadataOnly {
+		out["goal"] = manager.Brief(task.Goal, 512)
+		out["tests"] = manager.Brief(task.Progress.Tests, 200)
+		if n := len(task.Evidence); n > 0 {
+			if last := task.Evidence[n-1]; last.Redacted {
+				out["lastEvidence"] = map[string]string{
+					"kind": last.Kind, "summary": manager.Brief(last.Summary, 800), "source": last.Source}
+			}
+		}
+	}
+	return out
 }
