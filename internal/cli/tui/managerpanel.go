@@ -31,6 +31,10 @@ type managerPanel struct {
 	refreshFailed bool
 	lastScan      time.Time
 	reviewRetryAt time.Time
+	// notice is the result of the last manual action on the panel. A dismissal
+	// can be refused (the task may still progress), and the refusal has to be
+	// visible: silently doing nothing looks like a broken key.
+	notice string
 }
 
 type managerRefreshMsg struct {
@@ -159,10 +163,49 @@ func (m *Model) managerKey(key string) bool {
 		p.toggleCollapsed()
 	case "esc":
 		p.focused, p.details = false, false
+	case "d":
+		p.dismissSelected(m)
 	default:
 		return false
 	}
 	return true
+}
+
+// dismissSelected closes the selected worker's current task.
+//
+// This runs inline rather than through a tea.Cmd because the panel's key handler
+// has no command channel: a dismissal is one local append with no network, so
+// the cost of doing it synchronously is a single short write, and the result can
+// be shown immediately. A refusal is surfaced in notice — a key that silently
+// does nothing when a task cannot be closed reads as broken.
+func (p *managerPanel) dismissSelected(m *Model) {
+	if len(p.view.Workers) == 0 || p.selected >= len(p.view.Workers) {
+		p.notice = "no worker selected"
+		return
+	}
+	row := p.view.Workers[p.selected]
+	// Report the row's own state before the core guard: a worker with no task is
+	// a no-op whatever the manager's state is, and "no task" is the actionable
+	// message. Mentioning an unrelated problem first would send the operator
+	// looking in the wrong place.
+	if row.TaskID == "" {
+		p.notice = row.Name + ": no task"
+		return
+	}
+	if m.opts.Manager == nil || m.opts.Manager.Core == nil {
+		p.notice = "manager core unavailable"
+		return
+	}
+	task, err := m.opts.Manager.Core.DismissTask(context.Background(), row.TaskID)
+	if err != nil {
+		p.notice = manager.Brief(err.Error(), 120)
+		return
+	}
+	p.notice = "dismissed " + task.ID
+	// Refresh immediately so the row does not keep claiming a status the store
+	// no longer holds until the next tick.
+	p.view = m.opts.Manager.Core.View(time.Now())
+	p.selected = min(p.selected, max(0, len(p.view.Workers)-1))
 }
 
 // toggleCollapsed flips one worker's fold state. The map is created on first
@@ -199,6 +242,11 @@ func (m Model) managerLines(width int) []string {
 		mode += " · partial refresh"
 	}
 	lines := []string{fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto / space fold", len(p.view.Workers), len(p.view.Attention), mode)}
+	// The result of the last manual action goes above the rows: a refused
+	// dismissal has to be visible, or the key looks broken.
+	if p.notice != "" {
+		lines = append(lines, "· "+p.notice)
+	}
 	if len(p.view.Workers) == 0 {
 		lines = append(lines, "No workers discovered")
 		return lines

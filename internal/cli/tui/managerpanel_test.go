@@ -111,3 +111,98 @@ func TestManagerWorkerCostMatchesRenderedLines(t *testing.T) {
 		}
 	}
 }
+
+// TestManagerDismissKeyGuards pins that the dismiss key never panics and always
+// explains itself. The panel is live while a person is typing, so a nil core or
+// an empty selection has to be a message, not a crash.
+func TestManagerDismissKeyGuards(t *testing.T) {
+	cases := []struct {
+		name   string
+		model  func() *Model
+		expect string
+	}{
+		{
+			name: "no workers",
+			model: func() *Model {
+				m := NewModel(Options{})
+				m.height = 24
+				m.opts.Manager = &ManagerOptions{}
+				m.managerPanel.focused = true
+				return &m
+			},
+			expect: "no worker selected",
+		},
+		{
+			name: "core unavailable",
+			model: func() *Model {
+				m := NewModel(Options{})
+				m.height = 24
+				m.opts.Manager = &ManagerOptions{}
+				m.managerPanel.focused = true
+				// A task id is required to reach the core guard: the row's own
+				// state is reported first, so a taskless worker would stop there.
+				m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w", TaskID: "task-1"}}}
+				return &m
+			},
+			expect: "core unavailable",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.model()
+			if !m.managerKey("d") {
+				t.Fatal("dismiss key was not consumed")
+			}
+			if got := m.managerPanel.notice; !strings.Contains(got, tc.expect) {
+				t.Fatalf("notice = %q, want it to mention %q", got, tc.expect)
+			}
+		})
+	}
+}
+
+// TestManagerDismissKeyWithoutTask keeps a worker that carries no task from
+// producing a dismissal attempt.
+func TestManagerDismissKeyWithoutTask(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.focused = true
+	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "idle-worker"}}}
+	if !m.managerKey("d") {
+		t.Fatal("dismiss key was not consumed")
+	}
+	if got := m.managerPanel.notice; !strings.Contains(got, "no task") {
+		t.Fatalf("notice = %q, want it to mention no task", got)
+	}
+}
+
+// TestManagerDismissKeyNeedsFocus pins the gate: the panel must be focused
+// before a plain letter key acts, or typing "d" into the prompt would dismiss a
+// task.
+func TestManagerDismissKeyNeedsFocus(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w"}}}
+	if m.managerKey("d") {
+		t.Fatal("dismiss key acted while the panel was unfocused")
+	}
+	if got := m.managerPanel.notice; got != "" {
+		t.Fatalf("notice = %q, want no action when unfocused", got)
+	}
+}
+
+// TestManagerNoticeIsRendered pins that a refusal reaches the screen: an
+// invisible failure reads as a broken key.
+func TestManagerNoticeIsRendered(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.notice = "dismissed task-1"
+	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w", Status: manager.WorkerIdle}}}
+
+	joined := strings.Join(m.managerLines(100), "\n")
+	if !strings.Contains(joined, "dismissed task-1") {
+		t.Fatalf("notice missing from panel: %q", joined)
+	}
+}
