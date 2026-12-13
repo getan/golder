@@ -68,6 +68,10 @@ type Theme struct {
 	ScrollTrack lipgloss.Style
 	// Spinner styles the animated "working" indicator glyph + verb (warm coral).
 	Spinner lipgloss.Style
+	// ManagerWorker styles the identity line of a managed worker row: its glyph,
+	// name and state. Violet, so a peer process reads as distinct from this
+	// turn's spinner (coral) and from tool cards (cyan).
+	ManagerWorker lipgloss.Style
 	// MenuHeader styles the category headers in the slash-command popup (bold,
 	// terminal default color, so the groups stand out above the dimmed rows).
 	MenuHeader lipgloss.Style
@@ -99,6 +103,10 @@ const (
 	colorToastBg  = "238" // toast background (neutral dark gray, readable over both themes)
 	colorStatus   = "62"  // status bar background (violet)
 	colorSpinner  = "173" // spinner glyph/verb (warm coral, matches Claude Code)
+	// Manager worker rows. Violet on purpose: a managed worker sits between the
+	// spinner's coral and the tool cards' cyan, and the row has to be read as a
+	// different kind of thing from both — it is a peer process, not this turn.
+	colorManagerWorker = "141" // manager worker row (violet)
 	colorDiffMeta = "37"  // diff @@ hunk markers (cyan, git convention)
 
 	colorToolName = "37" // tool name in a card headline and the active todo row (cyan, codex parity)
@@ -167,6 +175,9 @@ func DefaultTheme() Theme {
 			Foreground(lipgloss.Color(colorTrack)),
 		Spinner: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorSpinner)).
+			Bold(true),
+		ManagerWorker: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorManagerWorker)).
 			Bold(true),
 		MenuHeader: lipgloss.NewStyle().
 			Bold(true),

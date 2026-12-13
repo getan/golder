@@ -205,7 +205,7 @@ func (m Model) managerLines(width int) []string {
 	}
 	if !p.focused {
 		selected := min(p.selected, len(p.view.Workers)-1)
-		lines = append(lines, managerWorkerLines("> ", p.view.Workers[selected])...)
+		lines = append(lines, managerWorkerLines(m.theme, "> ", p.view.Workers[selected])...)
 	} else {
 		// An expanded worker costs up to three lines and a folded one a single
 		// line, so the visible window is measured in lines rather than workers:
@@ -232,10 +232,10 @@ func (m Model) managerLines(width int) []string {
 			}
 			row := p.view.Workers[i]
 			if p.collapsed[row.ID] {
-				lines = append(lines, managerCollapsedWorkerLine(marker, row))
+				lines = append(lines, managerCollapsedWorkerLine(m.theme, marker, row))
 				continue
 			}
-			lines = append(lines, managerWorkerLines(marker, row)...)
+			lines = append(lines, managerWorkerLines(m.theme, marker, row)...)
 		}
 	}
 	if p.details && p.selected < len(p.view.Workers) {
@@ -247,7 +247,13 @@ func (m Model) managerLines(width int) []string {
 		}
 	}
 	for i := range lines {
-		lines[i] = ansi.Truncate(manager.Brief(lines[i], 400), max(1, width), "…")
+		// A line that already carries SGR was sanitised field by field by its own
+		// renderer. Brief would strip the escapes along with any control
+		// character, so those lines are only truncated.
+		if !strings.Contains(lines[i], "\x1b[") {
+			lines[i] = manager.Brief(lines[i], 400)
+		}
+		lines[i] = ansi.Truncate(lines[i], max(1, width), "…")
 	}
 	return lines
 }
@@ -279,8 +285,12 @@ func managerWorkerState(row manager.WorkerView) string {
 // the goal on its own line, then live progress. Cramming the goal onto the
 // identity line truncated exactly the part that explains what the worker is
 // doing, which made the panel useless for a long task.
-func managerWorkerLines(marker string, row manager.WorkerView) []string {
-	lines := []string{fmt.Sprintf("%s%s  %s", marker, managerWorkerName(row), managerWorkerState(row))}
+//
+// The identity line borrows the sub-agent row's shape — glyph, coloured head,
+// parenthesised stats — so a managed worker is recognisable at a glance as a
+// peer process rather than as a line of this conversation.
+func managerWorkerLines(theme Theme, marker string, row manager.WorkerView) []string {
+	lines := []string{marker + managerWorkerHeadline(theme, row)}
 	if row.Goal != "" {
 		lines = append(lines, "    "+row.Goal)
 	}
@@ -288,6 +298,38 @@ func managerWorkerLines(marker string, row manager.WorkerView) []string {
 		lines = append(lines, "    "+progress)
 	}
 	return lines
+}
+
+// managerWorkerHeadline is the styled identity line: "⏺ name  state  (tokens)".
+// The head is rendered here, not by the caller, because the panel's sanitiser
+// strips control characters and would take the escape sequences with them.
+//
+// Each field is sanitised before it is styled: this line skips the panel's
+// Brief pass once it carries escapes, so it is the last chance to strip a
+// control character out of a worker name.
+func managerWorkerHeadline(theme Theme, row manager.WorkerView) string {
+	stats := managerWorkerStats(row)
+	head := "⏺ " + manager.Brief(managerWorkerName(row), 80) + "  " + manager.Brief(managerWorkerState(row), 80)
+	if stats != "" {
+		head += "  " + stats
+	}
+	return theme.ManagerWorker.Render(head)
+}
+
+// managerWorkerStats is the parenthesised tail, mirroring a sub-agent row: only
+// the numbers that are actually present, so an idle worker keeps a short line.
+func managerWorkerStats(row manager.WorkerView) string {
+	parts := make([]string, 0, 2)
+	if row.Tokens > 0 {
+		parts = append(parts, fmt.Sprintf("%d tokens", row.Tokens))
+	}
+	if row.Files > 0 {
+		parts = append(parts, fmt.Sprintf("%d files", row.Files))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(parts, " · ") + ")"
 }
 
 func managerWorkerProgress(row manager.WorkerView) string {
@@ -317,8 +359,12 @@ func managerWorkerProgress(row manager.WorkerView) string {
 // state and whichever progress still answers "is it moving". The goal stays
 // last because it is the longest part and the least time-sensitive, so it is
 // the field that should lose the race for width.
-func managerCollapsedWorkerLine(marker string, row manager.WorkerView) string {
-	parts := []string{"▸ " + managerWorkerName(row), managerWorkerState(row)}
+//
+// The head keeps the expanded row's violet so a folded worker stays
+// recognisable; only the goal is left unstyled, because it is prose.
+func managerCollapsedWorkerLine(theme Theme, marker string, row manager.WorkerView) string {
+	head := "▸ " + manager.Brief(managerWorkerName(row), 80) + "  " + manager.Brief(managerWorkerState(row), 80)
+	parts := []string{theme.ManagerWorker.Render(head)}
 	if row.Tokens > 0 {
 		parts = append(parts, fmt.Sprintf("%d tokens", row.Tokens))
 	}
