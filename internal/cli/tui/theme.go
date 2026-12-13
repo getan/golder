@@ -103,11 +103,15 @@ const (
 	colorToastBg  = "238" // toast background (neutral dark gray, readable over both themes)
 	colorStatus   = "62"  // status bar background (violet)
 	colorSpinner  = "173" // spinner glyph/verb (warm coral, matches Claude Code)
+	colorDiffMeta = "37"  // diff @@ hunk markers (cyan, git convention)
+
 	// Manager worker rows. Violet on purpose: a managed worker sits between the
 	// spinner's coral and the tool cards' cyan, and the row has to be read as a
 	// different kind of thing from both — it is a peer process, not this turn.
+	//
+	// Kept in its own paragraph: a comment inside the aligned block above would
+	// split it, and gofmt then re-aligns every line around the gap.
 	colorManagerWorker = "141" // manager worker row (violet)
-	colorDiffMeta = "37"  // diff @@ hunk markers (cyan, git convention)
 
 	colorToolName = "37" // tool name in a card headline and the active todo row (cyan, codex parity)
 
