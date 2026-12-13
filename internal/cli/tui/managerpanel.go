@@ -226,6 +226,19 @@ func (p *managerPanel) toggleCollapsed() {
 	p.collapsed[id] = true
 }
 
+// managerHeaderLine builds the panel's title line. The dismiss hint is offered
+// only when the selected row actually has a task that can be closed: an action
+// advertised while it cannot run is worse than one never mentioned, because the
+// operator tries it and reads the refusal as a fault.
+func managerHeaderLine(p managerPanel, mode string, canDismiss bool) string {
+	line := fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto / space fold",
+		len(p.view.Workers), len(p.view.Attention), mode)
+	if canDismiss {
+		line += " / d dismiss"
+	}
+	return line
+}
+
 func (m Model) managerLines(width int) []string {
 	if m.opts.Manager == nil || m.height < 12 {
 		return nil
@@ -241,7 +254,17 @@ func (m Model) managerLines(width int) []string {
 	if p.refreshFailed {
 		mode += " · partial refresh"
 	}
-	lines := []string{fmt.Sprintf("Manager · %d workers · %d need attention · %s · F6 overview / F7 auto / space fold", len(p.view.Workers), len(p.view.Attention), mode)}
+	// Only quote the dismiss key while it would do something. CanDismissTask is
+	// the same predicate the action applies, so the hint cannot promise an action
+	// the action itself would refuse.
+	canDismiss := false
+	if p.focused && len(p.view.Workers) > 0 && m.opts.Manager.Core != nil {
+		selected := min(p.selected, len(p.view.Workers)-1)
+		if id := p.view.Workers[selected].TaskID; id != "" {
+			canDismiss = m.opts.Manager.Core.CanDismissTask(id)
+		}
+	}
+	lines := []string{managerHeaderLine(p, mode, canDismiss)}
 	// The result of the last manual action goes above the rows: a refused
 	// dismissal has to be visible, or the key looks broken.
 	if p.notice != "" {

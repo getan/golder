@@ -902,6 +902,20 @@ func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string
 	return false, fmt.Sprintf("%s can still progress", task.Status)
 }
 
+// CanDismissTask reports whether DismissTask would accept this task right now.
+// A caller uses it to offer the action only when it is available, and it applies
+// the same rule the action itself applies: two copies of that rule would drift.
+func (m *Manager) CanDismissTask(taskID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, ok := m.tasks.Get(taskID)
+	if !ok {
+		return false
+	}
+	ok, _ = m.dismissableLocked(task, true)
+	return ok
+}
+
 // DismissOrphansRequest bounds a bulk sweep.
 type DismissOrphansRequest struct {
 	// IncludeReview also closes reviewed work whose worker is gone. Off by

@@ -206,3 +206,48 @@ func TestManagerNoticeIsRendered(t *testing.T) {
 		t.Fatalf("notice missing from panel: %q", joined)
 	}
 }
+
+// TestManagerHeaderOffersDismissOnlyWhenItWorks pins the conditional hint: the
+// key is quoted only while it would do something. Advertising an action that
+// then refuses reads as a fault, so the hint and the action share one predicate.
+func TestManagerHeaderOffersDismissOnlyWhenItWorks(t *testing.T) {
+	var p managerPanel
+	p.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w"}}, Attention: []string{"task-1"}}
+
+	if line := managerHeaderLine(p, "auto on", false); strings.Contains(line, "d dismiss") {
+		t.Errorf("hint offered while dismiss is unavailable: %q", line)
+	}
+	line := managerHeaderLine(p, "auto on", true)
+	if !strings.Contains(line, "d dismiss") {
+		t.Errorf("hint missing while dismiss is available: %q", line)
+	}
+}
+
+// TestManagerHeaderHidesDismissWithoutCore keeps a panel with no manager behind
+// it from promising an action it cannot perform.
+func TestManagerHeaderHidesDismissWithoutCore(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.focused = true
+	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w", TaskID: "task-1"}}}
+
+	joined := strings.Join(m.managerLines(120), "\n")
+	if strings.Contains(joined, "d dismiss") {
+		t.Fatalf("hint offered without a manager core: %q", joined)
+	}
+}
+
+// TestManagerHeaderHidesDismissWhenUnfocused: the key is gated on focus, so the
+// hint must be too.
+func TestManagerHeaderHidesDismissWhenUnfocused(t *testing.T) {
+	m := NewModel(Options{})
+	m.height = 24
+	m.opts.Manager = &ManagerOptions{}
+	m.managerPanel.view = manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "ws/w", Name: "w", TaskID: "task-1"}}}
+
+	joined := strings.Join(m.managerLines(120), "\n")
+	if strings.Contains(joined, "d dismiss") {
+		t.Fatalf("hint offered while the panel is unfocused: %q", joined)
+	}
+}
