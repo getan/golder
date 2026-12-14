@@ -126,6 +126,8 @@ github.com/getan/kitty-browse v0.2.18 h1:PepIxp8x/bjDS4C9G8QqIbxzksAB2tdleaWQXNl
 github.com/getan/kitty-browse v0.2.18/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
 github.com/getan/kitty-browse v0.2.19 h1:RT39/M96/MI+PnSK/eHv7XL7jlmZFojPkRUi0mfEL1o=
 github.com/getan/kitty-browse v0.2.19/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
+github.com/getan/kitty-browse v0.2.20 h1:kjFlXSPUtAAoedp9EqYThvNu3x5ICgsWUeyzU8rNhTM=
+github.com/getan/kitty-browse v0.2.20/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
 github.com/getan/mygo v0.10.1 h1:18V5DxYgMDl8mDUJ5VI0oeLY+/ztSEcfWHcqP/HpZVI=
 github.com/getan/mygo v0.10.1/go.mod h1:dVav53PwF2xEotjf4oA5lTY2Jp2exgzyjLhbSXhbMwE=
 github.com/getan/mygo v0.10.2 h1:hbqGHEseGB92WIMKVmBefIYpn6rSCu5CAPC0AZ+mmbA=
