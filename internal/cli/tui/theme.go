@@ -53,6 +53,10 @@ type Theme struct {
 	StatusBar lipgloss.Style
 	// Accent styles file names and other highlighted tokens (blue).
 	Accent lipgloss.Style
+	// Selected styles the highlighted row of a modal choice list: a blue
+	// background behind the text, so the cursor is obvious even when the arrow
+	// glyph is hard to see.
+	Selected lipgloss.Style
 	// Error styles failure messages (red).
 	Error lipgloss.Style
 	// Warn styles warnings (yellow).
@@ -164,6 +168,10 @@ func DefaultTheme() Theme {
 			Background(lipgloss.Color(colorStatus)),
 		Accent: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorAccent)),
+		Selected: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorToastFg)).
+			Background(lipgloss.Color(colorAccent)).
+			Bold(true),
 		Error: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorError)).
 			Bold(true),
@@ -194,6 +202,19 @@ func DefaultTheme() Theme {
 		DiffCtx: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorGray)),
 	}
+}
+
+// renderSelectedText paints the text itself with the selection background. It
+// deliberately does not pad to the row width: a full-width bar is visually
+// louder than the choice needs, while a background that hugs the words is
+// enough to make the selection unmistakable. text may contain newlines from a
+// wrapped option; each line is styled separately.
+func renderSelectedText(theme Theme, text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = theme.Selected.Render(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ellipsis is the single rune appended to truncated strings. It is itself a

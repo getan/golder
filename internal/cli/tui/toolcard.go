@@ -50,9 +50,13 @@ type respNode struct {
 // as its own colored section instead of plain response text. expanded flips
 // the response between a capped preview and the full tree.
 type toolCard struct {
-	id       string
-	name     string
-	input    map[string]any
+	id    string
+	name  string
+	input map[string]any
+	// askUser is the parsed question/options/answer for an ask_user card. It
+	// holds only that small structure, never the raw result or other tools'
+	// metadata, which can be large.
+	askUser  *askUserCardData
 	response []respNode
 	diff     string
 	state    cardState
@@ -193,6 +197,12 @@ func (c toolCard) statusBullet(theme Theme) string {
 // Search-family cards are the exception and render as a sentence of their own
 // (see webSearchLead).
 func (c toolCard) title() string {
+	if c.isAskUser() {
+		if c.state == cardRunning {
+			return "Asking a question"
+		}
+		return "Asked a question"
+	}
 	if c.skillName != "" {
 		return c.skillLead() + " " + c.skillName
 	}
@@ -275,6 +285,9 @@ func (c toolCard) render(theme Theme, width int) string {
 	if notes := c.renderNotes(theme, width); notes != "" {
 		out += "\n" + notes
 	}
+	if c.isAskUser() {
+		return out + c.renderAskUser(theme, width)
+	}
 	if items := c.todoItems(); len(items) > 0 && c.todoResponseIsEcho() {
 		return out + c.renderChecklist(theme, width, items)
 	}
@@ -354,6 +367,9 @@ func (c toolCard) renderNotes(theme Theme, width int) string {
 // command text is near-white. The old all-blue bold headline made every command
 // read like a hyperlink.
 func (c toolCard) renderHeadline(theme Theme, width int) string {
+	if c.isAskUser() {
+		return c.renderAskUserHeadline(theme)
+	}
 	if c.skillName != "" {
 		return c.renderSentenceHeadline(theme, width, c.skillLead(), c.skillName)
 	}
@@ -655,6 +671,9 @@ func (c *toolCard) complete(ok bool, result string, details any) {
 	}
 	if env := envelopeFromDetails(details); env != "" {
 		c.envelope = env
+	}
+	if c.isAskUser() {
+		c.askUser = parseAskUserCard(c.input, result, details)
 	}
 	// A tool that reported a diff gets the dedicated colored Diff section; the
 	// diff is also embedded in the result text, so strip it there to keep the

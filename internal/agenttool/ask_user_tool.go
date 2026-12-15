@@ -167,16 +167,39 @@ func (t *AskUserTool) Execute(ctx context.Context, _ string, args json.RawMessag
 		if text == "" {
 			return agentcore.AgentToolResult{}, errors.New("the custom answer was empty")
 		}
-		return askUserResult("The user typed a different answer: " + text), nil
+		return askUserResultWithDetails("The user typed a different answer: "+text, req, ans, text), nil
 	}
 	if ans.Index < 0 || ans.Index >= len(req.Options) {
 		return agentcore.AgentToolResult{}, errors.New("the choice was not answered with a valid option")
 	}
 	// Name the option from the request, not from whatever the driver echoed:
 	// the label the user saw is the one this call was built from.
-	return askUserResult(fmt.Sprintf("The user chose option %d: %s", ans.Index+1, req.Options[ans.Index].Label)), nil
+	return askUserResultWithDetails(
+		fmt.Sprintf("The user chose option %d: %s", ans.Index+1, req.Options[ans.Index].Label),
+		req, ans, req.Options[ans.Index].Label), nil
 }
 
 func askUserResult(text string) agentcore.AgentToolResult {
 	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(text)}}
+}
+
+// askUserResultWithDetails is an answered choice: the text is for the model,
+// and the details let the transcript render the question and the option list
+// structurally instead of echoing the raw call arguments.
+func askUserResultWithDetails(text string, req AskUserRequest, ans AskUserAnswer, answer string) agentcore.AgentToolResult {
+	options := make([]map[string]any, len(req.Options))
+	for i, opt := range req.Options {
+		options[i] = map[string]any{"label": opt.Label, "description": opt.Description}
+	}
+	return agentcore.AgentToolResult{
+		Content: agentcore.ContentList{agentcore.NewTextContent(text)},
+		Details: map[string]any{
+			"kind":     "ask_user",
+			"question": req.Question,
+			"options":  options,
+			"selected": ans.Index,
+			"custom":   ans.Custom,
+			"answer":   answer,
+		},
+	}
 }

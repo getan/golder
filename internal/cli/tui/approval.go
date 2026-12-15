@@ -470,7 +470,15 @@ func (m Model) approvalView(width int) string {
 		tag := "  (" + row.key + ")"
 		line := TruncateToWidth(row.label, max(0, width-2-len(tag)))
 		if i == m.approval.selected {
-			lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
+			if m.approval.kind == "choice" {
+				// A choice is read as a list of rows, not as a sentence: fill the
+				// selected text with the selection background so the cursor is
+				// unmistakable.
+				row := TruncateToWidth("› "+line+tag, width)
+				lines = append(lines, renderSelectedText(m.theme, row))
+			} else {
+				lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
+			}
 		} else {
 			lines = append(lines, TruncateToWidth(m.theme.System.Render("  "+line)+m.theme.System.Render(tag), width))
 		}

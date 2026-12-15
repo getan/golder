@@ -87,6 +87,16 @@ func TestAskUserToolReturnsSelectedOption(t *testing.T) {
 	if !strings.Contains(text, "option 2") || !strings.Contains(text, "v1.6.22") {
 		t.Fatalf("result = %q, want the picked option named", text)
 	}
+	details, ok := res.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T, want a structured map", res.Details)
+	}
+	if details["selected"] != 1 || details["custom"] != false || details["answer"] != "v1.6.22" {
+		t.Fatalf("details = %#v, want selected=1 answer=v1.6.22", details)
+	}
+	if details["question"] != "Which tag should I create?" {
+		t.Fatalf("details question = %v", details["question"])
+	}
 }
 
 func TestAskUserToolAcceptsStringOptionsAndCustomAnswer(t *testing.T) {
@@ -104,6 +114,13 @@ func TestAskUserToolAcceptsStringOptionsAndCustomAnswer(t *testing.T) {
 	text := askUserResultText(t, res)
 	if !strings.Contains(text, "tag it differently") {
 		t.Fatalf("result = %q, want the typed answer", text)
+	}
+	details, ok := res.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T, want a structured map", res.Details)
+	}
+	if details["selected"] != -1 || details["custom"] != true || details["answer"] != "tag it differently" {
+		t.Fatalf("details = %#v, want the custom answer", details)
 	}
 }
 
