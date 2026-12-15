@@ -85,3 +85,71 @@ func TestContainedPushRetryDoesNotRepeatTheSandboxedPush(t *testing.T) {
 		t.Fatalf("approved retry must run outside with network: %+v", decision)
 	}
 }
+
+func TestPriorPushRetryEvidenceIgnoresSyntheticUserMessage(t *testing.T) {
+	current := json.RawMessage(`{"command":"git push origin dev-getan","sandbox_permissions":"require_escalated","justification":"retry"}`)
+	msgs := agentcore.MessageList{
+		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewToolCallContent("call-1", "bash", json.RawMessage(`{"command":"git push origin dev-getan"}`))}},
+		agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: "call-1", ToolName: "bash", IsError: true, Details: map[string]any{"envelope": "sandbox", "exitCode": 128}},
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent("runtime continuation")}},
+	}
+	if got := priorPushRetryEvidence("bash", current, t.TempDir(), msgs); got == "" {
+		t.Fatal("synthetic runtime continuation erased the prior failed push evidence")
+	}
+	msgs = append(msgs, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("retry it")}})
+	if got := priorPushRetryEvidence("bash", current, t.TempDir(), msgs); got != "" {
+		t.Fatalf("a real new user turn kept stale push evidence: %q", got)
+	}
+}
+
+func TestPriorPushRetryEvidenceMatchesEquivalentPushTarget(t *testing.T) {
+	cwd := t.TempDir()
+	previous := json.RawMessage(`{"command":"git push origin dev-getan"}`)
+	current := func(command string) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{
+			"command":             command,
+			"sandbox_permissions": "require_escalated",
+			"justification":       "retry",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	msgs := agentcore.MessageList{
+		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewToolCallContent("call-1", "bash", previous)}},
+		agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: "call-1", ToolName: "bash", IsError: true, Details: map[string]any{"envelope": "sandbox", "exitCode": 128}},
+	}
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"same", "git push origin dev-getan", true},
+		{"short set upstream flag", "git push -u origin dev-getan", true},
+		{"long set upstream flag", "git push --set-upstream origin dev-getan", true},
+		{"different branch", "git push origin main", false},
+		{"different remote", "git push upstream dev-getan", false},
+		{"different repo", "git -C ../other push origin dev-getan", false},
+		{"destructive flag needs exact", "git push --force origin dev-getan", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := priorPushRetryEvidence("bash", current(tc.command), cwd, msgs)
+			if (got != "") != tc.want {
+				t.Fatalf("evidence=%q, want present=%t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewPromptPrioritizesBoundPushFacts(t *testing.T) {
+	prompt := reviewSystemPrompt("en")
+	for _, want := range []string{
+		"do not also require a prior failed contained push",
+		"pre_push_hook_not_bound",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("reviewer prompt missing %q", want)
+		}
+	}
+}
