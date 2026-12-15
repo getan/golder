@@ -53,6 +53,7 @@ import (
 	"github.com/getan/golder/internal/history"
 	"github.com/getan/golder/internal/permissionruntime"
 	"github.com/getan/golder/internal/permissions"
+	"github.com/getan/golder/internal/proc"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
 	"github.com/getan/golder/internal/seatbelt"
@@ -228,6 +229,7 @@ func (o cliOptions) providerToken() string {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == browserpool.HelperFlag {
+		proc.Rename(proc.RoleBrowserHub)
 		if err := browserpool.RunHelper(context.Background(), os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			exit(1)
@@ -243,6 +245,13 @@ func main() {
 			exit(1)
 		}
 		return
+	}
+	// The hidden long-running modes are launched as plain `golder` children.
+	// Renaming here, before config, credentials or flags are read, means the
+	// re-exec repeats only cheap start-up work and the process appears under its
+	// role for its whole life.
+	if role := processRole(os.Args[1:]); role != "" {
+		proc.Rename(role)
 	}
 	if executable, err := os.Executable(); err == nil {
 		_ = seatbelt.ConfigureTerminalLauncher(executable)
@@ -275,12 +284,15 @@ func main() {
 			exit(extensioncmd.RunVersion(os.Args[1], version, os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 			return
 		case "workspace":
+			proc.Rename(proc.RoleWorkspace)
 			diagtrace.Event("main", "mode workspace")
 			exit(runWorkspace(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		case "manager":
+			proc.Rename(proc.RoleManager)
 			diagtrace.Event("main", "mode manager")
 			exit(managercmd.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr, version))
 		case "manager-worker":
+			proc.Rename(proc.RoleWorker)
 			diagtrace.Event("main", "mode manager-worker")
 			exit(managerworker.Run(context.Background(), os.Args[2:], os.Stderr))
 		case "browse":
@@ -288,10 +300,12 @@ func main() {
 			// open action. It is intentionally not advertised in usage:
 			// people and agents should use the browser tool, which owns the
 			// pane identity, socket selection and cleanup.
+			proc.Rename(proc.RoleBrowse)
 			diagtrace.Event("main", "mode browse")
 			exit(runBrowse(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		case "computer-pane":
 			// Internal operator-only helper; the TUI owns its session and socket.
+			proc.Rename(proc.RoleComputer)
 			exit(runComputerPane(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
