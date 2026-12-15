@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/getan/golder/internal/agentcore"
@@ -38,6 +40,9 @@ type AskUserOption struct {
 type AskUserRequest struct {
 	Question string
 	Options  []AskUserOption
+	// MultiSelect allows more than one option to be picked. The answer still
+	// returns one AskUserAnswer, with Indexes listing every picked option.
+	MultiSelect bool
 }
 
 // AskUserAnswer is the option the user picked, or the text they typed when
@@ -46,7 +51,10 @@ type AskUserAnswer struct {
 	// Index is the picked option's zero-based position, or -1 when the user
 	// typed a custom answer (Custom is true) or did not answer at all.
 	Index int
-	Label string
+	// Indexes holds every picked option for a multi-select question. It is
+	// empty for a single-select answer and for a custom answer.
+	Indexes []int
+	Label   string
 	// Custom is set when the user chose the card's Other row and typed an
 	// answer that is not among the offered options; Label is that text.
 	Custom bool
@@ -81,7 +89,7 @@ func (t *AskUserTool) Description() string {
 
 // Schema implements AgentTool.
 func (t *AskUserTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"question":{"type":"string","description":"The decision to put to the user, in one clear sentence."},"options":{"type":"array","description":"2 to 6 concrete options; the user must pick exactly one.","minItems":2,"maxItems":6,"items":{"type":"object","properties":{"label":{"type":"string","description":"Short option label shown on the card."},"description":{"type":"string","description":"Optional one-line detail shown beside the label."}},"required":["label"],"additionalProperties":false}}},"required":["question","options"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"question":{"type":"string","description":"The decision to put to the user, in one clear sentence."},"options":{"type":"array","description":"2 to 6 concrete options; the user must pick one, or more when multiSelect is true.","minItems":2,"maxItems":6,"items":{"type":"object","properties":{"label":{"type":"string","description":"Short option label shown on the card."},"description":{"type":"string","description":"Optional one-line detail shown beside the label."}},"required":["label"],"additionalProperties":false}},"multiSelect":{"type":"boolean","description":"Allow more than one option to be selected. The user toggles options with Space or their number and confirms the set with Enter."}},"required":["question","options"],"additionalProperties":false}`)
 }
 
 // ExecutionMode implements AgentTool. The call blocks on the user, so it runs
@@ -91,8 +99,9 @@ func (t *AskUserTool) ExecutionMode() agentcore.ToolExecutionMode {
 }
 
 type askUserArgs struct {
-	Question string            `json:"question"`
-	Options  []json.RawMessage `json:"options"`
+	Question    string            `json:"question"`
+	Options     []json.RawMessage `json:"options"`
+	MultiSelect bool              `json:"multiSelect"`
 }
 
 // parseAskUserArgs validates the call before anything is shown, so a malformed
@@ -102,7 +111,7 @@ func parseAskUserArgs(raw json.RawMessage) (AskUserRequest, error) {
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return AskUserRequest{}, fmt.Errorf("invalid arguments: %w", err)
 	}
-	req := AskUserRequest{Question: strings.TrimSpace(args.Question)}
+	req := AskUserRequest{Question: strings.TrimSpace(args.Question), MultiSelect: args.MultiSelect}
 	if req.Question == "" {
 		return AskUserRequest{}, errors.New("question is required")
 	}
@@ -169,6 +178,36 @@ func (t *AskUserTool) Execute(ctx context.Context, _ string, args json.RawMessag
 		}
 		return askUserResultWithDetails("The user typed a different answer: "+text, req, ans, text), nil
 	}
+	if req.MultiSelect {
+		indexes := ans.Indexes
+		if len(indexes) == 0 {
+			return agentcore.AgentToolResult{}, errors.New("no options were selected")
+		}
+		seen := make(map[int]bool, len(indexes))
+		for _, i := range indexes {
+			if i < 0 || i >= len(req.Options) {
+				return agentcore.AgentToolResult{}, fmt.Errorf("selected option %d is out of range", i)
+			}
+			if seen[i] {
+				return agentcore.AgentToolResult{}, fmt.Errorf("selected option %d twice", i)
+			}
+			seen[i] = true
+		}
+		sort.Ints(indexes)
+		labels := make([]string, len(indexes))
+		numbers := make([]string, len(indexes))
+		for i, idx := range indexes {
+			labels[i] = req.Options[idx].Label
+			numbers[i] = strconv.Itoa(idx + 1)
+		}
+		text := fmt.Sprintf("The user chose options %s: %s",
+			strings.Join(numbers, ", "), strings.Join(labels, ", "))
+		if len(indexes) == 1 {
+			text = fmt.Sprintf("The user chose option %d: %s", indexes[0]+1, labels[0])
+		}
+		ans.Index, ans.Indexes = indexes[0], indexes
+		return askUserResultWithDetails(text, req, ans, strings.Join(labels, ", ")), nil
+	}
 	if ans.Index < 0 || ans.Index >= len(req.Options) {
 		return agentcore.AgentToolResult{}, errors.New("the choice was not answered with a valid option")
 	}
@@ -191,15 +230,21 @@ func askUserResultWithDetails(text string, req AskUserRequest, ans AskUserAnswer
 	for i, opt := range req.Options {
 		options[i] = map[string]any{"label": opt.Label, "description": opt.Description}
 	}
+	selected := ans.Indexes
+	if len(selected) == 0 && ans.Index >= 0 {
+		selected = []int{ans.Index}
+	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(text)},
 		Details: map[string]any{
-			"kind":     "ask_user",
-			"question": req.Question,
-			"options":  options,
-			"selected": ans.Index,
-			"custom":   ans.Custom,
-			"answer":   answer,
+			"kind":            "ask_user",
+			"question":        req.Question,
+			"options":         options,
+			"selected":        ans.Index,
+			"selectedOptions": selected,
+			"multiSelect":     req.MultiSelect,
+			"custom":          ans.Custom,
+			"answer":          answer,
 		},
 	}
 }

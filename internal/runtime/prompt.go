@@ -184,7 +184,8 @@ const todoGuide = "When a request needs tools, call todo first to plan and track
 const choiceGuide = "When a step needs the user to choose between concrete options, call the ask_user tool " +
 	"instead of ending the turn with a prose question: it shows a mandatory choice card, blocks this " +
 	"call until the user picks one option, and returns the picked option as the tool result so you " +
-	"continue from there. Give 2 to 6 short option labels; the card always adds its own Other option " +
+	"continue from there. Give 2 to 6 short option labels; set multiSelect when more than one option " +
+	"may apply. The card always adds its own Other option " +
 	"where the user can type a different answer, so do not list one yourself. Use it only for a real " +
 	"decision only the user can make, never for capability approvals (the approval dialog handles " +
 	"those) or a question you can answer by inspecting the project."

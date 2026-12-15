@@ -24,7 +24,7 @@ type askUserCardOption struct {
 type askUserCardData struct {
 	question string
 	options  []askUserCardOption
-	selected int // -1 when nothing was picked or the answer was custom
+	selected []int
 	answered bool
 	custom   bool
 	answer   string
@@ -40,7 +40,7 @@ func (c toolCard) isAskUser() bool {
 // overlays the answer from the result Details. Sessions written before the
 // Details existed still have the result sentence, so that is the fallback.
 func parseAskUserCard(input map[string]any, result string, details any) *askUserCardData {
-	data := &askUserCardData{selected: -1}
+	data := &askUserCardData{}
 	if input != nil {
 		data.question = argString(input["question"])
 		data.options = askUserOptionsFromAny(input["options"])
@@ -52,13 +52,16 @@ func parseAskUserCard(input map[string]any, result string, details any) *askUser
 		if opts := askUserOptionsFromAny(m["options"]); len(opts) > 0 {
 			data.options = opts
 		}
-		if selected, ok := askUserInt(m["selected"]); ok {
+		if selected := askUserIntsFromAny(m["selectedOptions"]); len(selected) > 0 {
 			data.selected = selected
-			data.answered = selected >= 0
+			data.answered = true
+		} else if selected, ok := askUserInt(m["selected"]); ok && selected >= 0 {
+			data.selected = []int{selected}
+			data.answered = true
 		}
 		if custom, _ := m["custom"].(bool); custom {
 			data.custom = true
-			data.selected = -1
+			data.selected = nil
 			data.answered = true
 		}
 		if answer := argString(m["answer"]); answer != "" {
@@ -69,13 +72,19 @@ func parseAskUserCard(input map[string]any, result string, details any) *askUser
 	if !data.answered {
 		parseAskUserResult(data, result)
 	}
-	if data.selected >= 0 && data.selected < len(data.options) && data.answer == "" {
-		data.answer = data.options[data.selected].label
+	if len(data.selected) > 0 && data.answer == "" {
+		labels := make([]string, 0, len(data.selected))
+		for _, i := range data.selected {
+			if i >= 0 && i < len(data.options) {
+				labels = append(labels, data.options[i].label)
+			}
+		}
+		data.answer = strings.Join(labels, ", ")
 	}
-	if data.selected < 0 && data.answer != "" && !data.custom {
+	if len(data.selected) == 0 && data.answer != "" && !data.custom {
 		for i, opt := range data.options {
 			if opt.label == data.answer {
-				data.selected = i
+				data.selected = []int{i}
 				break
 			}
 		}
@@ -93,7 +102,7 @@ func parseAskUserResult(data *askUserCardData, result string) {
 	if m := askUserChosenRE.FindStringSubmatch(text); m != nil {
 		var n int
 		if _, err := fmt.Sscanf(m[1], "%d", &n); err == nil && n > 0 {
-			data.selected = n - 1
+			data.selected = []int{n - 1}
 			data.answered = true
 			data.answer = strings.TrimSpace(m[2])
 		}
@@ -101,7 +110,7 @@ func parseAskUserResult(data *askUserCardData, result string) {
 	}
 	if m := askUserCustomRE.FindStringSubmatch(text); m != nil {
 		data.custom = true
-		data.selected = -1
+		data.selected = nil
 		data.answered = true
 		data.answer = strings.TrimSpace(m[1])
 	}
@@ -166,6 +175,28 @@ func askUserInt(v any) (int, bool) {
 	return 0, false
 }
 
+func askUserIntsFromAny(v any) []int {
+	switch list := v.(type) {
+	case []int:
+		return append([]int(nil), list...)
+	case []any:
+		out := make([]int, 0, len(list))
+		for _, item := range list {
+			if n, ok := askUserInt(item); ok {
+				out = append(out, n)
+			}
+		}
+		return out
+	case int:
+		return []int{list}
+	case int64:
+		return []int{int(list)}
+	case float64:
+		return []int{int(list)}
+	}
+	return nil
+}
+
 // renderAskUserHeadline names the card by what happened, not by repeating the
 // tool name and the decoded arguments.
 func (c toolCard) renderAskUserHeadline(theme Theme) string {
@@ -180,7 +211,7 @@ func (c toolCard) renderAskUserHeadline(theme Theme) string {
 // is marked with a check and colored; the Other row is always present because
 // it was always a valid answer, even when the user picked a listed option.
 func (c toolCard) renderAskUser(theme Theme, width int) string {
-	data := askUserCardData{selected: -1}
+	data := askUserCardData{}
 	if c.askUser != nil {
 		data = *c.askUser
 	} else {
@@ -195,7 +226,7 @@ func (c toolCard) renderAskUser(theme Theme, width int) string {
 		b.WriteString("\n" + theme.ToolCmd.Render(wrapBodyLine("  ? ", data.question, inner)))
 	}
 	for i, opt := range data.options {
-		selected := data.answered && !data.custom && i == data.selected
+		selected := data.answered && !data.custom && askUserSelected(data.selected, i)
 		marker := "○"
 		if selected {
 			marker = "✓"
@@ -219,7 +250,7 @@ func (c toolCard) renderAskUser(theme Theme, width int) string {
 		b.WriteString("\n" + renderSelectedText(theme, wrapBodyLine("  ✓ ", "Other: "+data.answer, inner)))
 	case askUserHasOther(data.options):
 		// The model listed its own Other option; do not duplicate it.
-	case data.answered && data.selected >= 0:
+	case data.answered && len(data.selected) > 0:
 		b.WriteString("\n" + theme.System.Render(wrapBodyLine("  ○ ", "Other — type a different answer", inner)))
 	case data.answered:
 		// Nothing selected and no custom text: leave the unanswered state
@@ -234,6 +265,15 @@ func (c toolCard) renderAskUser(theme Theme, width int) string {
 		b.WriteString("\n" + theme.System.Render(wrapBodyLine("  ○ ", "Other — type a different answer", inner)))
 	}
 	return b.String()
+}
+
+func askUserSelected(selected []int, i int) bool {
+	for _, n := range selected {
+		if n == i {
+			return true
+		}
+	}
+	return false
 }
 
 func askUserHasOther(options []askUserCardOption) bool {

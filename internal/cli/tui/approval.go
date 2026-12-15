@@ -111,6 +111,11 @@ type approvalDialog struct {
 	// choiceLabels are the option labels without their descriptions, so the
 	// answer echoes the label the model offered rather than the rendered row.
 	choiceLabels []string
+	// choiceMulti turns the option rows into checkboxes: Space or the row's
+	// number toggles it, and Enter submits the checked set.
+	choiceMulti bool
+	// choiceChecked is the multi-select checkbox state, keyed by option index.
+	choiceChecked map[int]bool
 	// choiceTyping is set while the user is typing the choice card's Other
 	// answer; choiceDraft holds what has been typed so far.
 	choiceTyping bool
@@ -404,6 +409,22 @@ func (m *Model) approvalKey(key, text string) bool {
 		m.choiceTypingKey(key, text)
 		return true
 	}
+	if m.approval.kind == "choice" && m.approval.choiceMulti {
+		switch key {
+		case "enter":
+			if m.approval.selected >= len(m.approval.choiceLabels) {
+				// The cursor is on Other: Enter opens its text input instead of
+				// submitting the checkboxes.
+				m.answerChoice(m.approval, choiceOther)
+			} else {
+				m.submitMultiChoice()
+			}
+			return true
+		case "space", " ":
+			m.toggleChoice(m.approval.selected)
+			return true
+		}
+	}
 	switch key {
 	case "up":
 		m.approval.selected--
@@ -468,7 +489,17 @@ func (m Model) approvalView(width int) string {
 	}
 	for i, row := range m.approval.rows {
 		tag := "  (" + row.key + ")"
-		line := TruncateToWidth(row.label, max(0, width-2-len(tag)))
+		label := row.label
+		checked := false
+		if m.approval.choiceMulti && i < len(m.approval.choiceLabels) {
+			mark := "[ ]"
+			if m.approval.choiceChecked[i] {
+				mark = "[x]"
+				checked = true
+			}
+			label = mark + " " + label
+		}
+		line := TruncateToWidth(label, max(0, width-2-len(tag)))
 		if i == m.approval.selected {
 			if m.approval.kind == "choice" {
 				// A choice is read as a list of rows, not as a sentence: fill the
@@ -479,6 +510,11 @@ func (m Model) approvalView(width int) string {
 			} else {
 				lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
 			}
+		} else if checked {
+			// A checked row keeps the same blue selection background when the
+			// cursor moves away, so the multi-select list reads like the
+			// single-select card rather than a second, dimmer state.
+			lines = append(lines, renderSelectedText(m.theme, TruncateToWidth("  "+line+tag, width)))
 		} else {
 			lines = append(lines, TruncateToWidth(m.theme.System.Render("  "+line)+m.theme.System.Render(tag), width))
 		}

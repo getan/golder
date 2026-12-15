@@ -60,7 +60,7 @@ func (s *runSession) askUser(ctx context.Context, req agenttool.AskUserRequest) 
 	}
 	select {
 	case ans := <-reply:
-		if ans.Index < 0 && !ans.Custom {
+		if ans.Index < 0 && len(ans.Indexes) == 0 && !ans.Custom {
 			return agenttool.AskUserAnswer{}, errors.New("the choice was not answered")
 		}
 		return ans, nil
@@ -94,14 +94,20 @@ func (m *Model) openChoice(req agenttool.AskUserRequest, reply chan agenttool.As
 		key:   "o",
 		value: choiceOther,
 	})
+	detail := "Pick one option to continue."
+	if req.MultiSelect {
+		detail = "Space or a number toggles · Enter submits."
+	}
 	m.approval = approvalDialog{
-		active:       true,
-		kind:         "choice",
-		title:        req.Question,
-		detail:       []string{"Pick one option to continue."},
-		rows:         rows,
-		choice:       &choiceState{reply: reply},
-		choiceLabels: labels,
+		active:        true,
+		kind:          "choice",
+		title:         req.Question,
+		detail:        []string{detail},
+		rows:          rows,
+		choice:        &choiceState{reply: reply},
+		choiceLabels:  labels,
+		choiceMulti:   req.MultiSelect,
+		choiceChecked: make(map[int]bool),
 	}
 }
 
@@ -118,6 +124,10 @@ func (m *Model) answerChoice(d approvalDialog, value string) {
 		m.approval = d
 		return
 	}
+	if d.choiceMulti {
+		m.toggleChoiceIndex(d, value)
+		return
+	}
 	m.approval = approvalDialog{}
 	ans := agenttool.AskUserAnswer{Index: -1}
 	if i, err := strconv.Atoi(value); err == nil && i >= 0 && i < len(d.rows) {
@@ -128,6 +138,61 @@ func (m *Model) answerChoice(d approvalDialog, value string) {
 		ans = agenttool.AskUserAnswer{Index: i, Label: label}
 	}
 	m.deliverChoice(d, ans)
+}
+
+// toggleChoiceIndex toggles the option a row value names and keeps the card
+// open. The cursor is left where it is, so Space/arrow and number keys behave
+// like a checkbox list.
+func (m *Model) toggleChoiceIndex(d approvalDialog, value string) {
+	i, err := strconv.Atoi(value)
+	if err != nil || i < 0 || i >= len(d.choiceLabels) {
+		return
+	}
+	if d.choiceChecked == nil {
+		d.choiceChecked = make(map[int]bool)
+	}
+	d.choiceChecked[i] = !d.choiceChecked[i]
+	m.approval = d
+}
+
+// toggleChoice toggles the highlighted option. Space calls this; Enter on an
+// option is the submit gesture for the whole set.
+func (m *Model) toggleChoice(i int) {
+	d := m.approval
+	if i < 0 || i >= len(d.choiceLabels) {
+		return
+	}
+	if d.choiceChecked == nil {
+		d.choiceChecked = make(map[int]bool)
+	}
+	d.choiceChecked[i] = !d.choiceChecked[i]
+	m.approval = d
+}
+
+// submitMultiChoice sends every checked option in request order. An empty set
+// does nothing: the card is mandatory, and the user must pick at least one.
+func (m *Model) submitMultiChoice() {
+	d := m.approval
+	if !d.choiceMulti {
+		return
+	}
+	var indexes []int
+	var labels []string
+	for i, label := range d.choiceLabels {
+		if d.choiceChecked[i] {
+			indexes = append(indexes, i)
+			labels = append(labels, label)
+		}
+	}
+	if len(indexes) == 0 {
+		return
+	}
+	m.approval = approvalDialog{}
+	m.deliverChoice(d, agenttool.AskUserAnswer{
+		Index:   indexes[0],
+		Indexes: indexes,
+		Label:   strings.Join(labels, ", "),
+	})
 }
 
 // deliverChoice sends the picked answer to the waiting tool call and opens the
