@@ -23,14 +23,14 @@ type Host interface {
 var ErrRevoked = errors.New("browser continuation authority was revoked")
 
 type View struct {
-	ID, BrowserID, Origin, Reason, Error string
-	InstanceEpoch                        string
-	Generation                           uint64
-	ExpiresAt                            time.Time
-	Busy, Supported, KeptPaused          bool
-	NeedsRefresh, OutcomeUnknown         bool
-	Displayed                            bool
-	RetryAfterMS                         int64
+	ID, BrowserID, Origin, Reason, Error  string
+	InstanceEpoch                         string
+	Generation                            uint64
+	ExpiresAt                             time.Time
+	Busy, Supported, KeptPaused, Consumed bool
+	NeedsRefresh, OutcomeUnknown          bool
+	Displayed                             bool
+	RetryAfterMS                          int64
 }
 
 type entry struct {
@@ -193,6 +193,7 @@ func (c *Coordinator) Snapshot() []View {
 				v.Error, v.NeedsRefresh = "Confirmation expired; refresh this request", true
 			}
 			v.Busy = v.Busy || e.consumed
+			v.Consumed = e.consumed
 			out = append(out, v)
 		}
 	}

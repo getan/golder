@@ -87,6 +87,9 @@ func TestContinuationOneShotAndPaneNotification(t *testing.T) {
 	if err := c.Continue(context.Background(), v.ID); err != nil {
 		t.Fatal(err)
 	}
+	if snap := c.Snapshot(); len(snap) != 1 || !snap[0].Consumed {
+		t.Fatalf("accepted decision was not marked consumed: %+v", snap)
+	}
 	if err := c.Continue(context.Background(), v.ID); err == nil || h.calls != 1 {
 		t.Fatal("duplicate decision was dispatched")
 	}

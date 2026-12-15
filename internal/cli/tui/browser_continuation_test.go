@@ -137,6 +137,31 @@ func TestRecoveryArrowsAndCompletedDecisionClearCard(t *testing.T) {
 	}
 }
 
+// A settled request must not keep a card above the composer: kept-paused
+// views stay in Snapshot for an explicit "/browser continue", and an accepted
+// resume stays until the host catches up. Polling must drop both, even when
+// another request keeps the card area open.
+func TestRecoveryPollDropsSettledCards(t *testing.T) {
+	m, _ := recoveryModel(t)
+	settled := []browsercontinuation.View{
+		{ID: "kept", BrowserID: "browser-test", Origin: "https://example.test", Reason: "assistance_required", KeptPaused: true},
+		{ID: "consumed", BrowserID: "browser-test", Origin: "https://example.test", Reason: "assistance_required", Consumed: true, Busy: true},
+	}
+	m.browserUI.note = "Choose the exact recovery button or refresh its expired request. No browser was resumed."
+	m = apply(t, m, browserContinuationPoll{service: m.browserService(), views: settled})
+	if len(m.browserUI.views) != 0 || len(m.browserCardLines(m.width)) != 0 {
+		t.Fatalf("settled requests kept a card above the composer: %v", m.browserCardLines(m.width))
+	}
+	if m.browserUI.note != "" || m.browserUI.focus != 0 || m.browserUI.focusID != "" {
+		t.Fatalf("cleared card kept transient state: note=%q focus=%d focusID=%q", m.browserUI.note, m.browserUI.focus, m.browserUI.focusID)
+	}
+	active := browsercontinuation.View{ID: "active", BrowserID: "browser-test", Origin: "https://example.test", Reason: "assistance_required"}
+	m = apply(t, m, browserContinuationPoll{service: m.browserService(), views: append(settled, active)})
+	if len(m.browserUI.views) != 1 || m.browserUI.views[0].ID != "active" {
+		t.Fatalf("poll returned settled cards beside an active one: %+v", m.browserUI.views)
+	}
+}
+
 func TestRecoveryDoesNotStealArrowKeysFromDraft(t *testing.T) {
 	m, _ := recoveryModel(t)
 	m.input.SetValue("unfinished")

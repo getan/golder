@@ -48,6 +48,14 @@ func browserContinuationTickCmd() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return browserContinuationTick{} })
 }
 
+// browserCardSettled reports whether the person has already answered this
+// request. A kept-paused browser stays in Snapshot so an explicit
+// "/browser continue" can still resume it, and a consumed resume stays while
+// the host catches up; neither may keep drawing a card above the composer.
+func browserCardSettled(view browsercontinuation.View) bool {
+	return view.KeptPaused || view.Consumed
+}
+
 func (m Model) browserService() *browsercontinuation.Coordinator {
 	if m.session == nil {
 		return nil
@@ -230,9 +238,15 @@ func (m Model) browserContinuationEvent(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			}
 			m.browserUI.service, m.browserUI.views = msg.service, nil
 			for _, view := range msg.views {
-				if view.ID != m.browserUI.hiddenID {
-					m.browserUI.views = append(m.browserUI.views, view)
+				if view.ID == m.browserUI.hiddenID || browserCardSettled(view) {
+					continue
 				}
+				m.browserUI.views = append(m.browserUI.views, view)
+			}
+			if len(m.browserUI.views) == 0 {
+				m.browserUI.note, m.browserUI.focus, m.browserUI.focusID = "", 0, ""
+			} else if m.browserUI.focus > len(m.browserUI.views)*2 {
+				m.browserUI.focus, m.browserUI.focusID = 0, ""
 			}
 			for _, ready := range msg.ready {
 				if ready.BrowserID == m.browserUI.waitBrowser && ready.Generation == m.browserUI.waitGeneration && m.browserUI.waitSession == msg.service.Session() {
