@@ -12,6 +12,9 @@ func (p *Plugin) lark(ctx context.Context, d definition, in input, args []string
 	if d.Name == "message_search" {
 		return markMessageSearchPartial(p.run(ctx, "lark", args, false))
 	}
+	if d.Name == "chat_history" {
+		return p.chatHistoryContext(ctx, in, p.run(ctx, "lark", args, false))
+	}
 	if !d.Write {
 		return p.run(ctx, "lark", args, false)
 	}

@@ -231,8 +231,9 @@ access token 到期后由各 CLI 在服务商支持的范围内刷新；refresh 
 | `doc_read` | 读正文、目录、章节、关键词片段 | `docs +fetch` |
 | `doc_write` | 创建、追加、局部修改；不默认全文覆盖 | `docs +create/+update` |
 | `chat_search` | 搜群名或成员 | `im +chat-search` |
+| `chat_list` | 列出当前用户加入的会话；默认仅群聊，`types=p2p` 才含私聊并带对端信息 | `im +chat-list` |
 | `message_search` | 按群/发送人/时间搜消息 | `im +messages-search` |
-| `chat_history` | 读有限范围群历史 | `im +chat-messages-list` |
+| `chat_history` | 读有限范围群/私聊历史，附 `chat_type`，p2p 附 `chat_partner` | `im +chat-messages-list` |
 | `message_send` | 群或单聊发送；明确展示用户身份 | `im +messages-send --as user` |
 | `project_schema` | 解析空间、类型、字段、人员及可用流转信息 | `meegle project search`、`workitem meta-*`、`user search`、`workflow list-*` |
 | `ticket_search` | 搜需求/缺陷/任务；默认限定项目空间 | `meegle workitem query`、需要时 `mywork todo` |

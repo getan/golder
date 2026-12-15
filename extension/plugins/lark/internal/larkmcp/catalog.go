@@ -61,9 +61,10 @@ func definitions() []definition {
 		{Name: "doc_write", Description: "Create, append or replace a specific text/block in a document as the user. Requires confirmed intent; no default full overwrite.", Service: "lark", Write: true, Default: "append", Options: options("doc title content pattern block_id parent_token"), Operations: map[string]operation{
 			"create": op("docs +create", "title", "content"), "append": op("docs +update", "doc", "content"), "replace_text": op("docs +update", "doc", "pattern", "content"), "replace_block": op("docs +update", "doc", "block_id", "content"),
 		}},
-		single("chat_search", "Find Feishu group chats by name/keyword. Resolve an unambiguous chat before sending.", "im +chat-search", "query page_size page_token", false),
-		single("message_search", "Search Feishu messages by keyword, chats, sender and time.", "im +messages-search", "query chat_id sender start end page_size page_token", false),
-		single("chat_history", "Read a bounded page of messages from a specific Feishu group or user chat.", "im +chat-messages-list", "chat_id user_id start end page_size page_token", false),
+		single("chat_search", "Find Feishu group chats by name/keyword. Resolve an unambiguous chat before sending. Group chats only. It cannot find a one-to-one (p2p) chat; use chat_list with types=p2p.", "im +chat-search", "query page_size page_token", false),
+		single("chat_list", "List chats the current user is a member of; it enumerates and cannot search by keyword. Defaults to group chats only; pass types=\"p2p\" or \"group,p2p\" to include one-to-one (p2p) private chats (user identity). p2p rows carry the peer's display name in name and p2p_target_id. Use this to locate a private chat, then read it with chat_history using chat_id or the partner's open_id.", "im +chat-list", "types sort exclude_muted page_size page_token page_all page_limit page_delay user_id_type", false),
+		single("message_search", "Search Feishu messages by keyword, chats, sender and time. sender must be an ou_-prefixed open_id and rejects display names (invalid user ID format). Searching a person's display name matches message text only, so a p2p chat whose messages never mention that name will not be found; use chat_list to resolve the chat first.", "im +messages-search", "query chat_id sender start end page_size page_token", false),
+		single("chat_history", "Read a bounded page of messages from a specific Feishu group or user chat. Pass exactly one of chat_id or user_id; user_id is the partner's open_id and the CLI resolves the p2p chat_id. The result includes chat_type (group or p2p) and, for p2p, chat_partner. It cannot find a chat by display name; use chat_list to resolve it first.", "im +chat-messages-list", "chat_id user_id start end page_size page_token", false),
 		single("message_send", "Send text/Markdown to an exact Feishu chat or user as the logged-in user. The host authorizes the exact recipient and full body according to the active permission mode.", "im +messages-send", "chat_id user_id text markdown", true),
 		{Name: "calendar_read", Description: "Read calendar agenda, search events, get event details, list attendees or query free/busy. Times use ISO 8601; pages are bounded.", Service: "lark", Default: "agenda", Options: options("start end calendar_id query attendee_ids page_size page_token event_id type user_id min_duration"), Operations: map[string]operation{
 			"agenda": op("calendar +agenda"), "search": op("calendar +search-event"), "get": op("calendar +get", "event_id"), "attendees": op("calendar +list-attendees", "event_id"), "freebusy": op("calendar +freebusy"),
@@ -142,6 +143,15 @@ func definitions() []definition {
 		switch d.Name {
 		case "message_search", "chat_history", "chat_search":
 			d.Options["page_size"] = integer(50)
+		}
+		if d.Name == "chat_list" {
+			// im +chat-list: --page-size 1-100, --page-limit 1-1000,
+			// --page-delay 0-60000 ms (0 disables throttling).
+			d.Options["page_size"] = integer(100)
+			d.Options["page_limit"] = integer(1000)
+			d.Options["page_delay"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 60000}
+			d.Options["exclude_muted"] = boolean()
+			d.Options["page_all"] = boolean()
 		}
 		if d.Name == "sheet_structure" {
 			d.Options["index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 200}
