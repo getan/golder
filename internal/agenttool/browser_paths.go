@@ -179,10 +179,17 @@ func checkBrowserRecord(root string, meta browserMetadata) error {
 // half-written identity. A failure is reported to the caller, which treats the
 // record as best effort: the pane still works, it is just harder to find later.
 func writeBrowserMetadata(path string, meta browserMetadata) error {
+	meta.UpdatedAt = time.Now().UTC()
+	return writeBrowserMetadataRecord(path, meta)
+}
+
+// writeBrowserMetadataRecord writes a record with the caller-supplied
+// UpdatedAt. Production launches use writeBrowserMetadata; the split exists so
+// tests can create an aged record without waiting.
+func writeBrowserMetadataRecord(path string, meta browserMetadata) error {
 	if err := checkBrowserName(meta.Name); err != nil {
 		return err
 	}
-	meta.UpdatedAt = time.Now().UTC()
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return err

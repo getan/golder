@@ -31,6 +31,8 @@ type browserDiscovery struct {
 	Instances []browserInstance         `json:"instances"`
 	Failures  []browserDiscoveryFailure `json:"unavailable,omitempty"`
 	Truncated bool                      `json:"truncated,omitempty"`
+	// Cleaned is the number of dead empty-shell browser panes this scan closed.
+	Cleaned int `json:"-"`
 }
 
 func canonicalBrowserSocket(path string) string {
@@ -292,6 +294,7 @@ func (t *BrowserTool) checkBinding(info browserctl.Info) error {
 
 func (t *BrowserTool) listInstances(ctx context.Context) agentcore.AgentToolResult {
 	d := t.discovery(ctx)
+	d = t.cleanupEmptyBrowserPanes(ctx, d)
 	t.clearMissingSelection(d)
 	return t.listInstancesResult(d)
 }
@@ -309,6 +312,9 @@ func (t *BrowserTool) listInstancesResult(d browserDiscovery) agentcore.AgentToo
 	}
 	out := map[string]any{"instances": d.Instances, "unavailable": d.Failures, "truncated": d.Truncated,
 		"selected_socket": t.socketPath(), "hint": "Use attach with the browserId from instances[].info to select an instance. list never switches browsers."}
+	if d.Cleaned > 0 {
+		out["cleaned"] = d.Cleaned
+	}
 	// Keep the original tab-list shape for an already selected live endpoint.
 	for _, instance := range d.Instances {
 		if instance.Selected {
@@ -318,9 +324,13 @@ func (t *BrowserTool) listInstancesResult(d browserDiscovery) agentcore.AgentToo
 			}
 		}
 	}
+	details := map[string]any{"instances": len(d.Instances)}
+	if d.Cleaned > 0 {
+		details["cleaned"] = d.Cleaned
+	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(tuiosJSON(out))},
-		Details: map[string]any{"instances": len(d.Instances)},
+		Details: details,
 	}
 }
 
