@@ -1157,6 +1157,9 @@ func replayTranscript(out io.Writer, messages []agentcore.AgentMessage) {
 	for _, m := range messages {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
+			if msg.Synthetic {
+				continue
+			}
 			if t := agentcore.ContentToText(msg.Content); t != "" {
 				// A `!` passthrough record replays as the command line the user
 				// typed, not as the raw <user_shell_command> XML.

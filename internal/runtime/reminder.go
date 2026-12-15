@@ -125,6 +125,7 @@ func (r *ReminderRegistry) Messages(ctx context.Context, msgs agentcore.MessageL
 		}
 		out = append(out, agentcore.UserMessage{
 			RoleField: agentcore.RoleUser,
+			Synthetic: true,
 			Content:   agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(body))},
 		})
 	}

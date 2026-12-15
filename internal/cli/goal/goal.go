@@ -273,6 +273,7 @@ func FollowUp(host cli.Host) func(context.Context, *agentcore.AgentContext) []ag
 		}
 		return []agentcore.AgentMessage{agentcore.UserMessage{
 			RoleField: agentcore.RoleUser,
+			Synthetic: true,
 			Content:   agentcore.ContentList{agentcore.NewTextContent(goalContinuationPrompt)},
 		}}
 	}

@@ -73,6 +73,7 @@ func (p *pauseBarrier) beforeTurn(ctx context.Context, agentCtx *agentcore.Agent
 		if p.notified != p.generation {
 			agentCtx.Messages = append(agentCtx.Messages, agentcore.UserMessage{
 				RoleField: agentcore.RoleUser,
+				Synthetic: true,
 				Content:   agentcore.ContentList{agentcore.NewTextContent(handbackGuidance)},
 			})
 			p.notified = p.generation

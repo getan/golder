@@ -421,7 +421,7 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 						msgs = inner(ctx, msgs)
 					}
 					out := append(agentcore.MessageList(nil), msgs...)
-					return append(out, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(
+					return append(out, agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(
 						"If this request can be answered without tools, answer directly. Otherwise briefly explain your approach and call todo first, alone; after it succeeds, use the other tools. Ask first if a decision or authorization is needed."))}})
 				}
 			}
@@ -678,6 +678,7 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 					}
 					agentCtx.Messages = append(agentCtx.Messages, agentcore.UserMessage{
 						RoleField: agentcore.RoleUser,
+						Synthetic: true,
 						Content:   agentcore.ContentList{agentcore.NewTextContent(guidance)},
 					})
 				}
@@ -688,7 +689,7 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			nudged = true
 			guidance := firstTurnNudgeGuidance()
 			if needFirstTodo {
-				guidance = agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent(
+				guidance = agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(
 					"If this request needs tools, briefly explain the approach and call todo first, alone. If a concrete decision or authorization is needed, ask instead; otherwise answer directly if no tools are needed.")}}
 			}
 			agentCtx.Messages = append(agentCtx.Messages, guidance)
@@ -1093,6 +1094,7 @@ func hasIntentMarker(text string) bool {
 func firstTurnNudgeGuidance() agentcore.UserMessage {
 	return agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
+		Synthetic: true,
 		Content: agentcore.ContentList{agentcore.NewTextContent(
 			"This run has not used a single tool. If the request needs any work — one read, search, " +
 				"edit or command — do it now instead of describing it: call the next tool. Do not " +
@@ -1108,6 +1110,7 @@ func firstTurnNudgeGuidance() agentcore.UserMessage {
 func unfinishedWorkContinuation() agentcore.UserMessage {
 	return agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
+		Synthetic: true,
 		Content: agentcore.ContentList{agentcore.NewTextContent(
 			"Your todo list still has unfinished items, so this task is not complete. Do not stop after " +
 				"describing the next step. Call the next tool now and continue working until every item is " +
@@ -1123,6 +1126,7 @@ func unfinishedWorkContinuation() agentcore.UserMessage {
 func stallContinuation() agentcore.UserMessage {
 	return agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
+		Synthetic: true,
 		Content: agentcore.ContentList{agentcore.NewTextContent(
 			"Continue the current task. Your previous turn contained only reasoning — no answer and no " +
 				"tool call — so nothing reached the user. Do not restate the plan or re-read anything you " +

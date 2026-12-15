@@ -82,6 +82,51 @@ func TestResumeSeedsTranscript(t *testing.T) {
 	}
 }
 
+// TestSeedTranscriptHidesSyntheticUserMessages: a user-role message the runtime
+// injected (an unfinished-work continuation, a reminder) is not something the
+// person typed, so resuming must not replay it as one of their turns.
+func TestSeedTranscriptHidesSyntheticUserMessages(t *testing.T) {
+	history := agentcore.MessageList{
+		agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("do the work")}),
+		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewTextContent("step one is next")}},
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent("Your todo list still has unfinished items, so this task is not complete.")}},
+		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewTextContent("done")}},
+	}
+	tr := newTranscript(DefaultTheme())
+	seedTranscript(&tr, history)
+	var users []string
+	for _, block := range tr.blocks {
+		if block.role == roleUser {
+			users = append(users, block.text)
+		}
+	}
+	if len(users) != 1 || users[0] != "do the work" {
+		t.Fatalf("resumed user blocks = %q, want only the person's prompt", users)
+	}
+}
+
+// TestSeedTranscriptKeepsLegacyUserMessages: sessions written before
+// UserMessage.Synthetic have no synthetic key. They must still load, and their
+// user turns (including a stored continuation prompt) replay as before; the
+// compatibility promise is loading, not retroactive hiding.
+func TestSeedTranscriptKeepsLegacyUserMessages(t *testing.T) {
+	raw, err := json.Marshal(agentcore.MessageList{
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("legacy prompt")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history agentcore.MessageList
+	if err := json.Unmarshal(raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	tr := newTranscript(DefaultTheme())
+	seedTranscript(&tr, history)
+	if len(tr.blocks) != 1 || tr.blocks[0].role != roleUser || tr.blocks[0].text != "legacy prompt" {
+		t.Fatalf("legacy session user message did not replay: %+v", tr.blocks)
+	}
+}
+
 // TestSeedTranscriptReplaysToolCards verifies a resumed session reconstructs
 // the same cards the live run showed: each call is paired with its recorded
 // result (so the response body survives), the todo card keeps its checklist,

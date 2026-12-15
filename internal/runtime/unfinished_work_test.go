@@ -53,6 +53,9 @@ func TestUnfinishedTodoContinuesAfterTextOnlyTurn(t *testing.T) {
 	for _, m := range msgs {
 		u, ok := m.(agentcore.UserMessage)
 		if ok && strings.Contains(textContentOf(u.Content), "todo list still has unfinished items") {
+			if !u.Synthetic {
+				t.Fatal("unfinished-work continuation was not marked synthetic")
+			}
 			continuations++
 		}
 	}

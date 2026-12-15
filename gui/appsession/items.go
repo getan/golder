@@ -170,6 +170,9 @@ func (c *Controller) seed(history []agentcore.Message) {
 	for _, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
+			if msg.Synthetic {
+				continue
+			}
 			if msg.Skill != nil && msg.Skill.Name != "" && msg.Skill.Command != "" {
 				id := next("h-user")
 				c.appendChild(Item{ID: id, Kind: ItemUser, Text: msg.Skill.Command, Done: true})

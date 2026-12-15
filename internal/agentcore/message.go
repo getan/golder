@@ -56,6 +56,11 @@ type UserMessage struct {
 	// message. It survives session replay and does not go on the provider wire.
 	InputID string           `json:"inputId,omitempty"`
 	Skill   *SkillInvocation `json:"skill,omitempty"`
+	// Synthetic marks a user-role message injected by the runtime (early-stop
+	// continuations, reminders, goal follow-ups) instead of typed by the person.
+	// Transcript replay hides these so a resumed session shows only real user
+	// turns.
+	Synthetic bool `json:"synthetic,omitempty"`
 }
 
 // NewUserInput marks text or images submitted by a person to a durable session.

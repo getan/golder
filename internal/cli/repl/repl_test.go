@@ -362,6 +362,24 @@ func TestReplayTranscriptRendersRoles(t *testing.T) {
 	}
 }
 
+// TestReplayTranscriptHidesSyntheticUserMessages: runtime-injected user-role
+// prompts were never typed by the person and must not replay as their turns.
+func TestReplayTranscriptHidesSyntheticUserMessages(t *testing.T) {
+	msgs := []agentcore.AgentMessage{
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("what I typed")}},
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent("Your todo list still has unfinished items, so this task is not complete.")}},
+	}
+	var out bytes.Buffer
+	replayTranscript(&out, msgs)
+	s := out.String()
+	if !strings.Contains(s, "> what I typed") {
+		t.Fatalf("replay lost the person's prompt: %q", s)
+	}
+	if strings.Contains(s, "unfinished items") {
+		t.Fatalf("replay showed a synthetic prompt: %q", s)
+	}
+}
+
 // TestREPLTreePrintsAndSwitchesBranch drives the /tree command end to end over
 // the REPL: after two turns, "/tree" prints a numbered tree with the current-leaf
 // marker; "/tree 1" switches the active leaf to the first node, so the next

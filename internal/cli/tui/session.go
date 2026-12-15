@@ -1148,6 +1148,9 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 	for _, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
+			if msg.Synthetic {
+				continue
+			}
 			if msg.Skill != nil && msg.Skill.Name != "" && msg.Skill.Command != "" {
 				t.addUser(msg.Skill.Command)
 				t.addToolCard(loadedSkillCard(msg.Skill.Name))

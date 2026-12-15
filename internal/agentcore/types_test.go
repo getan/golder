@@ -151,7 +151,7 @@ func TestMessageListRoundTrip(t *testing.T) {
 	term := true
 	_ = term
 	in := MessageList{
-		UserMessage{RoleField: RoleUser, Content: ContentList{NewTextContent("hi")}, Timestamp: 1},
+		UserMessage{RoleField: RoleUser, Content: ContentList{NewTextContent("hi")}, Timestamp: 1, Synthetic: true},
 		AssistantMessage{
 			RoleField:  RoleAssistant,
 			Content:    ContentList{NewTextContent("ok"), NewToolCallContent("c1", "ls", json.RawMessage(`{}`))},
@@ -174,6 +174,9 @@ func TestMessageListRoundTrip(t *testing.T) {
 	if out[0].Role() != RoleUser {
 		t.Errorf("msg 0: want user, got %s", out[0].Role())
 	}
+	if um, ok := out[0].(UserMessage); !ok || !um.Synthetic {
+		t.Errorf("msg 0: Synthetic flag lost in round-trip: %#v", out[0])
+	}
 	am, ok := out[1].(AssistantMessage)
 	if !ok {
 		t.Fatalf("msg 1: want AssistantMessage, got %T", out[1])
@@ -190,6 +193,24 @@ func TestMessageUnknownRoleRejected(t *testing.T) {
 	var out MessageList
 	if err := json.Unmarshal([]byte(`[{"role":"system"}]`), &out); err == nil {
 		t.Fatal("expected error for unknown role")
+	}
+}
+
+// TestLegacyUserMessageWithoutSyntheticLoads guards old sessions: the field did
+// not exist when they were written, and a missing synthetic key must decode as
+// an ordinary user message rather than failing or changing its display.
+func TestLegacyUserMessageWithoutSyntheticLoads(t *testing.T) {
+	var out MessageList
+	legacy := []byte(`[{"role":"user","content":[{"type":"text","text":"old prompt"}],"timestamp":1}]`)
+	if err := json.Unmarshal(legacy, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("want 1 message, got %d", len(out))
+	}
+	um, ok := out[0].(UserMessage)
+	if !ok || um.Synthetic || ContentToText(um.Content) != "old prompt" {
+		t.Fatalf("legacy user message = %#v", out[0])
 	}
 }
 
