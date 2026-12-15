@@ -96,6 +96,7 @@ var tools = map[string]toolInfo{
 	// mode permits them. FirstParty locally grades a small subset only when the
 	// executor attests the exact built-in implementation and validated call.
 	"todo":                  {readOnly: true},
+	"ask_user":              {readOnly: true},
 	"memory_search":         {readOnly: true},
 	"session_search":        {readOnly: true},
 	"schedule_list":         {readOnly: true},

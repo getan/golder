@@ -208,7 +208,7 @@ type Model struct {
 	// can follow them), so more than one call may need a decision at once; the
 	// queue opens the next dialog as soon as the current one is answered instead
 	// of failing the later calls closed without ever showing them.
-	approvalQueue []approvalRequestMsg
+	approvalQueue []tea.Msg
 
 	// statusBar renders the persistent bottom line (#386, US-003). It is fed the
 	// terminal width, telemetry-derived context usage, and the async git probe
@@ -1313,6 +1313,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, m.pumpNext()
 
+	case choiceRequestMsg:
+		// The model called ask_user and the tool call is waiting on the user's
+		// selection. Same modal contract as an approval: one dialog at a time,
+		// a request that arrives while one is open waits in the queue, and the
+		// pump stays armed so the events the answer unblocks have a reader.
+		if m.approval.active {
+			m.approvalQueue = append(m.approvalQueue, msg)
+			return m, m.pumpNext()
+		}
+		m.openChoice(msg.req, msg.reply)
+		m.relayout()
+		return m, m.pumpNext()
+
 	case modelsFetchedMsg:
 		return m.applyModelsFetched(msg)
 
@@ -2204,7 +2217,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// shell's hard interrupt so a pending dialog can never dead-lock the
 	// keyboard; cancelling the run resolves the dialog fail-closed.
 	if m.approval.active {
-		if m.approvalKey(msg.String()) {
+		if m.approvalKey(msg.String(), msg.Text) {
 			m.relayout()
 			return m, nil
 		}

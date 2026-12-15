@@ -16,6 +16,10 @@ func builtinReviewName(tool agentcore.AgentTool) string {
 		if t != nil {
 			return "get_context_remaining"
 		}
+	case *AskUserTool:
+		if t != nil {
+			return "ask_user"
+		}
 	case *scheduleListTool:
 		if t != nil {
 			return "schedule_list"

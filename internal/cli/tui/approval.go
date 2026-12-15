@@ -105,6 +105,16 @@ type approvalDialog struct {
 	trustDir string
 	// reply is non-nil for a tool approval: the waiting gate reads the answer.
 	reply chan judge.ApprovalAnswer
+	// choice is non-nil for an ask_user card: the waiting tool call reads the
+	// picked option from its channel (see choice.go).
+	choice *choiceState
+	// choiceLabels are the option labels without their descriptions, so the
+	// answer echoes the label the model offered rather than the rendered row.
+	choiceLabels []string
+	// choiceTyping is set while the user is typing the choice card's Other
+	// answer; choiceDraft holds what has been typed so far.
+	choiceTyping bool
+	choiceDraft  string
 	// selected highlights a row, so ↑↓ and Enter work as well as the
 	// single-key shortcuts (the two input styles share one row model).
 	selected int
@@ -199,6 +209,10 @@ func (m *Model) answerApproval(value string) {
 	}
 	diagtrace.Event("approval", "close reason=answer trust=%t", m.approval.kind == "trust")
 	d := m.approval
+	if d.kind == "choice" {
+		m.answerChoice(d, value)
+		return
+	}
 	if d.consent {
 		m.approval = approvalDialog{}
 		if value == approveDeny || value == "" {
@@ -342,14 +356,16 @@ func (m *Model) openNextQueuedApproval() {
 		// interrupted with the dialog open — must not open a dialog for a
 		// decision nobody is waiting on: answer it fail-closed and move on.
 		if !m.running {
-			select {
-			case next.reply <- judge.ApprovalAnswer{}:
-			default:
-			}
+			failClosedPrompt(next)
 			continue
 		}
-		m.openApproval(next.req, next.reply)
-		m.approval.remoteCallID = next.toolCallID
+		switch msg := next.(type) {
+		case approvalRequestMsg:
+			m.openApproval(msg.req, msg.reply)
+			m.approval.remoteCallID = msg.toolCallID
+		case choiceRequestMsg:
+			m.openChoice(msg.req, msg.reply)
+		}
 		return
 	}
 }
@@ -359,10 +375,7 @@ func (m *Model) openNextQueuedApproval() {
 // ask about calls that can no longer run.
 func (m *Model) dismissApprovalQueue() {
 	for _, req := range m.approvalQueue {
-		select {
-		case req.reply <- judge.ApprovalAnswer{}:
-		default:
-		}
+		failClosedPrompt(req)
 	}
 	m.approvalQueue = nil
 }
@@ -380,12 +393,16 @@ func displayPath(p string) string {
 // interrupt/quit path, cancelling the run mid-flight — which resolves the
 // dialog fail-closed via context cancellation — or arming quit while idle.
 // A pending decision must never make the keyboard unresponsive.
-func (m *Model) approvalKey(key string) bool {
+func (m *Model) approvalKey(key, text string) bool {
 	if !m.approval.active {
 		return false
 	}
 	if key == "ctrl+c" {
 		return false
+	}
+	if m.approval.kind == "choice" && m.approval.choiceTyping {
+		m.choiceTypingKey(key, text)
+		return true
 	}
 	switch key {
 	case "up":
@@ -401,6 +418,11 @@ func (m *Model) approvalKey(key string) bool {
 	case "enter":
 		m.answerApproval(m.approval.rows[m.approval.selected].value)
 	case "esc":
+		if m.approval.kind == "choice" {
+			// A choice card is mandatory: Esc does not dismiss it. Ctrl+C still
+			// interrupts the run above, which releases the card.
+			break
+		}
 		if m.approval.kind == "trust" {
 			// Cancel: untrusted for this session, nothing persisted. An empty
 			// value is decideTrust's "no answer" case.
@@ -436,6 +458,11 @@ func (m Model) approvalView(width int) string {
 	}
 	var lines []string
 	lines = append(lines, TruncateToWidth(m.theme.MenuHeader.Render("  "+TruncateToWidth(m.approval.title, rowWidth)), width))
+	if m.approval.kind == "choice" && m.approval.choiceTyping {
+		lines = append(lines, dim("Type your answer · Enter to send · Esc to go back"))
+		lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+m.approval.choiceDraft+"▏"), width))
+		return strings.Join(lines, "\n")
+	}
 	for _, d := range m.approval.detail {
 		lines = append(lines, dim(d))
 	}
@@ -566,6 +593,10 @@ func wrapLines(s string, width int) []string {
 func (m Model) approvalRowsHeight() int {
 	if !m.approval.active {
 		return 0
+	}
+	if m.approval.kind == "choice" && m.approval.choiceTyping {
+		// Title, the typing hint, and the draft line.
+		return 3
 	}
 	return 1 + len(m.approval.detail) + len(m.approval.rows)
 }

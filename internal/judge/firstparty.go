@@ -25,7 +25,7 @@ func (f FirstParty) Classify(ctx context.Context, tool string, args json.RawMess
 		return v
 	}
 	switch tool {
-	case "todo", "get_context_remaining", "schedule_list":
+	case "todo", "get_context_remaining", "ask_user", "schedule_list":
 		// The executor attests the concrete built-in after validating the call;
 		// an external or custom tool with the same name must not use this path.
 		if !agentcore.BuiltinReviewAttested(ctx, tool, args) {

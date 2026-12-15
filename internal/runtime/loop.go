@@ -1099,8 +1099,9 @@ func firstTurnNudgeGuidance() agentcore.UserMessage {
 			"This run has not used a single tool. If the request needs any work — one read, search, " +
 				"edit or command — do it now instead of describing it: call the next tool. Do not " +
 				"restate the plan. If the answer above is already complete, say so in one line and " +
-				"stop. If you are waiting on a decision only the user can make, state the question " +
-				"plainly and stop.")},
+				"stop. If you are waiting on a decision only the user can make and it has concrete " +
+				"options, call ask_user so the user picks one and the run continues; otherwise state " +
+				"the question plainly and stop.")},
 	}
 }
 
@@ -1115,7 +1116,8 @@ func unfinishedWorkContinuation() agentcore.UserMessage {
 			"Your todo list still has unfinished items, so this task is not complete. Do not stop after " +
 				"describing the next step. Call the next tool now and continue working until every item is " +
 				"completed. Mark each item completed as you finish it. Only stop to ask the user when a real " +
-				"either/or decision needs their answer, or to report a concrete blocker.")},
+				"either/or decision needs their answer — if it has concrete options, call ask_user to show " +
+				"a choice card and continue with the pick — or to report a concrete blocker.")},
 	}
 }
 

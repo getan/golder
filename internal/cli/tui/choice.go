@@ -1,0 +1,196 @@
+package tui
+
+// The ask_user choice card.
+//
+// It is the approval dialog's sibling: same modal slot, same one-at-a-time
+// contract, same reply-channel handshake that blocks the waiting tool call and
+// is released fail-closed when the run ends. What differs is the question. An
+// approval asks "may this run?", so Esc and a deny row are legitimate answers;
+// a choice card asks "which of these?", so there is no dismiss row and Esc does
+// nothing — the user must pick an option (Ctrl+C still interrupts the run, the
+// same escape hatch the approval dialog leaves open).
+//
+// Like Claude Code's AskUserQuestion and Qoder's question card, the card always
+// appends an Other row: picking it turns the card into a one-line text input so
+// the user can answer something the offered options do not cover. The typed
+// text comes back as a custom AskUserAnswer.
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/diagtrace"
+	"github.com/getan/golder/internal/judge"
+)
+
+// choiceRequestMsg is sent from the tool goroutine to the UI when the model
+// calls ask_user. The tool call blocks on reply until the user picks an option
+// (or the run is cancelled, which closes the card with Index -1).
+type choiceRequestMsg struct {
+	req   agenttool.AskUserRequest
+	reply chan agenttool.AskUserAnswer
+}
+
+// choiceOther is the value of the card's auto-appended Other row.
+const choiceOther = "other"
+
+// choiceState carries the waiting call's reply channel on the open dialog.
+type choiceState struct {
+	reply chan agenttool.AskUserAnswer
+}
+
+// askUser is the run's interactive choice channel, handed to ask_user through
+// run.Gates. It puts the request to the UI goroutine and blocks until the user
+// picks an option or the run is cancelled.
+func (s *runSession) askUser(ctx context.Context, req agenttool.AskUserRequest) (agenttool.AskUserAnswer, error) {
+	ch := s.approvalCh
+	if ch == nil {
+		return agenttool.AskUserAnswer{}, errors.New("no interactive UI is available")
+	}
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	select {
+	case ch <- choiceRequestMsg{req: req, reply: reply}:
+	case <-ctx.Done():
+		return agenttool.AskUserAnswer{}, ctx.Err()
+	}
+	select {
+	case ans := <-reply:
+		if ans.Index < 0 && !ans.Custom {
+			return agenttool.AskUserAnswer{}, errors.New("the choice was not answered")
+		}
+		return ans, nil
+	case <-ctx.Done():
+		return agenttool.AskUserAnswer{}, ctx.Err()
+	}
+}
+
+// openChoice arms the dialog for one ask_user call. The options become rows
+// with 1-based digit shortcuts, so Enter or the option's number answers; an
+// Other row is always appended for a typed answer the options do not cover.
+func (m *Model) openChoice(req agenttool.AskUserRequest, reply chan agenttool.AskUserAnswer) {
+	diagtrace.Event("approval", "open choice running=%t", m.running)
+	m.menu.close()
+	rows := make([]approvalRow, len(req.Options))
+	labels := make([]string, len(req.Options))
+	for i, opt := range req.Options {
+		labels[i] = opt.Label
+		label := opt.Label
+		if opt.Description != "" {
+			label += " — " + opt.Description
+		}
+		rows[i] = approvalRow{
+			label: label,
+			key:   strconv.Itoa(i + 1),
+			value: strconv.Itoa(i),
+		}
+	}
+	rows = append(rows, approvalRow{
+		label: "Other — type a different answer",
+		key:   "o",
+		value: choiceOther,
+	})
+	m.approval = approvalDialog{
+		active:       true,
+		kind:         "choice",
+		title:        req.Question,
+		detail:       []string{"Pick one option to continue."},
+		rows:         rows,
+		choice:       &choiceState{reply: reply},
+		choiceLabels: labels,
+	}
+}
+
+// answerChoice applies a chosen value: Other switches the open card to its
+// text input, and any other value delivers the option it names and advances to
+// the next queued dialog. A value that names no row releases the call
+// unanswered.
+func (m *Model) answerChoice(d approvalDialog, value string) {
+	if value == choiceOther {
+		// Keep the card up with an input line: the user is still answering this
+		// question, just not with a listed option.
+		d.choiceTyping = true
+		d.selected = len(d.rows) - 1
+		m.approval = d
+		return
+	}
+	m.approval = approvalDialog{}
+	ans := agenttool.AskUserAnswer{Index: -1}
+	if i, err := strconv.Atoi(value); err == nil && i >= 0 && i < len(d.rows) {
+		label := d.rows[i].label
+		if i < len(d.choiceLabels) {
+			label = d.choiceLabels[i]
+		}
+		ans = agenttool.AskUserAnswer{Index: i, Label: label}
+	}
+	m.deliverChoice(d, ans)
+}
+
+// deliverChoice sends the picked answer to the waiting tool call and opens the
+// next queued dialog.
+func (m *Model) deliverChoice(d approvalDialog, ans agenttool.AskUserAnswer) {
+	if d.choice != nil {
+		select {
+		case d.choice.reply <- ans:
+		default:
+		}
+	}
+	m.openNextQueuedApproval()
+}
+
+// choiceTypingKey owns every key while the Other answer is being typed. Enter
+// sends a non-empty answer, Esc returns to the option list, backspace deletes
+// a rune, and anything else with text appends it. The caller has already let
+// Ctrl+C through to the run's interrupt path.
+func (m *Model) choiceTypingKey(key, text string) {
+	d := &m.approval
+	switch key {
+	case "enter":
+		m.submitChoiceDraft()
+	case "esc":
+		d.choiceTyping = false
+	case "backspace":
+		if r := []rune(d.choiceDraft); len(r) > 0 {
+			d.choiceDraft = string(r[:len(r)-1])
+		}
+	default:
+		if text != "" {
+			d.choiceDraft += text
+		}
+	}
+}
+
+// submitChoiceDraft sends the typed Other answer when it is not blank and
+// closes the card. A blank Enter keeps the input open, so the mandatory pick
+// cannot be satisfied with nothing.
+func (m *Model) submitChoiceDraft() {
+	d := m.approval
+	text := strings.TrimSpace(d.choiceDraft)
+	if text == "" {
+		return
+	}
+	m.approval = approvalDialog{}
+	m.deliverChoice(d, agenttool.AskUserAnswer{Index: -1, Label: text, Custom: true})
+}
+
+// failClosedPrompt releases a queued interactive request whose run is gone.
+// The waiting goroutine only needs its channel to unblock: a zero approval
+// answer is "not answered", and Index -1 means the same for a choice.
+func failClosedPrompt(msg tea.Msg) {
+	switch msg := msg.(type) {
+	case approvalRequestMsg:
+		select {
+		case msg.reply <- judge.ApprovalAnswer{}:
+		default:
+		}
+	case choiceRequestMsg:
+		select {
+		case msg.reply <- agenttool.AskUserAnswer{Index: -1}:
+		default:
+		}
+	}
+}

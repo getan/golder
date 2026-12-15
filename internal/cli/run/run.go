@@ -401,6 +401,7 @@ func builtinSessionTools(cwd string, inspectOnly, taskOwned bool) []agentcore.Ag
 		&agenttool.BashTool{Dir: cwd, Sessions: sessions, InspectOnly: inspectOnly},
 		&agenttool.WriteStdinTool{Sessions: sessions},
 		&agenttool.TodoTool{Store: agenttool.NewTodoStore()},
+		&agenttool.AskUserTool{},
 		&agenttool.GetContextRemainingTool{},
 		&agenttool.NewContextTool{},
 		&agenttool.WebFetchTool{},

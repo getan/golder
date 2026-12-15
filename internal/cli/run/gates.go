@@ -73,6 +73,11 @@ type GatesOpts struct {
 	// dialogs answer the rest (the pre-existing routing); nil keeps Confirm for
 	// every question.
 	TrustConfirm func(ctx context.Context, req judge.ApprovalRequest) judge.ApprovalAnswer
+	// AskUser is the driver's interactive choice card: the ask_user tool blocks
+	// on it until the user picks one option, and the pick returns as the tool
+	// result. Nil means no interactive user is available in this run (headless,
+	// a sub-agent) and the tool tells the model so instead of blocking.
+	AskUser func(ctx context.Context, req agenttool.AskUserRequest) (agenttool.AskUserAnswer, error)
 	// OnPrompt, when set, is told the question just before a prompt is put to
 	// the person and returns the function to call once it is answered. It is
 	// how a session reports "this pane is waiting for a human" to the terminal
@@ -131,10 +136,24 @@ func (g *Gates) InstallWith(cfg *runtime.RunConfig, seam agentcore.BeforeToolCal
 	// layer noticed the blocked path first (see BashTool.OnSandboxDenied). A
 	// driver without a dialog gets a nil asker and keeps the old behavior — the
 	// denial is labelled for the model and nobody is interrupted.
-	if ask := g.SandboxDenialAsker(); ask != nil && tec.Registry != nil {
+	if tec.Registry != nil {
+		// The bash tool asks the same path question the gate asks, when the
+		// sandbox has already refused: one answer channel and one registration,
+		// whichever layer noticed the blocked path first (see
+		// BashTool.OnSandboxDenied). A driver without a dialog gets a nil asker
+		// and keeps the old behavior — the denial is labelled for the model and
+		// nobody is interrupted.
+		askDenied := g.SandboxDenialAsker()
 		for _, t := range tec.Registry.List() {
-			if b, ok := t.(*agenttool.BashTool); ok {
-				b.OnSandboxDenied = ask
+			switch tool := t.(type) {
+			case *agenttool.BashTool:
+				if askDenied != nil {
+					tool.OnSandboxDenied = askDenied
+				}
+			case *agenttool.AskUserTool:
+				// The model-initiated choice card is the driver's interactive
+				// channel; nil makes the tool explain that no user can answer.
+				tool.Ask = g.opts.AskUser
 			}
 		}
 	}

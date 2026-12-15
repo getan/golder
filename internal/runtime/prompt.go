@@ -129,6 +129,7 @@ const DefaultBaseInstruction = "You are golder, a helpful coding agent. " +
 	"Use the available tools to inspect files and accomplish the user's request precisely and concisely.\n\n" +
 	planGuide + "\n\n" +
 	todoGuide + "\n\n" +
+	choiceGuide + "\n\n" +
 	taskGuide + "\n\n" +
 	patchGuide + "\n\n" +
 	sandboxGuide + "\n\n" +
@@ -176,6 +177,17 @@ const todoGuide = "When a request needs tools, call todo first to plan and track
 	"what makes the remaining steps visible and keeps the run from ending early. Never end a " +
 	"turn by describing the next step — \"I'll now check X\" is a progress report, not a " +
 	"result. Call the tool that does it, or give the final answer."
+
+// choiceGuide points the model at the ask_user card: when a step needs the
+// user to choose between concrete options, that is a tool call and not the end
+// of the turn, so the run resumes with the answer instead of stopping.
+const choiceGuide = "When a step needs the user to choose between concrete options, call the ask_user tool " +
+	"instead of ending the turn with a prose question: it shows a mandatory choice card, blocks this " +
+	"call until the user picks one option, and returns the picked option as the tool result so you " +
+	"continue from there. Give 2 to 6 short option labels; the card always adds its own Other option " +
+	"where the user can type a different answer, so do not list one yourself. Use it only for a real " +
+	"decision only the user can make, never for capability approvals (the approval dialog handles " +
+	"those) or a question you can answer by inspecting the project."
 
 // patchGuide teaches the apply_patch format: the single write-path tool, in
 // the codex patch grammar. Kept compact on purpose — the format is regular,

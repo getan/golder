@@ -8,6 +8,7 @@ import "github.com/getan/golder/internal/agentcore"
 // effect that the initial plan is meant to precede.
 var readOnlyBeforeTodo = map[string]bool{
 	"read": true, "grep": true, "find": true, "view_image": true,
+	"ask_user":     true,
 	"workers_list": true, "workers_status": true, "tasks_report": true,
 	"tasks_status": true, "approvals_list": true, "paths_list": true,
 	"project_context": true, "get_context_remaining": true,
