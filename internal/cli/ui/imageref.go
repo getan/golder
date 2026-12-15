@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/getan/golder/internal/agentcore"
 )
@@ -38,12 +39,13 @@ func HasImageReferences(prompt string) bool { return imageRefPattern.MatchString
 // base64-encoding each referenced file. It returns an error if any referenced
 // file cannot be read, so the caller can surface it instead of sending a prompt
 // that silently omits the image.
+//
+// The @image:<path> form ends at whitespace, so text typed immediately after a
+// reference (or a second @image: token with no space between) falls inside the
+// matched token. The longest prefix that names a readable image is taken as the
+// path and the remainder stays in the surrounding text; an intact path is tried
+// first, so a file that exists as a whole is never split.
 func BuildUserContent(prompt string) (agentcore.ContentList, error) {
-	locs := imageRefPattern.FindAllStringSubmatchIndex(prompt, -1)
-	if len(locs) == 0 {
-		return agentcore.ContentList{agentcore.NewTextContent(prompt)}, nil
-	}
-
 	var content agentcore.ContentList
 	// addText appends a text block for the given [lo,hi) slice of prompt,
 	// trimming surrounding whitespace and skipping empties so we don't emit
@@ -57,31 +59,66 @@ func BuildUserContent(prompt string) (agentcore.ContentList, error) {
 		}
 	}
 
-	prev := 0
-	for _, loc := range locs {
-		start, end := loc[0], loc[1]
-		addText(prev, start)
-		// Group 1 is the Markdown path; group 2 is the @image path. Exactly one
-		// is set per match.
-		var path string
-		if loc[2] >= 0 {
-			path = prompt[loc[2]:loc[3]]
-		} else if loc[4] >= 0 {
-			path = prompt[loc[4]:loc[5]]
+	pos := 0
+	for pos < len(prompt) {
+		loc := imageRefPattern.FindStringSubmatchIndex(prompt[pos:])
+		if loc == nil {
+			break
 		}
-		img, err := loadImageContent(strings.TrimSpace(path))
+		start, end := pos+loc[0], pos+loc[1]
+		addText(pos, start)
+		if loc[2] >= 0 {
+			// Markdown form: the path is delimited by parentheses.
+			path := strings.TrimSpace(prompt[pos+loc[2] : pos+loc[3]])
+			img, err := loadImageContent(path)
+			if err != nil {
+				return nil, err
+			}
+			content = append(content, img)
+			pos = end
+			continue
+		}
+		// @image:<path> runs to whitespace. Take the longest prefix that is a
+		// readable image and leave any trailing text in the prompt stream.
+		tokStart, tokEnd := pos+loc[4], pos+loc[5]
+		img, n, err := loadImagePrefix(prompt[tokStart:tokEnd])
 		if err != nil {
 			return nil, err
 		}
 		content = append(content, img)
-		prev = end
+		pos = tokStart + n
 	}
-	addText(prev, len(prompt))
+	addText(pos, len(prompt))
 
 	if len(content) == 0 {
 		content = agentcore.ContentList{agentcore.NewTextContent("")}
 	}
 	return content, nil
+}
+
+// loadImagePrefix resolves the longest prefix of an @image token that names a
+// readable image and returns the number of bytes of the token it consumed. The
+// whole token is tried first so an intact path is never split; progressively
+// shorter prefixes (at rune boundaries) cover text typed right after the
+// reference with no separating whitespace. The full token's error is returned
+// when no prefix resolves.
+func loadImagePrefix(token string) (agentcore.ImageContent, int, error) {
+	img, err := loadImageContent(token)
+	if err == nil {
+		return img, len(token), nil
+	}
+	firstErr := err
+	for n := len(token); n > 0; {
+		_, size := utf8.DecodeLastRuneInString(token[:n])
+		n -= size
+		if n == 0 {
+			break
+		}
+		if candidate, cerr := loadImageContent(token[:n]); cerr == nil {
+			return candidate, n, nil
+		}
+	}
+	return agentcore.ImageContent{}, 0, firstErr
 }
 
 // loadImageContent reads an image file and returns an ImageContent with the

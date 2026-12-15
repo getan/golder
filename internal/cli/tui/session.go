@@ -701,6 +701,9 @@ func (s *runSession) steerPull(ch chan tea.Msg) func() []agentcore.AgentMessage 
 				// A malformed image reference must not swallow the message;
 				// fall back to plain text, exactly like startRun.
 				content = agentcore.ContentList{agentcore.NewTextContent(text)}
+				if ch != nil {
+					ch <- noticeMsg{text: "Image attachment could not be read: " + err.Error() + " The message was sent as plain text.", isErr: true}
+				}
 			}
 			msgs = append(msgs, agentcore.NewUserInput(content))
 		}
@@ -852,10 +855,11 @@ func (s *runSession) newRunChannel() chan tea.Msg {
 // hands the initial save and the agent loop to the run goroutine. Update can
 // show the submitted prompt and accept input while the save is in progress.
 func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
-	content, err := ui.BuildUserContent(prompt)
-	if err != nil {
+	content, imgErr := ui.BuildUserContent(prompt)
+	if imgErr != nil {
 		// A malformed image reference must not swallow the turn: fall back to the
-		// raw prompt as plain text so the run still starts.
+		// raw prompt as plain text so the run still starts. The notice below tells
+		// the person the picture was left out rather than dropping it silently.
 		content = agentcore.ContentList{agentcore.NewTextContent(prompt)}
 	}
 	// UserPromptSubmit runs before the prompt is committed to the context: a block
@@ -888,6 +892,9 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 	// took a prompt and is working on it.
 	s.hostTurnStart()
 	ch := s.newRunChannel()
+	if imgErr != nil {
+		ch <- noticeMsg{text: "Image attachment could not be read: " + imgErr.Error() + " The prompt was sent as plain text.", isErr: true}
+	}
 	if skill != nil {
 		ch <- skillLoadedMsg{name: skill.Name}
 	}

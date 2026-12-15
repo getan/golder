@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -426,6 +427,62 @@ func TestModelExpandImagesUnknownID(t *testing.T) {
 	want := "see @image:/tmp/a.png and [Image #7]"
 	if got != want {
 		t.Errorf("expandImages = %q, want %q", got, want)
+	}
+}
+
+// TestModelExpandImagesSeparatesAdjacentText: the @image:<path> form ends at
+// whitespace, so a placeholder followed directly by text or another image gets
+// a separating space; otherwise the path would swallow the text and the image
+// would fail to load at submit.
+func TestModelExpandImagesSeparatesAdjacentText(t *testing.T) {
+	m := apply(t, NewModel(Options{}), tea.WindowSizeMsg{Width: 40, Height: 12})
+	m = apply(t, m, clipboardImageMsg{path: "/tmp/a.png", ok: true})
+	m = apply(t, m, clipboardImageMsg{path: "/tmp/b.png", ok: true})
+
+	cases := []struct{ in, want string }{
+		{"[Image #1]和文字", "@image:/tmp/a.png 和文字"},
+		{"[Image #1][Image #2]", "@image:/tmp/a.png @image:/tmp/b.png"},
+		{"[Image #1]\n下一行", "@image:/tmp/a.png\n下一行"},
+		{"看[Image #1]", "看@image:/tmp/a.png"},
+	}
+	for _, tc := range cases {
+		if got := m.expandImages(tc.in); got != tc.want {
+			t.Errorf("expandImages(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestModelImagePasteWithAdjacentTextAttachesImage is the end-to-end path: a
+// pasted image whose placeholder is followed directly by text must submit a
+// prompt that parses back into image content.
+func TestModelImagePasteWithAdjacentTextAttachesImage(t *testing.T) {
+	dir := t.TempDir()
+	png := filepath.Join(dir, "golder-clip-1.png")
+	if err := os.WriteFile(png, []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := apply(t, NewModel(Options{}), tea.WindowSizeMsg{Width: 60, Height: 16})
+	m = apply(t, m, clipboardImageMsg{path: png, ok: true})
+	m.input.SetValue("[Image #1]和文字")
+
+	var got string
+	m.startRunFn = func(prompt string, _ *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
+		got = prompt
+		return make(chan tea.Msg, 1), tea.Cmd(nil)
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if want := "@image:" + png + " 和文字"; got != want {
+		t.Fatalf("submitted prompt = %q, want %q", got, want)
+	}
+	content, err := ui.BuildUserContent(got)
+	if err != nil {
+		t.Fatalf("BuildUserContent: %v", err)
+	}
+	if len(content) == 0 {
+		t.Fatal("empty content")
+	}
+	if _, ok := content[0].(agentcore.ImageContent); !ok {
+		t.Fatalf("content[0] = %T, want ImageContent (content=%#v)", content[0], content)
 	}
 }
 

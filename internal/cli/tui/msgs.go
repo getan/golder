@@ -174,3 +174,11 @@ type judgeNoteMsg struct{ note judge.Note }
 // bridge's RemoteInput channel and emits one per submission, re-issued after each
 // so successive remote prompts keep arriving.
 type remoteInputMsg struct{ text string }
+
+// noticeMsg carries a harness notice that does not end the run (for example,
+// an image reference in a submitted prompt could not be read and the prompt
+// fell back to plain text). It renders as a transcript notice.
+type noticeMsg struct {
+	text  string
+	isErr bool
+}

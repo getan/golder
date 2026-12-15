@@ -98,6 +98,72 @@ func TestLoadImageContentBase64(t *testing.T) {
 	}
 }
 
+// TestBuildUserContentAtImageLeading: an @image: reference at the very start
+// of the prompt still attaches the image.
+func TestBuildUserContentAtImageLeading(t *testing.T) {
+	path := writeTempPNG(t)
+	content, err := BuildUserContent("@image:" + path + " look at this")
+	if err != nil {
+		t.Fatalf("BuildUserContent: %v", err)
+	}
+	if len(content) != 2 {
+		t.Fatalf("content len = %d, want image + text", len(content))
+	}
+	if _, ok := content[0].(agentcore.ImageContent); !ok {
+		t.Errorf("content[0] = %T, want ImageContent", content[0])
+	}
+	if tc, ok := content[1].(agentcore.TextContent); !ok || tc.Text != "look at this" {
+		t.Errorf("content[1] = %#v, want trailing text", content[1])
+	}
+}
+
+// TestBuildUserContentAtImageTrailingText: text typed immediately after an
+// @image:<path> token (no whitespace) must not be swallowed into the path.
+func TestBuildUserContentAtImageTrailingText(t *testing.T) {
+	path := writeTempPNG(t)
+	content, err := BuildUserContent("@image:" + path + "解释一下")
+	if err != nil {
+		t.Fatalf("BuildUserContent: %v", err)
+	}
+	if len(content) != 2 {
+		t.Fatalf("content len = %d, want image + text", len(content))
+	}
+	if _, ok := content[0].(agentcore.ImageContent); !ok {
+		t.Errorf("content[0] = %T, want ImageContent", content[0])
+	}
+	if tc, ok := content[1].(agentcore.TextContent); !ok || tc.Text != "解释一下" {
+		t.Errorf("content[1] = %#v, want trailing text", content[1])
+	}
+}
+
+// TestBuildUserContentAtImageAdjacentTokens: two @image: references with no
+// space between them both attach and the text after them stays text.
+func TestBuildUserContentAtImageAdjacentTokens(t *testing.T) {
+	path := writeTempPNG(t)
+	content, err := BuildUserContent("@image:" + path + "@image:" + path + "done")
+	if err != nil {
+		t.Fatalf("BuildUserContent: %v", err)
+	}
+	images := 0
+	sawDone := false
+	for _, c := range content {
+		switch b := c.(type) {
+		case agentcore.ImageContent:
+			images++
+		case agentcore.TextContent:
+			if b.Text == "done" {
+				sawDone = true
+			}
+		}
+	}
+	if images != 2 {
+		t.Fatalf("images = %d, want 2 (%#v)", images, content)
+	}
+	if !sawDone {
+		t.Fatalf("trailing text not preserved: %#v", content)
+	}
+}
+
 func assertTextThenImage(t *testing.T, content agentcore.ContentList, wantText, wantMime string) {
 	t.Helper()
 	var sawText, sawImage bool

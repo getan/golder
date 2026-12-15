@@ -1877,6 +1877,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.transcript.addNotice(providerNoticeText(msg.ev, m.conversationLang()), false)
 		return m, m.pumpNext()
 
+	case noticeMsg:
+		// A harness-reported issue that does not end the run, such as an image
+		// reference that could not be read and was sent as plain text instead.
+		m.transcript.addNotice(msg.text, msg.isErr)
+		return m, m.pumpNext()
+
 	case compactionMsg:
 		m.spinner.unpin()
 		if msg.err != "" {
@@ -4436,21 +4442,52 @@ var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
 // reference so BuildUserContent reads and attaches the pasted image. An unknown id
 // (e.g. the user edited the token) is left as-is. It returns s unchanged when no
 // images are stashed.
+//
+// The @image:<path> syntax ends the path at whitespace, so text that follows a
+// placeholder directly (or a second image placeholder) gets a separating space
+// after the expanded path. Without it the following text would be read as part
+// of the path and the image could not be loaded.
 func (m Model) expandImages(s string) string {
 	if len(m.images) == 0 {
 		return s
 	}
-	return imagePlaceholderRe.ReplaceAllStringFunc(s, func(tok string) string {
-		sm := imagePlaceholderRe.FindStringSubmatch(tok)
-		id, err := strconv.Atoi(sm[1])
+	locs := imagePlaceholderRe.FindAllStringSubmatchIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	prev := 0
+	for _, loc := range locs {
+		b.WriteString(s[prev:loc[0]])
+		prev = loc[1]
+		id, err := strconv.Atoi(s[loc[2]:loc[3]])
 		if err != nil {
-			return tok
+			b.WriteString(s[loc[0]:loc[1]])
+			continue
 		}
-		if p, ok := m.images[id]; ok {
-			return "@image:" + p
+		p, ok := m.images[id]
+		if !ok {
+			b.WriteString(s[loc[0]:loc[1]])
+			continue
 		}
-		return tok
-	})
+		b.WriteString("@image:")
+		b.WriteString(p)
+		if loc[1] < len(s) && !isImageRefSpace(s[loc[1]]) {
+			b.WriteByte(' ')
+		}
+	}
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
+// isImageRefSpace reports whether b terminates an @image:<path> reference, the
+// same whitespace set the reference pattern's \S+ stops at.
+func isImageRefSpace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
 }
 
 // pumpNext re-issues waitForEvent for the in-flight run so the next bridged msg
