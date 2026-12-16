@@ -3,6 +3,10 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/getan/golder/internal/agenttool"
 )
 
 func askUserTestCard() toolCard {
@@ -33,27 +37,51 @@ func askUserDetails(selected int, custom bool, answer string) map[string]any {
 	}
 }
 
-// TestAskUserCardRendersQuestionAndOptions: before an answer the card already
-// shows the question and the same option list the modal showed, not the raw
-// decoded arguments.
-func TestAskUserCardRendersQuestionAndOptions(t *testing.T) {
+// TestAskUserCardRunningIsCompact: while the interactive choice card owns the
+// question and options above the composer, the transcript card is only a status
+// line so the prompt is not painted twice. The full list returns on completion
+// (covered by the answered-card cases below).
+func TestAskUserCardRunningIsCompact(t *testing.T) {
 	card := askUserTestCard()
 	out := stripANSI(card.render(DefaultTheme(), 80))
-	for _, want := range []string{
-		"Asking a question",
+	if !strings.Contains(out, "Asking a question") {
+		t.Errorf("running ask_user card missing headline:\n%s", out)
+	}
+	for _, unwanted := range []string{
 		"How should I tag the Lark release?",
 		"lark-v1.5.73", "marker tag only",
 		"v1.6.22", "release tag and build",
 		"Other", "type a different answer",
+		"map[", "Ran ask_user", "[map[",
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("running ask_user card missing %q:\n%s", want, out)
+		if strings.Contains(out, unwanted) {
+			t.Errorf("running ask_user card duplicated prompt text %q:\n%s", unwanted, out)
 		}
 	}
-	for _, unwanted := range []string{"map[", "Ran ask_user", "[map["} {
-		if strings.Contains(out, unwanted) {
-			t.Errorf("ask_user card leaked raw arguments %q:\n%s", unwanted, out)
-		}
+}
+
+// TestChoicePromptIsNotDuplicatedInTranscript renders the full frame while an
+// ask_user call waits: the transcript owns only the status headline and the
+// interactive choice card is the single place the question and options appear.
+func TestChoicePromptIsNotDuplicatedInTranscript(t *testing.T) {
+	m := NewModel(Options{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = next.(Model)
+	card := askUserTestCard()
+	m.transcript.addToolCard(&card)
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m.openChoice(testChoiceRequest(), reply)
+	m.relayout()
+
+	frame := stripANSI(renderContentStr(m))
+	if strings.Count(frame, "How should I tag the Lark release?") != 1 {
+		t.Errorf("question should appear only in the choice card:\n%s", frame)
+	}
+	if strings.Count(frame, "lark-v1.5.73") != 1 || strings.Count(frame, "v1.6.22") != 1 {
+		t.Errorf("options should appear only in the choice card:\n%s", frame)
+	}
+	if !strings.Contains(frame, "Asking a question") || !strings.Contains(frame, "Pick one option to continue.") {
+		t.Errorf("frame lost the compact status or choice prompt:\n%s", frame)
 	}
 }
 

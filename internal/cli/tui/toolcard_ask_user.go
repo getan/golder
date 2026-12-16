@@ -12,7 +12,10 @@ import (
 // ask_user is a question with a small set of options, not a command whose
 // arguments are the interesting part. The generic tool card would print the
 // decoded call arguments as `map[...]`, which is both noisy and unreadable.
-// This card shows the question and the same option list the user saw, with the
+// While the call is waiting, the interactive choice card above the composer is
+// the single place that owns the question and options; the transcript card
+// stays a compact "Asking a question" headline. Once the call completes, this
+// card shows the question and the same option list the user saw, with the
 // picked row marked and an Other row for a typed answer. The result text still
 // goes to the model; the structured Details are what this renderer reads.
 
@@ -207,9 +210,11 @@ func (c toolCard) renderAskUserHeadline(theme Theme) string {
 	return c.statusBullet(theme) + " " + theme.ToolVerb.Render(verb)
 }
 
-// renderAskUser draws the question and every offered option. The selected row
-// is marked with a check and colored; the Other row is always present because
-// it was always a valid answer, even when the user picked a listed option.
+// renderAskUser draws a completed ask_user card: the question and every offered
+// option. The selected row is marked with a check and colored; the Other row is
+// always present because it was always a valid answer, even when the user
+// picked a listed option. Running cards stay a one-line headline and defer this
+// list to the interactive choice card above the composer.
 func (c toolCard) renderAskUser(theme Theme, width int) string {
 	data := askUserCardData{}
 	if c.askUser != nil {

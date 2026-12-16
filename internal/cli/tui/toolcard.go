@@ -286,6 +286,13 @@ func (c toolCard) render(theme Theme, width int) string {
 		out += "\n" + notes
 	}
 	if c.isAskUser() {
+		if c.state == cardRunning {
+			// The interactive choice card above the composer owns the question and
+			// options while the call is waiting. Repeating them in the transcript
+			// card would show the same prompt twice; leave only the headline here,
+			// then render the full answered list once the call completes.
+			return out
+		}
 		return out + c.renderAskUser(theme, width)
 	}
 	if items := c.todoItems(); len(items) > 0 && c.todoResponseIsEcho() {
