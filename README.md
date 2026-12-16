@@ -15,6 +15,74 @@ Golder is an open-source AI coding agent in Go. This page focuses on what other 
 - Website (screenshots, demo, installers): <https://golder-cli.pages.dev/en/>
 - Plugin ecosystem and extra apps: [`golder-extras`](https://github.com/getan/golder-extras)
 
+## Quick start: the common path
+
+This is the shortest path on macOS or Linux. For the desktop app, Windows, Homebrew, source builds and the full dependency list, see [Install](#install).
+
+### 1. Install Ghostty
+
+Install the terminal from the official download page: <https://ghostty.org/download/>. On macOS, Homebrew works too:
+
+```bash
+brew install --cask ghostty
+```
+
+On Linux, use your distribution's package or the download page.
+
+### 2. Install golder
+
+```bash
+curl -fsSL https://golder-cli.pages.dev/install.sh | sh
+```
+
+### 3. Configure a model key
+
+Choose one provider.
+
+**OpenCode Go (the default gateway).** OpenCode Go only needs one key:
+
+```bash
+# macOS (zsh)
+echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.zshrc
+source ~/.zshrc
+
+# Linux (bash)
+echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+On Linux with zsh, use `~/.zshrc` instead of `~/.bashrc`. No config file change is needed.
+
+**DashScope (Qwen).** Set the key with the same macOS / Linux commands, replacing the variable name:
+
+```bash
+# macOS (zsh)
+echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.zshrc
+source ~/.zshrc
+
+# Linux (bash)
+echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+Then make DashScope the default provider once, in `~/.golder/config.toml`:
+
+```toml
+provider = "dashscope"
+model = "qwen3.7-plus"
+```
+
+Alternatively, run `golder`, then use `/provider dashscope` and `/model qwen3.7-plus`; `/provider default dashscope` makes it the default for new sessions.
+
+### 4. Open a project in the workspace
+
+```bash
+cd ~/src/my-project
+golder workspace
+```
+
+`Ctrl+b d` detaches; run `golder workspace` in the project again to reattach. Each named session has its own daemon and panes.
+
 ## Product tour
 
 <table>

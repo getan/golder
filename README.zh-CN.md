@@ -15,6 +15,74 @@ Golder 是用 Go 编写的开源 AI 编码助手。下面只讲其他编码 agen
 - 官网（截图、演示、安装包）：<https://golder-cli.pages.dev/>
 - 插件生态与额外应用：[`golder-extras`](https://github.com/getan/golder-extras)
 
+## 四步上手：最常见的使用方式
+
+macOS / Linux 最短路径。桌面 App、Windows、Homebrew、源码构建和完整依赖见[安装](#安装)。
+
+### 1. 安装 Ghostty
+
+从 Ghostty 官网下载安装：<https://ghostty.org/download/>。macOS 也可以用 Homebrew：
+
+```bash
+brew install --cask ghostty
+```
+
+Linux 用发行版软件包安装，或按官网下载页的说明安装。
+
+### 2. 安装 golder
+
+```bash
+curl -fsSL https://golder-cli.pages.dev/install.sh | sh
+```
+
+### 3. 配置模型 Key
+
+任选一个 provider。
+
+**OpenCode Go（默认网关）。** 只需要一个 Key：
+
+```bash
+# macOS（zsh）
+echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.zshrc
+source ~/.zshrc
+
+# Linux（bash）
+echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+Linux 上如果使用 zsh，把 `~/.bashrc` 换成 `~/.zshrc`。不需要改配置文件。
+
+**DashScope（通义千问）。** 用同样的 macOS / Linux 命令设置 Key，只换变量名：
+
+```bash
+# macOS（zsh）
+echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.zshrc
+source ~/.zshrc
+
+# Linux（bash）
+echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+然后把 DashScope 设为默认 provider，写入 `~/.golder/config.toml`：
+
+```toml
+provider = "dashscope"
+model = "qwen3.7-plus"
+```
+
+也可以在运行 `golder` 后用 `/provider dashscope` 切换、用 `/model qwen3.7-plus` 选模型；`/provider default dashscope` 会把它设为新会话的默认网关。
+
+### 4. 进入项目并打开 workspace
+
+```bash
+cd ~/src/my-project
+golder workspace
+```
+
+`Ctrl+b d` 脱离客户端；再次在项目目录运行 `golder workspace` 即可接回。每个命名会话都有自己的 daemon 和 pane。
+
 ## 产品展示
 
 <table>
