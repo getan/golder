@@ -55,6 +55,26 @@ func TestInputEmojiByRune(t *testing.T) {
 	}
 }
 
+func TestInputNewlineHintOverSSH(t *testing.T) {
+	clearSSHEnv(t)
+	local := newInput()
+	if !strings.Contains(local.ta.Placeholder, "Shift+Enter or Ctrl+J") {
+		t.Fatalf("local placeholder = %q", local.ta.Placeholder)
+	}
+	for _, env := range []string{"SSH_TTY", "SSH_CONNECTION"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "fixture")
+			in := newInput()
+			if got := in.ta.Placeholder; got != "Type a message… (Enter to send, Ctrl+J for newline)" {
+				t.Fatalf("SSH placeholder = %q", got)
+			}
+			if got := in.ta.KeyMap.InsertNewline.Help().Key; got != "ctrl+j" {
+				t.Fatalf("SSH newline help = %q", got)
+			}
+		})
+	}
+}
+
 // TestInputNewlineKeys verifies each newline binding — Shift+Enter (primary),
 // Ctrl+J and Alt+Enter (fallbacks) — inserts a newline into the buffer while
 // plain runes fill each line.

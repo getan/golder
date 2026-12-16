@@ -70,7 +70,13 @@ func newInput() input {
 		}
 		return ""
 	})
+	newlineHint := "shift+enter"
 	ta.Placeholder = "Type a message… (Enter to send, Shift+Enter or Ctrl+J for newline)"
+	if isSSHSession() {
+		// SSH filters keyboard mode switches, so Shift+Enter may arrive as Enter.
+		newlineHint = "ctrl+j"
+		ta.Placeholder = "Type a message… (Enter to send, Ctrl+J for newline)"
+	}
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	// Let the textarea own its own height: DynamicHeight grows/shrinks it to the
@@ -90,7 +96,7 @@ func newInput() input {
 	ta.SetHeight(1)
 	// Rebind InsertNewline from its default (Enter) to the newline keys, since
 	// plain Enter is the model's submit key (handleKey intercepts it before
-	// textarea sees it). Shift+Enter is the primary, advertised binding: Bubble
+	// textarea sees it). Shift+Enter is the primary local binding: Bubble
 	// Tea v2 already enables the Kitty keyboard protocol's disambiguate flag
 	// (flag 1) on every View, so capable terminals (kitty, ghostty, wezterm,
 	// recent iTerm2) report Shift+Enter as a distinct CSI-u sequence rather than
@@ -100,11 +106,10 @@ func newInput() input {
 	// On terminals without the protocol (macOS Terminal.app, tmux by default)
 	// Shift+Enter arrives byte-identical to Enter and would submit, so Ctrl+J (a
 	// literal LF, always distinct from Enter's CR) and Alt+Enter (ESC-prefixed,
-	// always distinct) are kept as silent fallbacks — a newline is guaranteed to
-	// work everywhere. All three split the line at the cursor and keep typed text.
+	// always distinct) are kept as fallbacks. All three split the line at the cursor.
 	ta.KeyMap.InsertNewline = key.NewBinding(
 		key.WithKeys("shift+enter", "ctrl+j", "alt+enter"),
-		key.WithHelp("shift+enter", "insert newline"),
+		key.WithHelp(newlineHint, "insert newline"),
 	)
 	// Use the REAL cursor (reported via tea.View.Cursor by the model): the
 	// virtual cursor only draws a fake block into the string while the real
