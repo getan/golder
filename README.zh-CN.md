@@ -21,7 +21,7 @@ macOS / Linux 最短路径。桌面 App、Windows、Homebrew、源码构建和�
 
 ### 1. 安装 Ghostty
 
-从 Ghostty 官网下载安装：<https://ghostty.org/download/>。macOS 也可以用 Homebrew：
+Ghostty 是终端模拟器。从 Ghostty 官网下载安装：<https://ghostty.org/download/>。macOS 也可以用 Homebrew：
 
 ```bash
 brew install --cask ghostty
@@ -30,6 +30,8 @@ brew install --cask ghostty
 Linux 用发行版软件包安装，或按官网下载页的说明安装。
 
 ### 2. 安装 golder
+
+打开 Ghostty 终端，运行下面的安装命令：
 
 ```bash
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh

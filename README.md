@@ -21,7 +21,7 @@ This is the shortest path on macOS or Linux. For the desktop app, Windows, Homeb
 
 ### 1. Install Ghostty
 
-Install the terminal from the official download page: <https://ghostty.org/download/>. On macOS, Homebrew works too:
+Ghostty is the terminal used below. Install it from the official download page: <https://ghostty.org/download/>. On macOS, Homebrew works too:
 
 ```bash
 brew install --cask ghostty
@@ -30,6 +30,8 @@ brew install --cask ghostty
 On Linux, use your distribution's package or the download page.
 
 ### 2. Install golder
+
+Open Ghostty and run this installer in its terminal:
 
 ```bash
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh
