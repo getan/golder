@@ -34,7 +34,7 @@ func TestLive(t *testing.T) {
 	t.Logf("running inside a %s pane", host)
 
 	// The real thing: the environment, the binaries, the socket.
-	s := OpenSession(Options{ErrLog: os.Stderr})
+	s := OpenSession(Options{Getenv: os.Getenv, ErrLog: os.Stderr})
 	if s == nil {
 		t.Fatal("OpenSession returned nil inside a host pane")
 	}

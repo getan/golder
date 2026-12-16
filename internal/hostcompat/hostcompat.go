@@ -44,6 +44,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/getan/golder/internal/proc"
@@ -94,7 +95,7 @@ type Report struct {
 	Message string
 }
 
-// SessionRef is the conversation a pane holds, as reported once per session.
+// SessionRef is the conversation a pane holds, repeated on state reports.
 // ResumeArgv is the command that reopens it, used by the hosts that take one
 // (herdr); ID is used by both.
 type SessionRef struct {
@@ -156,6 +157,7 @@ type Reporter struct {
 
 	mu      sync.Mutex
 	pending pending
+	current *SessionRef // immutable snapshot, retained across batches under mu
 	busy    bool
 	closed  bool
 	wg      sync.WaitGroup
@@ -352,6 +354,11 @@ func missingVars(need []string, getenv func(string) string) []string {
 // on top of it, which is what a driver normally holds.
 func Open(opts Options) *Reporter {
 	if opts.Getenv == nil {
+		// A temporary GOLDER_HOME does not isolate a test from the pane
+		// that launched it. Tests must explicitly supply their host environment.
+		if testing.Testing() {
+			return nil
+		}
 		opts.Getenv = os.Getenv
 	}
 	if opts.Run == nil {
@@ -537,6 +544,17 @@ func (r *Reporter) send() {
 			r.busy = false
 			r.mu.Unlock()
 			return
+		}
+		// A turn can start long after the initial idle report was drained.
+		// Reassert the latest conversation without an extra RPC. Metadata
+		// alone must not trigger a session-only write.
+		switch {
+		case work.release:
+			r.current = nil
+		case work.session != nil:
+			r.current = work.session
+		case work.state != nil:
+			work.session = r.current
 		}
 		r.mu.Unlock()
 		r.apply(work)

@@ -96,8 +96,8 @@ func (s *Session) Start(id string, resumeArgv []string) {
 	s.open = 0
 	s.mu.Unlock()
 	if !ValidSessionID(id) {
-		s.rep.State(StateIdle, KindNone, "")
-		return
+		// Never carry the previous conversation into a new, unnamed session.
+		id, resumeArgv = "", nil
 	}
 	s.rep.SessionState(id, resumeArgv, StateIdle, KindNone, "")
 }

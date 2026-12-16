@@ -58,7 +58,7 @@ func TestMain(m *testing.M) {
 // driver holds, then waits for the parent to say it has read the daemon's
 // answer, then releases the pane. It returns the exit code.
 func runNestedGold(out string) int {
-	sess := OpenSession(Options{ErrLog: os.Stderr})
+	sess := OpenSession(Options{Getenv: os.Getenv, ErrLog: os.Stderr})
 	if sess == nil {
 		_ = os.WriteFile(out, []byte("no host: "+DescribePane(os.Environ())+"\n"), 0o600)
 		return 1
