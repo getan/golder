@@ -235,7 +235,7 @@ func (p *streamRetryProvider) StreamCompletion(ctx context.Context, req Completi
 func (p *streamRetryProvider) connect(ctx context.Context, req CompletionRequest, start, max int, onRetry func(attempt int, err error)) (*AssistantMessageEventStream, int, error) {
 	attempt := start
 	for {
-		in, err := p.inner.StreamCompletion(withStreamAttempt(ctx, attempt), req)
+		in, err := p.inner.StreamCompletion(ctx, req)
 		if err == nil {
 			return in, attempt, nil
 		}

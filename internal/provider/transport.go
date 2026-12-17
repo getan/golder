@@ -18,7 +18,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -70,12 +69,6 @@ func decoderTerminal(dec Decoder) bool {
 	return ok && td.Terminal()
 }
 
-// defaultIdleTimeout is the watchdog idle window; GOLDER_STREAM_IDLE_TIMEOUT (a
-// Go duration string, e.g. "3m") overrides it. Ninety seconds is long enough for
-// a slow request to emit its first event and short enough that a silent gateway
-// does not look like a hang; five minutes was neither.
-const defaultIdleTimeout = 90 * time.Second
-
 const (
 	// defaultMaxConnectRetries bounds connect-only retries when TransportConfig
 	// leaves MaxConnectRetries at zero.
@@ -83,32 +76,10 @@ const (
 	// statusTooManyRequestsCF (529) is Cloudflare's "site overloaded" status,
 	// which some upstreams also emit; treated as retryable alongside 429/503.
 	statusTooManyRequestsCF = 529
-	// stallFactor slackens the content-stall watchdog relative to the idle
-	// window (stall = idle × stallFactor) so a slow-but-progressing stream is not
-	// killed by the stall guard.
-	stallFactor = 1.2
 	// errorBodyLimit bounds how many bytes of an upstream error body are read
 	// into the returned error message.
 	errorBodyLimit = 4096
 )
-
-// idleTimeout resolves the configured idle watchdog window.
-func idleTimeout() time.Duration {
-	if v := os.Getenv("GOLDER_STREAM_IDLE_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			return d
-		}
-	}
-	return defaultIdleTimeout
-}
-
-// stallTimeout is the content-stall window: the idle window slackened by
-// stallFactor. It is derived in one place because both watchdogs — the
-// transport's own and the SDK path's (see sse_guard.go) — must agree, and
-// because the sentence a cut stream prints quotes it (see streamfail.go).
-func stallTimeout() time.Duration {
-	return time.Duration(float64(idleTimeout()) * stallFactor)
-}
 
 // TransportConfig configures a single StreamRequest run.
 type TransportConfig struct {

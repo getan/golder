@@ -106,16 +106,14 @@ interactive REPL/TUI.
   search-repeat guard still stops exact duplicate queries and page re-opens,
   but the old 6-query nudge and 10-query stop are gone; a long research turn
   may issue as many distinct queries as the task needs.
-- Cut a turn that streams only reasoning for 90 seconds without text or a
-  tool call. The partial is returned as a stall, so the existing recovery
-  lowers effort and asks for one concrete next step instead of waiting
-  indefinitely.
-- When a model ends a turn with reasoning only, the automatic continuation now
-  drops to minimal thinking effort and restores the configured level as soon as
-  the model acts or answers. This targets the opencode-go / DeepSeek
-  reasoning-only turns reported upstream (anomalyco/opencode#48419 and #40176);
-  the official DeepSeek API does not reproduce them. The stopped note names
-  lowering the thinking level or switching providers as the recovery options.
+- **Long reasoning streams are bounded by progress, not wall-clock time.** The
+  runtime-level 90-second thinking cutoff is removed: it turned healthy long
+  reasoning streams into synthetic `end_turn` reasoning-only turns and bypassed
+  the provider's retry policy. The provider watchdogs remain the only stream
+  timeouts — wire idle, first real output, and post-output content stall — and
+  thinking deltas count as real progress. Idle/stall cuts are re-issued through
+  the existing bounded provider retry, and a genuine provider-completed
+  reasoning-only turn still ends the run with its existing note.
 - Add a general repeat-call guard: three identical trailing tool calls inject
   an ephemeral reminder, and five harden it into an explicit stop. A different
   call resets the run.
@@ -143,6 +141,14 @@ interactive REPL/TUI.
   ask for low reasoning effort (preserving off/minimal), and auto-compaction no
   longer stacks a second retry layer on top of the provider's retries, which
   previously turned one slow summary into ten requests over about 20 minutes.
+- **A Responses completion with no visible answer or tool call gets one bounded
+  retry, including a reasoning-only completion** (the opencode-go/DeepSeek v4.1
+  Flash issue #48419 shape). A second answerless completion passes through to
+  the runtime's reasoning-only note instead of retrying forever. Stream
+  watchdog windows now resolve in one place with request override > environment
+  > defaults; `GOLDER_STREAM_IDLE_TIMEOUT`,
+  `GOLDER_STREAM_FIRST_CONTENT_TIMEOUT`, and
+  `GOLDER_STREAM_CONTENT_STALL_TIMEOUT` tune the three windows.
 
 ### Extensions
 - Add `docx_render` for table-based business reports: it clones the prototype

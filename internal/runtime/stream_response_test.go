@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,19 +10,32 @@ import (
 	"github.com/getan/golder/internal/provider"
 )
 
-func TestStreamResponseCutsThinkingOnlyTurn(t *testing.T) {
+// TestStreamResponseForwardsReasoningUntilProviderEnds pins that the runtime
+// imposes no wall-clock cap on reasoning: a provider that keeps streaming
+// thinking updates stays alive until its own terminal event arrives.
+func TestStreamResponseForwardsReasoningUntilProviderEnds(t *testing.T) {
 	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
 	thinking := partial
 	thinking.Content = agentcore.ContentList{agentcore.NewThinkingContent("still reasoning")}
+	final := agentcore.AssistantMessage{
+		RoleField: agentcore.RoleAssistant,
+		Content: agentcore.ContentList{
+			agentcore.NewThinkingContent("still reasoning"),
+			agentcore.NewTextContent("answer"),
+		},
+		StopReason: agentcore.StopReasonEndTurn,
+	}
 	cfg := LoopConfig{
-		Model:           "fake",
-		ThinkingTimeout: 20 * time.Millisecond,
+		Model: "fake",
 		Stream: func(ctx context.Context, model string, llm provider.LlmContext, cfg provider.StreamConfig) (*provider.AssistantMessageEventStream, error) {
-			s := provider.NewAssistantMessageEventStream(2)
+			s := provider.NewAssistantMessageEventStream(4)
 			go func() {
 				_ = s.Emit(ctx, provider.StreamStartEvent{Partial: partial})
-				_ = s.Emit(ctx, provider.StreamThinkingEvent{Partial: thinking})
-				<-ctx.Done()
+				for i := 0; i < 3; i++ {
+					_ = s.Emit(ctx, provider.StreamThinkingEvent{Partial: thinking})
+					time.Sleep(10 * time.Millisecond)
+				}
+				_ = s.Emit(ctx, provider.StreamDoneEvent{Message: final})
 				s.Close()
 			}()
 			return s, nil
@@ -29,11 +43,35 @@ func TestStreamResponseCutsThinkingOnlyTurn(t *testing.T) {
 	}
 	agentCtx := &agentcore.AgentContext{Messages: agentcore.MessageList{agentcore.UserMessage{RoleField: agentcore.RoleUser}}}
 	msg, _ := runStream(t, agentCtx, cfg)
-	if !msg.HasThinking() || msg.HasVisibleOutput() {
-		t.Fatalf("timed-out partial = %+v, want thinking only", msg)
+	if msg.StopReason != agentcore.StopReasonEndTurn || !msg.HasVisibleOutput() {
+		t.Fatalf("final message = %+v, want the provider's completed answer", msg)
 	}
-	if msg.StopReason != agentcore.StopReasonEndTurn {
-		t.Errorf("stop reason = %q, want end_turn so the loop can stall-recover", msg.StopReason)
+}
+
+// TestStreamResponsePreservesProviderStreamErrorAfterReasoning: a provider
+// watchdog failure after reasoning progress is a stream error, not a synthetic
+// reasoning-only end_turn. It must reach the loop with StopReasonError so the
+// provider retry policy (and, if exhausted, the front-ends) see the real cause.
+func TestStreamResponsePreservesProviderStreamErrorAfterReasoning(t *testing.T) {
+	partial := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant}
+	thinking := partial
+	thinking.Content = agentcore.ContentList{agentcore.NewThinkingContent("still reasoning")}
+	errMsg := agentcore.AssistantMessage{
+		RoleField:    agentcore.RoleAssistant,
+		StopReason:   agentcore.StopReasonError,
+		ErrorMessage: "openai: no data arrived for 1m30s",
+	}
+	cfg := LoopConfig{
+		Model: "fake",
+		Stream: fakeStream([]provider.AssistantMessageEvent{
+			provider.StreamStartEvent{Partial: partial},
+			provider.StreamThinkingEvent{Partial: thinking},
+			provider.StreamErrorEvent{Message: errMsg},
+		}),
+	}
+	msg, _ := runStream(t, &agentcore.AgentContext{}, cfg)
+	if msg.StopReason != agentcore.StopReasonError || !strings.Contains(msg.ErrorMessage, "no data arrived") {
+		t.Fatalf("message = %+v, want the provider stream error preserved", msg)
 	}
 }
 

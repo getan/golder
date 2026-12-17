@@ -495,10 +495,16 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				acted = true
 			}
 			if len(calls) == 0 && len(server) == 0 {
-				// A reasoning-only turn is a finished turn that said nothing: the
-				// run ends here and each front-end names it. It is not continued —
-				// a retry at the same effort reproduces the same silent turn, and
-				// one clear note serves the person better than automatic retries.
+				// A reasoning-only turn that reaches here is a genuine
+				// provider-completed turn (end_turn) that said nothing visible:
+				// the run ends here and each front-end names it. It is not
+				// continued — a retry at the same effort reproduces the same
+				// silent turn, and one clear note serves the person better than
+				// automatic retries. Stream failures while reasoning (idle,
+				// content stall, dropped connection) are provider errors: the
+				// retry wrapper re-issues them before the loop ever sees a
+				// terminal message, so this branch never turns a slow reasoning
+				// stream into a synthetic end_turn.
 				//
 				// Visible prose and no tool call is normally a finished answer.
 				// It is not finished when the model's own todo list still has an
@@ -989,14 +995,6 @@ func applyTurnUpdate(agentCtx *agentcore.AgentContext, cfg *RunConfig, upd *Turn
 }
 
 // failToolCallsFromTruncatedMessage produces an error tool-result message for
-// stallContinueMax is how many times the loop asks a stalled model to carry on
-// before it stops the run. Two: the first continuation recovers the common shape
-// — a model that spent its whole response reasoning and then ended the turn — and
-// a second stall in a row says the model is not going to finish this turn, which
-// a third nudge would not change (the same reasoning as the provider's
-// empty-completion retry budget, and as streamResumeMax for a cut stream).
-const stallContinueMax = 2
-
 // unfinishedContinueMax bounds how many times a settled turn may be sent back
 // solely because the model's todo list still lists open work. Two matches the
 // stall budget: the first continuation recovers the common "narrated the next
@@ -1085,22 +1083,6 @@ func unfinishedWorkContinuation() agentcore.UserMessage {
 				"completed. Mark each item completed as you finish it. Only stop to ask the user when a real " +
 				"either/or decision needs their answer — if it has concrete options, call ask_user to show " +
 				"a choice card and continue with the pick — or to report a concrete blocker.")},
-	}
-}
-
-// stallContinuation is the message the loop feeds back when a turn produced only
-// reasoning. It says what was wrong with the previous turn, because the model
-// cannot see that its reasoning never became an answer — from its side the work
-// looked finished.
-func stallContinuation() agentcore.UserMessage {
-	return agentcore.UserMessage{
-		RoleField: agentcore.RoleUser,
-		Synthetic: true,
-		Content: agentcore.ContentList{agentcore.NewTextContent(
-			"Continue the current task. Your previous turn contained only reasoning — no answer and no " +
-				"tool call — so nothing reached the user. Do not restate the plan or re-read anything you " +
-				"already read. Use the latest tool result and either answer now or make the single next " +
-				"tool call. If something blocks you, name it and stop.")},
 	}
 }
 

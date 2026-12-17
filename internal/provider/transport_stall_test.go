@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -212,5 +213,105 @@ func TestTransportStallIgnoresKeepAlives(t *testing.T) {
 	}
 	if msg, _ := stream.Result(context.Background()); msg.StopReason != agentcore.StopReasonError {
 		t.Errorf("stop reason = %q, want error", msg.StopReason)
+	}
+}
+
+// TestStreamTimeoutResolutionHonorsContentStall pins the single precedence
+// rule: request override > environment > default. An explicit ContentStall is
+// never overwritten by the idle-derived value.
+func TestStreamTimeoutResolutionHonorsContentStall(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "10s")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "20s")
+	t.Setenv("GOLDER_STREAM_CONTENT_STALL_TIMEOUT", "45s")
+
+	if got := stallTimeoutFor(context.Background()); got != 45*time.Second {
+		t.Errorf("env content stall = %s, want 45s", got)
+	}
+	reqIdle := withStreamTimeouts(context.Background(), StreamTimeouts{Idle: 2 * time.Minute})
+	if got := stallTimeoutFor(reqIdle); got != 45*time.Second {
+		t.Errorf("stall with request Idle and env ContentStall = %s, want 45s", got)
+	}
+	reqBoth := withStreamTimeouts(context.Background(), StreamTimeouts{
+		Idle:         2 * time.Minute,
+		ContentStall: time.Minute,
+	})
+	if got := stallTimeoutFor(reqBoth); got != time.Minute {
+		t.Errorf("request ContentStall = %s, want 1m", got)
+	}
+
+	t.Setenv("GOLDER_STREAM_CONTENT_STALL_TIMEOUT", "not-a-duration")
+	derived := withStreamTimeouts(context.Background(), StreamTimeouts{Idle: 2 * time.Minute})
+	want := time.Duration(float64(2*time.Minute) * stallFactor)
+	if got := stallTimeoutFor(derived); got != want {
+		t.Errorf("derived stall = %s, want %s", got, want)
+	}
+}
+
+// thinkingProgressDecoder turns each framed {"thinking":"..."} payload into a
+// real StreamThinkingEvent, the way a reasoning model's wire does.
+type thinkingProgressDecoder struct{}
+
+func (thinkingProgressDecoder) Decode(payload []byte) ([]StreamEvent, error) {
+	var frame struct {
+		Thinking string `json:"thinking"`
+	}
+	if err := json.Unmarshal(payload, &frame); err != nil {
+		return nil, err
+	}
+	if frame.Thinking == "" {
+		return nil, nil
+	}
+	return []StreamEvent{StreamThinkingEvent{Partial: agentcore.AssistantMessage{
+		RoleField: agentcore.RoleAssistant,
+		Content:   agentcore.ContentList{agentcore.NewThinkingContent(frame.Thinking)},
+	}}}, nil
+}
+
+func (thinkingProgressDecoder) Finish() ([]StreamEvent, error) { return nil, nil }
+
+// TestTransportThinkingProgressResetsWatchdogs: a reasoning stream that keeps
+// producing thinking deltas for longer than both the idle and first-content
+// windows is making progress, not stalling. Only a wire that actually goes
+// quiet (or stops producing real output) may trip the watchdogs.
+func TestTransportThinkingProgressResetsWatchdogs(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "300ms")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "350ms")
+	t.Setenv("GOLDER_STREAM_CONTENT_STALL_TIMEOUT", "")
+
+	const (
+		frames = 20
+		gap    = 20 * time.Millisecond
+	)
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for i := 0; i < frames; i++ {
+			if _, err := fmt.Fprintf(pw, "data: {\"thinking\":\"step %d\"}\n\n", i); err != nil {
+				return
+			}
+			time.Sleep(gap)
+		}
+	}()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       pr,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream := NewAssistantMessageEventStream(0)
+	go pump(ctx, stream, resp, thinkingProgressDecoder{})
+
+	thinkingEvents := 0
+	for ev := range stream.Events() {
+		switch e := ev.(type) {
+		case StreamThinkingEvent:
+			thinkingEvents++
+		case StreamErrorEvent:
+			t.Fatalf("thinking progress tripped the watchdog: %v", e.Err)
+		}
+	}
+	if thinkingEvents != frames {
+		t.Fatalf("thinking events = %d, want %d", thinkingEvents, frames)
 	}
 }

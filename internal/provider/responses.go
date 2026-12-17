@@ -134,12 +134,12 @@ func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEven
 		hostedSearchCapable(req.Model) &&
 		!hostedSearchKnownUnsupported(d.name, req.Model)
 	seen := citedURLs(req.Context.Messages)
-	// retriedEmpty tracks the empty-completion retry separately from the loop
+	// retriedAnswerless tracks the answerless-completion retry separately from the loop
 	// counter. Both this and the hosted-search fallback below want "only on a
 	// pristine first attempt", and sharing attempt == 0 for both meant an empty
 	// first answer consumed the counter: the search fallback then never ran on
 	// the retry, so a gateway that rejects the hosted tool stayed broken.
-	retriedEmpty := false
+	retriedAnswerless := false
 	for attempt := 0; ; attempt++ {
 		traceID := nextResponsesTrace()
 		traceID.event("attempt=%d hosted_search=%t", attempt, useHosted)
@@ -150,21 +150,26 @@ func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEven
 			// Bind opaque state to the requested model, not a gateway's resolved
 			// backend label (kept separately in ResponseModel for diagnostics).
 			msg.Model = req.Model
-			// An empty completion is useless, and it is not always the user's
-			// configuration: a gateway occasionally closes a stream with a
-			// response.completed event whose output the client cannot use — no
-			// text, no reasoning summary, no tool call, and sometimes no usage
-			// either. The front-end's "check --model/--base-url/--protocol" note
-			// then sends the user hunting for a mistake that is not there.
+			// A completion with no visible answer and no tool call is useless,
+			// and it is not always the user's configuration: a gateway
+			// occasionally closes a stream with a response.completed event
+			// whose output the client cannot use — either truly empty, or
+			// reasoning-only with no final text and no tool call (the
+			// opencode-go/DeepSeek v4.1 Flash shape, issue #48419). The
+			// front-end's "check --model/--base-url/--protocol" or
+			// reasoning-only note then sends the user hunting for a mistake
+			// that may be an upstream hiccup.
 			//
-			// Retrying ONCE is the honest remedy, and it is safe exactly here:
-			// the message is empty, so nothing has been shown and nothing can be
-			// duplicated. A second empty answer is surfaced as it was before,
-			// because a model that keeps ending its turn with nothing is a
-			// problem retrying cannot fix.
-			if !retriedEmpty && len(msg.Content) == 0 {
-				traceID.event("retry reason=empty_completion")
-				retriedEmpty = true
+			// Retrying ONCE is the honest remedy. It is bounded and carries no
+			// total reasoning-time cap: no visible answer has been committed,
+			// and reasoning is transient scaffolding that the retry replaces
+			// with its own updated partials. A second answerless completion is
+			// surfaced to the runtime's reasoning-only note, because a model
+			// that keeps ending its turn with nothing is a problem retrying
+			// cannot fix.
+			if !retriedAnswerless && !msg.HasVisibleOutput() {
+				traceID.event("retry reason=answerless_completion")
+				retriedAnswerless = true
 				continue
 			}
 			stream.Emit(ctx, StreamDoneEvent{Message: msg})

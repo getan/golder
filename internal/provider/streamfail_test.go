@@ -352,20 +352,15 @@ func TestSSEGuardStallWatchdogFiresOnKeepAlives(t *testing.T) {
 // stallingBody delivers nothing and never returns.
 type stallingBody struct{}
 
-// TestFirstContentTimeoutIsStablePerAttempt: every attempt gets the same budget.
-// Widening it made two silent attempts take 3m + 4m before the turn ended, which
-// is exactly the wait the first-token watchdog exists to cut short.
-func TestFirstContentTimeoutIsStablePerAttempt(t *testing.T) {
+// TestFirstContentTimeoutIsStable: every attempt gets the same budget. Widening
+// it made two silent attempts take 3m + 4m before the turn ended, which is
+// exactly the wait the first-token watchdog exists to cut short.
+func TestFirstContentTimeoutIsStable(t *testing.T) {
 	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "1m")
 	base := context.Background()
-	for attempt, want := range map[int]time.Duration{
-		0: time.Minute,
-		1: time.Minute,
-		2: time.Minute,
-		9: time.Minute,
-	} {
-		if got := firstContentTimeout(withStreamAttempt(base, attempt)); got != want {
-			t.Errorf("attempt %d budget = %s, want %s", attempt, got, want)
+	for i := 0; i < 3; i++ {
+		if got := firstContentTimeout(base); got != time.Minute {
+			t.Errorf("budget = %s, want 1m", got)
 		}
 	}
 	// A malformed setting falls back to the default rather than to no budget.

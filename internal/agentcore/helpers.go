@@ -28,7 +28,7 @@ func ContentToText(list ContentList) string {
 // Reasoning is deliberately NOT output. A message carrying only a thinking
 // block has answered nothing and asked for nothing — it is the shape a model
 // produces when it exhausts its response on reasoning and then ends the turn —
-// and both front-ends and the provider's empty-completion retry need that
+// and both front-ends and the provider's answerless-completion retry need that
 // distinction. Asking "is there any content at all?" instead is what let such a
 // turn settle in silence: a reasoning block IS content, so the turn looked
 // finished, printed nothing, and left the person staring at the last tool card

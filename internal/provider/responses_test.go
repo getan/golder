@@ -86,6 +86,18 @@ func emptyCompletedFrame(id, model string) string {
 		`"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}}`
 }
 
+// reasoningOnlyCompletedFrame is a response.completed with reasoning content but
+// no visible answer and no tool call: the shape opencode-go/DeepSeek returns
+// when it ends a turn with finish: stop after only thinking.
+func reasoningOnlyCompletedFrame(id, model string) string {
+	return `{"type":"response.completed","sequence_number":99,"response":{` +
+		`"id":"` + id + `","model":"` + model + `",` +
+		`"output":[{"type":"reasoning","id":"rs_1","status":"completed","summary":[],` +
+		`"content":[{"type":"reasoning_text","text":"thinking only"}]}],` +
+		`"usage":{"input_tokens":5,"output_tokens":7,` +
+		`"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":7}}}}`
+}
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // drain collects the terminal message from a stream, mirroring how the loop
@@ -291,6 +303,71 @@ func TestResponsesDriverDoesNotRetryAnEmptyCompletionTwice(t *testing.T) {
 	// note — the difference is that one transient empty no longer produces it.
 	if len(msg.Content) != 0 {
 		t.Errorf("content = %v, want the empty result to pass through", msg.Content)
+	}
+}
+
+// A reasoning-only completion is answerless in the same way: the gateway
+// finished the turn with thinking but no visible answer and no tool call. It
+// must get the same single bounded retry (opencode-go/DeepSeek issue #48419),
+// without turning the provider layer into a total-reasoning-time watchdog.
+func TestResponsesDriverRetriesAReasoningOnlyCompletionOnce(t *testing.T) {
+	var calls int
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return sseResponse(reasoningOnlyCompletedFrame("resp_reason", "gpt-4o")), nil
+		}
+		return sseResponse(completedFrame("recovered", "resp_ok", "gpt-4o", 5, 3)), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	stream, err := d.StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion returned early error: %v", err)
+	}
+	msg := drain(t, stream)
+
+	if calls != 2 {
+		t.Errorf("requests = %d, want 2 (reasoning-only attempt plus one retry)", calls)
+	}
+	if got := textOf(msg); got != "recovered" {
+		t.Errorf("final text = %q, want the retry's answer", got)
+	}
+	if !msg.HasVisibleOutput() {
+		t.Errorf("final message = %+v, want visible output from the retry", msg)
+	}
+}
+
+// The reasoning-only retry is bounded exactly like the empty-completion retry:
+// a second answerless completion passes through to the runtime's note instead
+// of spinning forever.
+func TestResponsesDriverDoesNotRetryAReasoningOnlyCompletionTwice(t *testing.T) {
+	var calls int
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return sseResponse(reasoningOnlyCompletedFrame("resp_reason", "gpt-4o")), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	stream, err := d.StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion returned early error: %v", err)
+	}
+	msg := drain(t, stream)
+
+	if calls != 2 {
+		t.Errorf("requests = %d, want exactly 2 before giving up", calls)
+	}
+	if !msg.HasThinking() || msg.HasVisibleOutput() {
+		t.Errorf("final message = %+v, want the reasoning-only result to pass through", msg)
 	}
 }
 

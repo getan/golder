@@ -141,12 +141,15 @@ type LlmContext struct {
 // as a compaction summary, whose cold prefill can legitimately be much slower
 // than an ordinary turn without any connection problem.
 type StreamTimeouts struct {
-	// Idle bounds silence on the connection itself, keep-alives excluded.
+	// Idle bounds silence on the wire. Any bytes, keep-alive comments included,
+	// reset it; it is not a limit on how long a model may think.
 	Idle time.Duration
 	// FirstContent bounds the wait from request start until the model produces
 	// real output (not just lifecycle frames or keep-alives).
 	FirstContent time.Duration
-	// ContentStall bounds a pause after real output has started.
+	// ContentStall bounds a pause after real output has started. Text, thinking
+	// and tool-call deltas count as progress; keep-alives and lifecycle frames
+	// do not.
 	ContentStall time.Duration
 }
 

@@ -188,6 +188,13 @@ func sseTextFrame(text string) string {
 	return fmt.Sprintf(`{"id":"chatcmpl-fake","model":"gpt-faux","choices":[{"delta":{"content":%s}}]}`, jsonString(text))
 }
 
+// sseThinkingFrame is one streamed reasoning delta. Its partial has no visible
+// output and no tool call, so the provider retry treats a cut after it as a
+// re-issuable attempt.
+func sseThinkingFrame(text string) string {
+	return fmt.Sprintf(`{"id":"chatcmpl-fake","model":"gpt-faux","choices":[{"delta":{"reasoning_content":%s}}]}`, jsonString(text))
+}
+
 // sseFinishFrame is the response's own stop reason.
 func sseFinishFrame(reason string) string {
 	return fmt.Sprintf(`{"id":"chatcmpl-fake","model":"gpt-faux","choices":[{"finish_reason":%s}]}`, jsonString(reason))
@@ -450,6 +457,55 @@ func TestStreamRecoveryRuntimeHealthyTurnsStayUntouched(t *testing.T) {
 		if n, ok := ev.(agentcore.ProviderNoticeEvent); ok && n.Kind == provider.StreamNoticeRetry {
 			t.Errorf("a healthy stream reported a retry notice (attempt %d of %d): %q", n.Attempt, n.MaxAttempts, n.Reason)
 		}
+	}
+}
+
+// TestStreamRecoveryRuntimeReissuesThinkingOnlyIdleCut covers the
+// opencode-go/DeepSeek shape that used to be turned into a synthetic
+// reasoning-only end_turn by the runtime clock: the attempt streams reasoning
+// and then the wire goes idle. The provider watchdog re-issues it, and the
+// retry's visible answer reaches the loop as a normal end_turn — no synthetic
+// reasoning-only stop and no runtime-level total-thinking timer.
+func TestStreamRecoveryRuntimeReissuesThinkingOnlyIdleCut(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "75ms")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "2m")
+	t.Setenv("GOLDER_STREAM_CONTENT_STALL_TIMEOUT", "")
+	t.Setenv("GOLDER_STREAM_MAX_RETRIES", "2")
+
+	endpoint := newFakeSSEEndpoint(t,
+		sseAttempt{frames: []string{sseThinkingFrame("weighing the options")}, end: sseIdle},
+		completeTextAttempt("final answer"),
+	)
+	cfg := newRecoveryRunConfig(t, endpoint)
+	agentCtx := newRecoveryAgentCtx()
+
+	events := collectEvents(t, StartRun(context.Background(), agentCtx, cfg))
+
+	if got := endpoint.attemptCount(); got != 2 {
+		t.Errorf("provider requests = %d, want 2 (thinking-only cut plus retry)", got)
+	}
+	finals := recoveryAssistantMessages(agentCtx.Messages)
+	if len(finals) == 0 {
+		t.Fatal("run produced no assistant message")
+	}
+	last := finals[len(finals)-1]
+	if last.StopReason != agentcore.StopReasonEndTurn || !last.HasVisibleOutput() {
+		t.Fatalf("final message = %+v, want the retry's completed answer", last)
+	}
+	if got := strings.TrimSpace(agentcore.ContentToText(last.Content)); got != "final answer" {
+		t.Errorf("final text = %q, want %q", got, "final answer")
+	}
+	notices := 0
+	for _, ev := range events {
+		if n, ok := ev.(agentcore.ProviderNoticeEvent); ok && n.Kind == provider.StreamNoticeRetry {
+			notices++
+			if n.Reason != provider.StreamCutIdle {
+				t.Errorf("retry notice reason = %q, want %q", n.Reason, provider.StreamCutIdle)
+			}
+		}
+	}
+	if notices != 1 {
+		t.Errorf("retry notices = %d, want 1: %v", notices, eventKinds(events))
 	}
 }
 

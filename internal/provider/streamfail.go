@@ -41,7 +41,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -227,14 +226,6 @@ func streamCutEvidence(err error) string {
 		return connectDetail(err)
 	}
 	return ""
-}
-
-// streamCutIsFirstToken reports whether the failure happened before the model
-// produced anything. Two of those in a row mean the upstream is not answering at
-// all, which is a different situation from a stream that keeps breaking mid-answer.
-func streamCutIsFirstToken(err error) bool {
-	var wd *StreamWatchdogError
-	return errors.As(err, &wd) && wd.Phase == StreamPhaseFirstToken
 }
 
 // isTruncatedStreamErr reports a stream whose body ended before the response
@@ -513,56 +504,6 @@ func watchdogDetail(wd *StreamWatchdogError) string {
 	default:
 		return fmt.Sprintf("no data arrived for %s (the connection went quiet; %s)", wd.Window, wd.Seen.String())
 	}
-}
-
-// streamCutUpstreamSilent is the sentence for a provider that produced nothing on
-// every attempt: the retry budget is not spent, it is pointless.
-func streamCutUpstreamSilent(provider string, err error, attempts int) error {
-	where := strings.TrimSpace(provider)
-	if where == "" {
-		where = "the provider"
-	} else {
-		where += ":"
-	}
-	return fmt.Errorf("%s no answer started on %d attempts — the connection stayed open and the model produced nothing; "+
-		"the gateway or the model is not answering, retry later (%s)",
-		where, attempts, streamCutEvidence(err))
-}
-
-// firstContentTimeout is the budget for the first content frame: the phase where
-// a long prefill or a silent think is legitimate. It deliberately does NOT widen
-// on retries: the point of the window is to re-issue a request that has produced
-// nothing, and widening made two silent attempts take 3m + 4m before the turn
-// ended. Two minutes is long enough for a cold prefill and short enough that a
-// gateway that never answers is replaced by a fresh request promptly.
-// GOLDER_STREAM_FIRST_CONTENT_TIMEOUT overrides it.
-func firstContentTimeout(ctx context.Context) time.Duration {
-	if t, ok := streamTimeoutsFromContext(ctx); ok && t.FirstContent > 0 {
-		return t.FirstContent
-	}
-	base := 2 * time.Minute
-	if v := os.Getenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			base = d
-		}
-	}
-	return base
-}
-
-// streamAttemptKey carries the retry number into a provider call, so the watchdog
-// budgets widen per attempt without any shared mutable state (sub-agents stream
-// concurrently).
-type streamAttemptKey struct{}
-
-// withStreamAttempt tags ctx with the attempt number (0 = the first call).
-func withStreamAttempt(ctx context.Context, attempt int) context.Context {
-	return context.WithValue(ctx, streamAttemptKey{}, attempt)
-}
-
-// streamAttempt returns the attempt number carried by ctx, 0 when absent.
-func streamAttempt(ctx context.Context) int {
-	n, _ := ctx.Value(streamAttemptKey{}).(int)
-	return n
 }
 
 // cutCause is the reader's error as the user should read it: the drivers prefix
