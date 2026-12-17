@@ -158,6 +158,8 @@ github.com/getan/tuios-mini v0.10.56 h1:7T29efXnkqNU8RyL12g2Znc+UueA3fwouMwUhlC0
 github.com/getan/tuios-mini v0.10.56/go.mod h1:LkQhwbjEeC0Gn7+0OLQgCQkdUdLYwrjyQFM7VmNSOQY=
 github.com/getan/tuios-mini v0.10.57 h1:/4o9OL3Aqz37+fSbNCE4PyO1m6efXvRU/oNqIsIrZVs=
 github.com/getan/tuios-mini v0.10.57/go.mod h1:eQpBrfxnnLJIA5RUOIIWRS7bbZWR2qJoXBRqoKzBEtQ=
+github.com/getan/tuios-mini v0.10.58 h1:7Sj9q1UsX8WCubsKhw5SBzR5Zst1l+pwXe93Szxei2M=
+github.com/getan/tuios-mini v0.10.58/go.mod h1:eQpBrfxnnLJIA5RUOIIWRS7bbZWR2qJoXBRqoKzBEtQ=
 github.com/gliderlabs/ssh v0.3.8 h1:a4YXD1V7xMF9g5nTkdfnja3Sxy1PVDCj1Zg4Wb8vY6c=
 github.com/gliderlabs/ssh v0.3.8/go.mod h1:xYoytBv1sV0aL3CavoDuJIQNURXkkfPA/wxQ1pL1fAU=
 github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 h1:+zs/tPmkDkHx3U66DAb0lQFJrpS6731Oaa12ikc+DiI=
