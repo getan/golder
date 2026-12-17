@@ -22,7 +22,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -784,54 +783,35 @@ func maybeAutoCompact(ctx context.Context, agentCtx *agentcore.AgentContext, cfg
 	// summarization request (an LLM call that blocks the loop) is in flight.
 	_ = emit(agentcore.CompactionStartEvent{Reason: reason, TokensBefore: before})
 	beforeCount := len(agentCtx.Messages)
-	var (
-		res      *compaction.CompactionResult
-		firstErr error
-		attempt  int
-		elapsed  time.Duration
-	)
-	// A summarization request is a provider call, and a transient stream cut or
-	// empty completion can make the first one fail. Retry once in place before
-	// telling the user compaction failed: the next turn boundary used to be the
-	// only retry, which surfaced a scary failure and then a success moments
-	// later. Both attempts are logged; only the final outcome reaches the UI.
-	for attempt < 2 {
-		attempt++
-		started := time.Now()
-		var err error
-		res, err = runCompaction(ctx, agentCtx.Messages, cfg)
-		elapsed = time.Since(started)
-		if err != nil {
-			logCompactionAttempt(cfg, compactionAttemptRecord(cfg, attempt, reason, before, before, 0, beforeCount, elapsed, err))
-			if attempt == 1 && shouldRetryCompaction(ctx, err) {
-				firstErr = err
-				continue
-			}
-			message := err.Error()
-			if firstErr != nil && firstErr.Error() != message {
-				message = firstErr.Error() + "; retry: " + message
-			}
-			_ = emit(agentcore.CompactionEvent{
-				Reason:       reason,
-				TokensBefore: before,
-				TokensAfter:  before,
-				KeptCount:    beforeCount,
-				ErrorMessage: message,
-			})
-			return
-		}
-		if res == nil {
-			// Nothing to summarize (cut point left no prefix); leave context as-is.
-			rec := compactionAttemptRecord(cfg, attempt, reason, before, before, 0, beforeCount, elapsed, nil)
-			rec.Skipped = true
-			logCompactionAttempt(cfg, rec)
-			return
-		}
-		break
+	// The provider's stream retry wrapper owns transient reconnects (including
+	// stream cuts and silent ends) before an error reaches this loop. Re-running
+	// the whole summary here used to stack a second budget on top of the first:
+	// five provider attempts times two outer attempts, each with the same huge
+	// prefill, turned one slow summary into ten requests. Keep one budget.
+	started := time.Now()
+	res, err := runCompaction(ctx, agentCtx.Messages, cfg)
+	elapsed := time.Since(started)
+	if err != nil {
+		logCompactionAttempt(cfg, compactionAttemptRecord(cfg, 1, reason, before, before, 0, beforeCount, elapsed, err))
+		_ = emit(agentcore.CompactionEvent{
+			Reason:       reason,
+			TokensBefore: before,
+			TokensAfter:  before,
+			KeptCount:    beforeCount,
+			ErrorMessage: err.Error(),
+		})
+		return
+	}
+	if res == nil {
+		// Nothing to summarize (cut point left no prefix); leave context as-is.
+		rec := compactionAttemptRecord(cfg, 1, reason, before, before, 0, beforeCount, elapsed, nil)
+		rec.Skipped = true
+		logCompactionAttempt(cfg, rec)
+		return
 	}
 	rebuilt, err := CommitCompaction(ctx, agentCtx.Messages, res, cfg)
 	if err != nil {
-		logCompactionAttempt(cfg, compactionAttemptRecord(cfg, attempt, reason, before, before, 0, beforeCount, elapsed, err))
+		logCompactionAttempt(cfg, compactionAttemptRecord(cfg, 1, reason, before, before, 0, beforeCount, elapsed, err))
 		_ = emit(agentcore.CompactionEvent{
 			Reason: reason, TokensBefore: before, TokensAfter: before, KeptCount: beforeCount, ErrorMessage: err.Error(),
 		})
@@ -843,7 +823,7 @@ func maybeAutoCompact(ctx context.Context, agentCtx *agentcore.AgentContext, cfg
 		cfg.Checkpoint(ctx, agentCtx, true)
 	}
 	after := compaction.EstimateContextTokens(rebuilt).Tokens
-	logCompactionAttempt(cfg, compactionAttemptRecord(cfg, attempt, reason, before, after, summarized, len(rebuilt)-1, elapsed, nil))
+	logCompactionAttempt(cfg, compactionAttemptRecord(cfg, 1, reason, before, after, summarized, len(rebuilt)-1, elapsed, nil))
 	_ = emit(agentcore.CompactionEvent{
 		Reason:          reason,
 		TokensBefore:    before,
@@ -851,19 +831,6 @@ func maybeAutoCompact(ctx context.Context, agentCtx *agentcore.AgentContext, cfg
 		SummarizedCount: summarized,
 		KeptCount:       len(rebuilt) - 1,
 	})
-}
-
-// shouldRetryCompaction reports whether a failed auto-compaction attempt is
-// worth one immediate retry. A cancelled run is never retried: the user asked to
-// stop, and the failure is the cancellation. Everything else is retried once,
-// because the summary is a provider call whose failures (stream cut, timeout,
-// empty completion) are commonly transient; a deterministic failure simply logs
-// two attempts and reports the second one.
-func shouldRetryCompaction(ctx context.Context, err error) bool {
-	if err == nil || ctx.Err() != nil {
-		return false
-	}
-	return !errors.Is(err, context.Canceled)
 }
 
 // compactionAttemptRecord fills the fields shared by the success and failure

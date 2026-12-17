@@ -37,6 +37,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -129,8 +130,8 @@ func newSSEStreamGuard(ctx context.Context, r io.ReadCloser) *sseStreamGuard {
 	now := time.Now()
 	g := &sseStreamGuard{
 		r:           r,
-		idle:        idleTimeout(),
-		stall:       stallTimeout(),
+		idle:        idleTimeoutFor(ctx),
+		stall:       stallTimeoutFor(ctx),
 		first:       firstContentTimeout(ctx),
 		phase:       StreamPhaseFirstToken,
 		chunks:      make(chan guardChunk, guardChunkBuf),
@@ -241,7 +242,8 @@ func (g *sseStreamGuard) Close() error {
 func (g *sseStreamGuard) read() {
 	defer close(g.chunks)
 	br := bufio.NewReader(g.r)
-	have := false
+	var dataBuf bytes.Buffer
+	haveData := false
 	for {
 		line, err := br.ReadBytes('\n')
 		if len(line) > 0 {
@@ -260,8 +262,19 @@ func (g *sseStreamGuard) read() {
 				g.seen.LastFrame = "event"
 			}
 			g.seenMu.Unlock()
-			if keep, content := classifySSELine(line, &have); keep {
-				if !g.send(guardChunk{data: line, content: content}) {
+
+			if len(bytes.TrimSpace(trimmed)) == 0 {
+				if haveData {
+					payload := append([]byte(nil), dataBuf.Bytes()...)
+					dataBuf.Reset()
+					haveData = false
+					if !g.send(guardChunk{data: line, content: responsesEventProgress(payload)}) {
+						return
+					}
+				}
+			} else {
+				haveData = appendSSEDataLine(&dataBuf, trimmed, haveData)
+				if !g.send(guardChunk{data: line}) {
 					return
 				}
 			}
@@ -283,26 +296,46 @@ func (g *sseStreamGuard) send(c guardChunk) bool {
 	}
 }
 
-// classifySSELine decides one raw line's fate. A line is kept unless it is a
-// dispatch (blank line) that closes a frame carrying no content: that is exactly
-// the frame the SDK cannot decode. content reports a `data:` field with a
-// non-whitespace value, which is what resets the stall window.
-//
-// have carries "a content-carrying data field arrived since the last dispatch"
-// across lines.
-func classifySSELine(line []byte, have *bool) (keep bool, content bool) {
-	body := bytes.TrimRight(line, "\r\n")
-	if len(bytes.TrimSpace(body)) == 0 {
-		if *have {
-			*have = false
-			return true, false
-		}
-		return false, false
+// appendSSEDataLine accumulates one data field for the frame currently being
+// assembled. have reports whether a non-whitespace data value has arrived for
+// this frame; it stays true across continuation lines and is reset by the
+// caller at dispatch.
+func appendSSEDataLine(buf *bytes.Buffer, line []byte, have bool) bool {
+	name, value, ok := bytes.Cut(bytes.TrimLeft(line, " \t"), []byte(":"))
+	value = bytes.TrimSpace(value)
+	if !ok || string(name) != "data" || len(value) == 0 {
+		return have
 	}
-	name, value, ok := bytes.Cut(bytes.TrimLeft(body, " \t"), []byte(":"))
-	if ok && string(name) == "data" && len(bytes.TrimSpace(value)) > 0 {
-		*have = true
-		return true, true
+	if have {
+		buf.WriteByte('\n')
 	}
-	return true, false
+	buf.Write(value)
+	return true
+}
+
+// responsesEventProgress reports whether one Responses SSE payload carries real
+// model progress. response.created and response.in_progress are lifecycle
+// frames sent as soon as the request is accepted; counting either as output
+// moved the watchdog into the shorter inter-chunk phase while the model was
+// still doing a long prefill. Delta/done events for text, reasoning summaries
+// and tool-call arguments are actual progress.
+func responsesEventProgress(payload []byte) bool {
+	var ev struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return false
+	}
+	switch ev.Type {
+	case "response.output_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.function_call_arguments.delta",
+		"response.output_text.done",
+		"response.reasoning_summary_text.done",
+		"response.function_call_arguments.done",
+		"response.output_item.done":
+		return true
+	default:
+		return false
+	}
 }

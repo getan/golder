@@ -135,12 +135,30 @@ type LlmContext struct {
 	Tools        []agentcore.AgentTool
 }
 
+// StreamTimeouts overrides the stream watchdog windows for one request. Zero
+// fields keep the process environment/default windows. Request overrides take
+// precedence over the environment; they exist for unusually large requests such
+// as a compaction summary, whose cold prefill can legitimately be much slower
+// than an ordinary turn without any connection problem.
+type StreamTimeouts struct {
+	// Idle bounds silence on the connection itself, keep-alives excluded.
+	Idle time.Duration
+	// FirstContent bounds the wait from request start until the model produces
+	// real output (not just lifecycle frames or keep-alives).
+	FirstContent time.Duration
+	// ContentStall bounds a pause after real output has started.
+	ContentStall time.Duration
+}
+
 // StreamConfig carries per-request settings for a StreamFn.
 type StreamConfig struct {
 	APIKey        string
 	ThinkingLevel agentcore.ThinkingLevel
 	// Extra holds provider-specific options; opaque to the loop.
 	Extra map[string]any
+	// Timeouts overrides watchdog budgets for this request. Zero fields use the
+	// process defaults (and GOLDER_STREAM_* overrides).
+	Timeouts StreamTimeouts
 }
 
 // StreamFn produces a provider stream for a model + shaped context. Per the

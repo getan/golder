@@ -217,6 +217,29 @@ func connect(ctx context.Context, client *http.Client, newReq func(context.Conte
 	return nil, lastErr
 }
 
+// streamEventsProgress reports whether decoded events carry actual model
+// output. Lifecycle/start frames, metadata and usage-only payloads decode to no
+// progress event and therefore must not reset the content-stall watchdog.
+func streamEventsProgress(events []StreamEvent) bool {
+	for _, ev := range events {
+		switch e := ev.(type) {
+		case StreamTextEvent:
+			if e.Partial.HasVisibleOutput() {
+				return true
+			}
+		case StreamThinkingEvent:
+			if e.Partial.HasThinking() {
+				return true
+			}
+		case StreamToolCallEvent:
+			if len(e.Partial.ToolCalls()) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pump drives the SSE read loop with dual watchdogs, decoding payloads and
 // forwarding events onto the stream. All runtime failures become a terminal
 // error event; pump always closes the stream.
@@ -224,10 +247,11 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 	defer stream.Close()
 	defer resp.Body.Close()
 
-	idle := idleTimeout()
-	// content-stall watchdog is slightly slacker than idle (idle × stallFactor)
-	// so a slow but progressing stream is not killed by the stall guard.
-	stall := stallTimeout()
+	idle := idleTimeoutFor(ctx)
+	// content-stall watchdog defaults to slightly slacker than idle
+	// (idle × stallFactor) so a slow but progressing stream is not killed by
+	// the stall guard; a request-level summary budget can override it.
+	stall := stallTimeoutFor(ctx)
 	// Before the first content frame the budget is the first-token window, not the
 	// inter-chunk one: a cold prefill or a long silent think is legitimate, and
 	// cutting it at the same mark as a mid-stream hang was the false positive this
@@ -313,20 +337,26 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 		if err != nil {
 			return nil, false, err
 		}
-		seen.Frames++
-		// The first framed payload ends the first-token phase; from here the
-		// inter-chunk window applies.
-		phase = StreamPhaseStream
-		resetTimer(contentTimer, stall)
-		return events, true, nil
+		produced = streamEventsProgress(events)
+		if produced {
+			seen.Frames++
+			// Only real model output ends the first-token phase. A framed
+			// metadata/lifecycle event (role, response.created, usage, …) is not
+			// progress and must not move the watchdog into the shorter
+			// inter-chunk window while a long prefill is still running.
+			phase = StreamPhaseStream
+			resetTimer(contentTimer, stall)
+		}
+		return events, produced, nil
 	}
 
 	// flushPayload is decodeBuffered with the normal failure handling: a payload
 	// the decoder rejects at a frame boundary ends the stream. Only a real
-	// payload may reset the stall window: an SSE keep-alive is a comment, and a
-	// blank line after only event:/id:/comment fields frames nothing — letting
-	// those reset the stall timer is how a gateway that says "I'm alive" forever
-	// without producing anything defeats the very watchdog meant to catch it.
+	// output event may reset the stall window: an SSE keep-alive is a comment, a
+	// metadata frame carries no model output, and a blank line after only
+	// event:/id:/comment fields frames nothing — letting those reset the stall
+	// timer is how a gateway that says "I'm alive" forever without producing
+	// anything defeats the very watchdog meant to catch it.
 	flushPayload := func() (ok, produced bool) {
 		events, produced, err := decodeBuffered()
 		if err != nil {

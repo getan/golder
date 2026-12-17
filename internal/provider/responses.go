@@ -78,6 +78,7 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 		// Early "cannot build the stream": reference the provider, never a value.
 		return nil, fmt.Errorf("%s: missing API key (set %s)", d.name, APIKeyEnvHint(d.name))
 	}
+	ctx = withStreamTimeouts(ctx, req.Config.Timeouts)
 
 	opts := make([]option.RequestOption, 0, len(d.clientOpts)+2)
 	if d.baseURL != "" {
@@ -89,7 +90,7 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 	if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
 		opts = append(opts, option.WithHeader(OpencodeSessionHeader, sid))
 	}
-	if pc := clientForURL(d.name, d.baseURL); pc != nil {
+	if pc := clientForStream(ctx, d.name, d.baseURL); pc != nil {
 		// The SDK's SSE decoder dispatches an event on every blank line, so a
 		// contentless frame (a keep-alive, a stray separator) reaches
 		// json.Unmarshal as empty input and fails the whole run with

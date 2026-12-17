@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/patch"
@@ -22,6 +23,40 @@ import (
 const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 
 Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`
+
+// SummaryWatchdogTimeout is the per-phase watchdog budget for an automatic or
+// manual compaction summary. A summary request carries the whole compacted
+// prefix, so its cold prefill can legitimately take minutes; the ordinary turn
+// windows (90s idle / 2m first output) are tuned for much smaller requests.
+// This is request-scoped: normal turns and sub-agents keep their own windows.
+const SummaryWatchdogTimeout = 5 * time.Minute
+
+// summaryThinkingLevel keeps compaction off the expensive rungs. Summarizing
+// is a bounded, mechanical task: when the main conversation is thinking at
+// medium/high/xhigh/max, the summary asks for low effort instead so it starts
+// producing sooner. Explicit off/minimal preferences are never raised.
+func summaryThinkingLevel(level agentcore.ThinkingLevel) agentcore.ThinkingLevel {
+	switch level {
+	case agentcore.ThinkingOff, agentcore.ThinkingMinimal:
+		return level
+	default:
+		return agentcore.ThinkingLow
+	}
+}
+
+// summaryStreamConfig applies the one policy every summary request shares:
+// lower reasoning effort and a watchdog window sized for the long input. It
+// lives here, at the point every caller reaches GenerateSummary, so manual and
+// automatic compaction cannot drift apart.
+func summaryStreamConfig(cfg provider.StreamConfig) provider.StreamConfig {
+	cfg.ThinkingLevel = summaryThinkingLevel(cfg.ThinkingLevel)
+	cfg.Timeouts = provider.StreamTimeouts{
+		Idle:         SummaryWatchdogTimeout,
+		FirstContent: SummaryWatchdogTimeout,
+		ContentStall: SummaryWatchdogTimeout,
+	}
+	return cfg
+}
 
 // summarizationPrompt is the first-time summary template (pi's SUMMARIZATION_PROMPT).
 const summarizationPrompt = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
@@ -327,6 +362,7 @@ func GenerateSummary(
 	previousSummary string,
 	cfg provider.StreamConfig,
 ) (string, error) {
+	cfg = summaryStreamConfig(cfg)
 	base := summarizationPrompt
 	if previousSummary != "" {
 		base = updateSummarizationPrompt

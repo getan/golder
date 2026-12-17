@@ -144,6 +144,54 @@ func TestGenerateSummaryFirstTime(t *testing.T) {
 	}
 }
 
+func TestGenerateSummaryAppliesSummaryPolicy(t *testing.T) {
+	var got provider.StreamConfig
+	base := fakeStreamFn(assistantText("## Goal\nok"), nil)
+	stream := func(ctx context.Context, model string, llm provider.LlmContext, cfg provider.StreamConfig) (*provider.AssistantMessageEventStream, error) {
+		got = cfg
+		return base(ctx, model, llm, cfg)
+	}
+
+	cases := []struct {
+		in   agentcore.ThinkingLevel
+		want agentcore.ThinkingLevel
+	}{
+		{agentcore.ThinkingMax, agentcore.ThinkingLow},
+		{agentcore.ThinkingMedium, agentcore.ThinkingLow},
+		{agentcore.ThinkingLow, agentcore.ThinkingLow},
+		{agentcore.ThinkingMinimal, agentcore.ThinkingMinimal},
+		{agentcore.ThinkingOff, agentcore.ThinkingOff},
+	}
+	for _, tc := range cases {
+		_, err := GenerateSummary(
+			context.Background(), stream, provider.Model{ID: "m"},
+			[]agentcore.Message{userMsg("summarize me")}, 16384, "",
+			provider.StreamConfig{
+				APIKey:        "key",
+				ThinkingLevel: tc.in,
+				Extra:         map[string]any{"keep": "yes"},
+			},
+		)
+		if err != nil {
+			t.Fatalf("GenerateSummary(%q): %v", tc.in, err)
+		}
+		if got.ThinkingLevel != tc.want {
+			t.Errorf("thinking level for %q = %q, want %q", tc.in, got.ThinkingLevel, tc.want)
+		}
+		if got.APIKey != "key" || got.Extra["keep"] != "yes" {
+			t.Errorf("summary request lost caller config: %+v", got)
+		}
+		wantTimeouts := provider.StreamTimeouts{
+			Idle:         SummaryWatchdogTimeout,
+			FirstContent: SummaryWatchdogTimeout,
+			ContentStall: SummaryWatchdogTimeout,
+		}
+		if got.Timeouts != wantTimeouts {
+			t.Errorf("summary timeouts = %+v, want %+v", got.Timeouts, wantTimeouts)
+		}
+	}
+}
+
 func TestGenerateSummaryUpdateUsesPrevious(t *testing.T) {
 	var captured provider.LlmContext
 	stream := fakeStreamFn(assistantText("updated summary"), &captured)

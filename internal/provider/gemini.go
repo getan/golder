@@ -66,6 +66,7 @@ func (d *geminiCompatDriver) StreamCompletion(ctx context.Context, req Completio
 	if strings.TrimSpace(req.Config.APIKey) == "" {
 		return nil, fmt.Errorf("%s: missing API key (set %s)", d.name, APIKeyEnvHint(d.name))
 	}
+	ctx = withStreamTimeouts(ctx, req.Config.Timeouts)
 	if err := checkImageSupport(d.name, req.Model, d.models, req.Context.Messages); err != nil {
 		return nil, err
 	}
@@ -90,7 +91,7 @@ func (d *geminiCompatDriver) StreamCompletion(ctx context.Context, req Completio
 		return httpReq, nil
 	}
 	return StreamRequest(ctx, TransportConfig{
-		Client:     clientForURL(d.name, d.baseURL),
+		Client:     clientForStream(ctx, d.name, d.baseURL),
 		NewRequest: newReq,
 		Decoder:    NewGeminiDecoder(),
 	})

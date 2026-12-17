@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -57,6 +58,120 @@ func (b *sseKeepAliveBody) Close() error {
 		close(b.closed)
 	}
 	return nil
+}
+
+// prefixedKeepAliveBody emits an initial SSE prefix, then keep-alive comments
+// forever: enough to hold the connection open exactly as the commandcode gateway
+// did while its model was still prefilling the compaction summary.
+type prefixedKeepAliveBody struct {
+	prefix *strings.Reader
+	keep   *sseKeepAliveBody
+}
+
+func newPrefixedKeepAliveBody(prefix string) *prefixedKeepAliveBody {
+	return &prefixedKeepAliveBody{prefix: strings.NewReader(prefix), keep: newSSEKeepAliveBody()}
+}
+
+func (b *prefixedKeepAliveBody) Read(p []byte) (int, error) {
+	if b.prefix.Len() > 0 {
+		return b.prefix.Read(p)
+	}
+	return b.keep.Read(p)
+}
+
+func (b *prefixedKeepAliveBody) Close() error { return b.keep.Close() }
+
+func TestRequestTimeoutOverridesDefaults(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "10s")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "20s")
+
+	ctx := withStreamTimeouts(context.Background(), StreamTimeouts{
+		Idle:         2 * time.Minute,
+		FirstContent: 3 * time.Minute,
+		ContentStall: 4 * time.Minute,
+	})
+	if got := idleTimeoutFor(ctx); got != 2*time.Minute {
+		t.Errorf("idleTimeoutFor = %s, want 2m", got)
+	}
+	if got := firstContentTimeout(ctx); got != 3*time.Minute {
+		t.Errorf("firstContentTimeout = %s, want 3m", got)
+	}
+	if got := stallTimeoutFor(ctx); got != 4*time.Minute {
+		t.Errorf("stallTimeoutFor = %s, want 4m", got)
+	}
+
+	partial := withStreamTimeouts(context.Background(), StreamTimeouts{Idle: 30 * time.Second})
+	if got := idleTimeoutFor(partial); got != 30*time.Second {
+		t.Errorf("partial idle override = %s, want 30s", got)
+	}
+	wantStall := time.Duration(float64(30*time.Second) * stallFactor)
+	if got := stallTimeoutFor(partial); got != wantStall {
+		t.Errorf("derived stall for partial override = %s, want %s", got, wantStall)
+	}
+	if got := firstContentTimeout(partial); got != 20*time.Second {
+		t.Errorf("first content for partial override = %s, want env 20s", got)
+	}
+}
+
+func TestStreamEventsProgressOnlyCountsRealOutput(t *testing.T) {
+	text := StreamTextEvent{Partial: agentcore.AssistantMessage{
+		Content: agentcore.ContentList{agentcore.NewTextContent("hello")},
+	}}
+	thinking := StreamThinkingEvent{Partial: agentcore.AssistantMessage{
+		Content: agentcore.ContentList{agentcore.NewThinkingContent("hmm")},
+	}}
+	call := StreamToolCallEvent{Partial: agentcore.AssistantMessage{
+		Content: agentcore.ContentList{agentcore.NewToolCallContent("t1", "read", json.RawMessage(`{}`))},
+	}}
+	if streamEventsProgress(nil) {
+		t.Error("nil events must not count as output progress")
+	}
+	if streamEventsProgress([]StreamEvent{StreamStartEvent{}}) {
+		t.Error("a start frame must not count as output progress")
+	}
+	if streamEventsProgress([]StreamEvent{StreamDoneEvent{}}) {
+		t.Error("a done frame must not count as output progress")
+	}
+	for name, ev := range map[string]StreamEvent{"text": text, "thinking": thinking, "tool call": call} {
+		if !streamEventsProgress([]StreamEvent{ev}) {
+			t.Errorf("%s event must count as output progress", name)
+		}
+	}
+}
+
+// TestTransportMetadataFrameDoesNotStartOutputPhase: a framed payload that
+// decodes to no model output must not move the watchdog into the shorter
+// inter-chunk phase. The commandcode compaction failure was exactly this shape:
+// two lifecycle frames, then keep-alives for >1m48s while the model was still
+// prefilling.
+func TestTransportMetadataFrameDoesNotStartOutputPhase(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "20ms")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "80ms")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       newPrefixedKeepAliveBody("data: {\"kind\":\"metadata\"}\n\n"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream := NewAssistantMessageEventStream(0)
+	go pump(ctx, stream, resp, nopDecoder{})
+
+	var got *StreamWatchdogError
+	for ev := range stream.Events() {
+		if se, ok := ev.(StreamErrorEvent); ok {
+			errors.As(se.Err, &got)
+		}
+	}
+	if got == nil || !errors.Is(got.Sink, errStreamStall) {
+		t.Fatalf("watchdog error = %v, want errStreamStall", got)
+	}
+	if got.Phase != StreamPhaseFirstToken {
+		t.Errorf("watchdog phase = %q, want %q (metadata is not output)", got.Phase, StreamPhaseFirstToken)
+	}
+	if got.Window != 80*time.Millisecond {
+		t.Errorf("watchdog window = %s, want first-content 80ms", got.Window)
+	}
 }
 
 // TestTransportStallIgnoresKeepAlives pins the difference between the two

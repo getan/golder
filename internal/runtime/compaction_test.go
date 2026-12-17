@@ -76,8 +76,10 @@ func TestAutoCompactionFiresOnThreshold(t *testing.T) {
 	// compaction did, which made it look like an upstream fault rather than a
 	// missing field in one code path.
 	var sawSession bool
+	var summaryCfg provider.StreamConfig
 	base := summaryStream("## Goal\ncompacted")
 	spy := func(ctx context.Context, model string, llm provider.LlmContext, cfg provider.StreamConfig) (*provider.AssistantMessageEventStream, error) {
+		summaryCfg = cfg
 		if sid, _ := cfg.Extra[provider.ExtraSessionID].(string); sid != "" {
 			sawSession = true
 		}
@@ -96,6 +98,7 @@ func TestAutoCompactionFiresOnThreshold(t *testing.T) {
 	// configuration no user has.
 	cfg.SessionID = "test-session"
 	cfg.Provider = "opencode-go"
+	cfg.ThinkingLevel = agentcore.ThinkingHigh
 	// Small window + reserve so a handful of fat messages exceed the threshold.
 	cfg.ContextWindow = 2000
 	cfg.Compaction = compaction.CompactionSettings{Enabled: true, ReserveTokens: 500, KeepRecentTokens: 100}
@@ -128,6 +131,18 @@ func TestAutoCompactionFiresOnThreshold(t *testing.T) {
 	if !sawSession {
 		t.Error("the compaction request carried no session id; the opencode gateway answers " +
 			"400 MissingSessionID without it, so compaction would fail on every attempt")
+	}
+	if summaryCfg.ThinkingLevel != agentcore.ThinkingLow {
+		t.Errorf("summary thinking level = %q, want %q: compaction must not inherit the conversation's high effort",
+			summaryCfg.ThinkingLevel, agentcore.ThinkingLow)
+	}
+	wantTimeouts := provider.StreamTimeouts{
+		Idle:         compaction.SummaryWatchdogTimeout,
+		FirstContent: compaction.SummaryWatchdogTimeout,
+		ContentStall: compaction.SummaryWatchdogTimeout,
+	}
+	if summaryCfg.Timeouts != wantTimeouts {
+		t.Errorf("summary timeouts = %+v, want %+v", summaryCfg.Timeouts, wantTimeouts)
 	}
 	if ce.ErrorMessage != "" {
 		t.Fatalf("compaction should have succeeded, got error %q", ce.ErrorMessage)
@@ -219,11 +234,11 @@ func TestAutoCompactionFailureIsNonFatal(t *testing.T) {
 	if ce.ErrorMessage == "" {
 		t.Errorf("failed compaction must carry an ErrorMessage")
 	}
-	if attempts != 2 {
-		t.Errorf("compaction attempts = %d, want 2 (the first failure must be retried once)", attempts)
+	if attempts != 1 {
+		t.Errorf("compaction attempts = %d, want 1 (the provider retry wrapper owns reconnects)", attempts)
 	}
-	if len(logged) != 2 || logged[0].Error == "" || logged[1].Error == "" {
-		t.Fatalf("compaction log = %+v, want both failed attempts recorded", logged)
+	if len(logged) != 1 || logged[0].Attempt != 1 || logged[0].Error == "" {
+		t.Fatalf("compaction log = %+v, want one failed attempt recorded", logged)
 	}
 	if ce.TokensAfter != ce.TokensBefore {
 		t.Errorf("on failure tokens must be unchanged: before=%d after=%d", ce.TokensBefore, ce.TokensAfter)
@@ -238,19 +253,15 @@ func TestAutoCompactionFailureIsNonFatal(t *testing.T) {
 	}
 }
 
-func TestAutoCompactionRetriesTransientFailureOnce(t *testing.T) {
+func TestAutoCompactionDoesNotStackASecondRetryBudget(t *testing.T) {
 	main := scriptedStream([]agentcore.AssistantMessage{
 		{RoleField: agentcore.RoleAssistant, StopReason: agentcore.StopReasonEndTurn, Content: agentcore.ContentList{agentcore.NewTextContent("ok")}},
 	})
 	cfg := newRunCfg(main)
 	attempts := 0
-	base := summaryStream("## Goal\ncompacted")
 	cfg.SummaryStream = func(ctx context.Context, model string, llm provider.LlmContext, c provider.StreamConfig) (*provider.AssistantMessageEventStream, error) {
 		attempts++
-		if attempts == 1 {
-			return nil, errors.New("temporary stream cut")
-		}
-		return base(ctx, model, llm, c)
+		return nil, errors.New("stream budget exhausted")
 	}
 	cfg.ContextWindow = 2000
 	cfg.Compaction = compaction.CompactionSettings{Enabled: true, ReserveTokens: 500, KeepRecentTokens: 100}
@@ -260,40 +271,20 @@ func TestAutoCompactionRetriesTransientFailureOnce(t *testing.T) {
 	agentCtx := &agentcore.AgentContext{Messages: bigUserMessages(12, 800)}
 	events := collectEvents(t, agentLoop(context.Background(), agentCtx, cfg))
 
-	if attempts != 2 {
-		t.Fatalf("compaction attempts = %d, want 2", attempts)
+	if attempts != 1 {
+		t.Fatalf("compaction attempts = %d, want 1: retrying here stacks another budget on the provider's retries", attempts)
 	}
 	ce := findCompaction(events)
 	if ce == nil {
-		t.Fatal("expected a successful CompactionEvent after the retry")
+		t.Fatal("expected a CompactionEvent reporting the failure")
 	}
-	if ce.ErrorMessage != "" {
-		t.Fatalf("retry should have succeeded, got error %q", ce.ErrorMessage)
+	if ce.ErrorMessage == "" {
+		t.Fatal("failed compaction must carry the provider's error")
 	}
-	if len(logged) != 2 {
-		t.Fatalf("logged attempts = %d, want 2: %+v", len(logged), logged)
+	if len(logged) != 1 || logged[0].Attempt != 1 || logged[0].Error == "" {
+		t.Fatalf("logged attempts = %+v, want one failed attempt", logged)
 	}
-	if logged[0].Attempt != 1 || logged[0].Error == "" {
-		t.Errorf("first attempt = %+v, want attempt 1 with an error", logged[0])
-	}
-	if logged[1].Attempt != 2 || logged[1].Error != "" {
-		t.Errorf("retry attempt = %+v, want attempt 2 with no error", logged[1])
-	}
-	if logged[1].TokensAfter >= logged[1].TokensBefore {
-		t.Errorf("retry should have shrunk the context: before=%d after=%d", logged[1].TokensBefore, logged[1].TokensAfter)
-	}
-}
-
-func TestShouldRetryCompaction(t *testing.T) {
-	if !shouldRetryCompaction(context.Background(), errors.New("temporary")) {
-		t.Error("a normal error should be retryable")
-	}
-	if shouldRetryCompaction(context.Background(), context.Canceled) {
-		t.Error("a cancelled compaction must not be retried")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if shouldRetryCompaction(ctx, errors.New("temporary")) {
-		t.Error("a cancelled run must not retry compaction")
+	if ce.TokensAfter != ce.TokensBefore {
+		t.Errorf("failed compaction must leave tokens unchanged: before=%d after=%d", ce.TokensBefore, ce.TokensAfter)
 	}
 }

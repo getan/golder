@@ -135,6 +135,14 @@ interactive REPL/TUI.
 - Accept the legacy Chat Completions `delta.function_call` shape, and treat a
   repeated tool-call index carrying a new id as a new call. Gateways that omit
   `index` or use the pre-tool_calls shape no longer lose or merge calls.
+- **Long compaction summaries no longer look like `commandcode` stream cuts.**
+  SSE lifecycle frames (`response.created`, `response.in_progress`) and other
+  metadata no longer count as model output progress. Compaction summaries get a
+  request-scoped 5-minute idle/first-output/stall budget, so a large prefill can
+  finish without tripping the ordinary 90s/2m watchdogs. Summary requests also
+  ask for low reasoning effort (preserving off/minimal), and auto-compaction no
+  longer stacks a second retry layer on top of the provider's retries, which
+  previously turned one slow summary into ten requests over about 20 minutes.
 
 ### Extensions
 - Add `docx_render` for table-based business reports: it clones the prototype

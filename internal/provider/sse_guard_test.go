@@ -74,6 +74,87 @@ func streamOnce(t *testing.T, body string, guard bool) (string, error) {
 	return agentcore.ContentToText(final.Content), nil
 }
 
+func TestResponsesEventProgress(t *testing.T) {
+	cases := []struct {
+		payload string
+		want    bool
+	}{
+		{`{"type":"response.created"}`, false},
+		{`{"type":"response.in_progress"}`, false},
+		{`{"type":"response.output_item.added"}`, false},
+		{`{"type":"response.output_text.delta","delta":"x"}`, true},
+		{`{"type":"response.reasoning_summary_text.delta","delta":"why"}`, true},
+		{`{"type":"response.function_call_arguments.delta","delta":"{}"}`, true},
+		{`{"type":"response.output_item.done"}`, true},
+		{`not json`, false},
+	}
+	for _, tc := range cases {
+		if got := responsesEventProgress([]byte(tc.payload)); got != tc.want {
+			t.Errorf("responsesEventProgress(%s) = %v, want %v", tc.payload, got, tc.want)
+		}
+	}
+}
+
+// TestSSEGuardLifecycleFramesDoNotStartOutputPhase reproduces the compaction
+// failure at the guard boundary: response.created and response.in_progress are
+// framed data events, but neither is model output. They must leave the guard in
+// the first-token phase instead of switching it to the shorter content-stall
+// window.
+func TestSSEGuardLifecycleFramesDoNotStartOutputPhase(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "20ms")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "120ms")
+	body := newPrefixedKeepAliveBody(
+		"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n" +
+			"data: {\"type\":\"response.in_progress\"}\n\n",
+	)
+	guard := newSSEStreamGuard(context.Background(), body)
+	defer guard.Close()
+
+	_, err := io.ReadAll(guard)
+	if err == nil {
+		t.Fatal("keep-alive-only stream after lifecycle frames did not time out")
+	}
+	var wd *StreamWatchdogError
+	if !errors.As(err, &wd) {
+		t.Fatalf("error = %v, want *StreamWatchdogError", err)
+	}
+	if !errors.Is(wd.Sink, errStreamStall) {
+		t.Errorf("sink = %v, want errStreamStall", wd.Sink)
+	}
+	if wd.Phase != StreamPhaseFirstToken {
+		t.Errorf("phase = %q, want %q (lifecycle frames are not output)", wd.Phase, StreamPhaseFirstToken)
+	}
+	if wd.Window != 120*time.Millisecond {
+		t.Errorf("window = %s, want first-content budget 120ms", wd.Window)
+	}
+}
+
+// TestSSEGuardOutputDeltaStartsStreamPhase is the control half: real output
+// deltas still reset the stall watchdog and enter the inter-chunk phase.
+func TestSSEGuardOutputDeltaStartsStreamPhase(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "20ms")
+	t.Setenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT", "120ms")
+	body := newPrefixedKeepAliveBody("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
+	guard := newSSEStreamGuard(context.Background(), body)
+	defer guard.Close()
+
+	_, err := io.ReadAll(guard)
+	if err == nil {
+		t.Fatal("stream after one output delta did not lapse into a stall")
+	}
+	var wd *StreamWatchdogError
+	if !errors.As(err, &wd) {
+		t.Fatalf("error = %v, want *StreamWatchdogError", err)
+	}
+	if wd.Phase != StreamPhaseStream {
+		t.Errorf("phase = %q, want %q after real output", wd.Phase, StreamPhaseStream)
+	}
+	want := time.Duration(float64(20*time.Millisecond) * stallFactor)
+	if wd.Window != want {
+		t.Errorf("window = %s, want stall %s", wd.Window, want)
+	}
+}
+
 // TestContentlessSSEFramesAreDropped is the point of the guard.
 //
 // A contentless frame — a keep-alive, a leading or doubled blank line, an empty

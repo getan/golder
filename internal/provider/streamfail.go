@@ -158,7 +158,8 @@ const (
 type StreamEvidence struct {
 	// Bytes is everything read from the body, keep-alives included.
 	Bytes int64
-	// Frames counts data payloads that reached the decoder.
+	// Frames counts decoded payloads that produced real model output or
+	// reasoning progress (lifecycle frames do not count).
 	Frames int
 	// KeepAlives counts SSE comment lines (": ping" and friends).
 	KeepAlives int
@@ -535,7 +536,10 @@ func streamCutUpstreamSilent(provider string, err error, attempts int) error {
 // ended. Two minutes is long enough for a cold prefill and short enough that a
 // gateway that never answers is replaced by a fresh request promptly.
 // GOLDER_STREAM_FIRST_CONTENT_TIMEOUT overrides it.
-func firstContentTimeout(context.Context) time.Duration {
+func firstContentTimeout(ctx context.Context) time.Duration {
+	if t, ok := streamTimeoutsFromContext(ctx); ok && t.FirstContent > 0 {
+		return t.FirstContent
+	}
 	base := 2 * time.Minute
 	if v := os.Getenv("GOLDER_STREAM_FIRST_CONTENT_TIMEOUT"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {

@@ -83,6 +83,7 @@ func (d *openAICompatDriver) StreamCompletion(ctx context.Context, req Completio
 		// Early "cannot build the stream": reference the provider, never a value.
 		return nil, fmt.Errorf("%s: missing API key (set %s)", d.name, APIKeyEnvHint(d.name))
 	}
+	ctx = withStreamTimeouts(ctx, req.Config.Timeouts)
 	if err := checkImageSupport(d.name, req.Model, d.models, req.Context.Messages); err != nil {
 		return nil, err
 	}
@@ -108,7 +109,7 @@ func (d *openAICompatDriver) StreamCompletion(ctx context.Context, req Completio
 		}
 		return httpReq, nil
 	}
-	return StreamRequest(ctx, TransportConfig{Client: clientForURL(d.name, d.baseURL), NewRequest: newReq, Decoder: NewOpenAIDecoder()})
+	return StreamRequest(ctx, TransportConfig{Client: clientForStream(ctx, d.name, d.baseURL), NewRequest: newReq, Decoder: NewOpenAIDecoder()})
 }
 
 // encodeOpenAIRequest serializes a CompletionRequest into an OpenAI Chat
@@ -293,6 +294,7 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 	if strings.TrimSpace(req.Config.APIKey) == "" {
 		return nil, fmt.Errorf("%s: missing API key (set %s)", d.name, APIKeyEnvHint(d.name))
 	}
+	ctx = withStreamTimeouts(ctx, req.Config.Timeouts)
 	if err := checkImageSupport(d.name, req.Model, d.models, req.Context.Messages); err != nil {
 		return nil, err
 	}
@@ -326,7 +328,7 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 		return httpReq, nil
 	}
 	return StreamRequest(ctx, TransportConfig{
-		Client:     clientForURL(d.name, d.baseURL),
+		Client:     clientForStream(ctx, d.name, d.baseURL),
 		NewRequest: newReq,
 		Decoder:    NewAnthropicDecoder(),
 		// A model newer than the catalog still gets the thinking body it accepts:

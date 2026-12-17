@@ -252,6 +252,31 @@ func clientForURL(name, rawURL string) *http.Client {
 	})
 }
 
+// clientForStream is clientForURL with an optional request-level header-wait
+// budget. Ordinary requests reuse the cached route client untouched. A request
+// carrying an explicit FirstContent budget (a large compaction summary) gets a
+// shallow client copy over a cloned transport, widening its response-header
+// window without mutating the shared route transport.
+func clientForStream(ctx context.Context, name, rawURL string) *http.Client {
+	base := clientForURL(name, rawURL)
+	if base == nil {
+		return nil
+	}
+	t, ok := streamTimeoutsFromContext(ctx)
+	if !ok || t.FirstContent <= 0 {
+		return base
+	}
+	tr, ok := base.Transport.(*http.Transport)
+	if !ok {
+		return base
+	}
+	clone := tr.Clone()
+	clone.ResponseHeaderTimeout = t.FirstContent
+	c := *base
+	c.Transport = clone
+	return &c
+}
+
 // transportForProvider gives streaming gateways their own transport when their
 // long-lived responses need it. Command Code's stream is the case: a compression
 // buffer or a pooled keep-alive that the proxy has already closed can lose the

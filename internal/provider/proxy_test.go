@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getan/golder/internal/cli/config"
 )
@@ -29,6 +30,45 @@ func TestProviderTransportsBoundTheHeaderWait(t *testing.T) {
 	}
 	if got := transportForProvider("commandcode").ResponseHeaderTimeout; got != want {
 		t.Errorf("commandcode transport header timeout = %s, want %s", got, want)
+	}
+}
+
+// A large compaction summary may legitimately wait longer for response headers
+// than an ordinary turn. The request-level budget clones the cached route
+// client's transport for that one request, leaving the shared transport (and
+// every other request using it) untouched.
+func TestClientForStreamAppliesRequestHeaderBudget(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_PROXY", "")
+	resetClientCache()
+
+	base := clientForURL("openai", "https://relay.example/v1")
+	baseTr, ok := base.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("base transport = %T, want *http.Transport", base.Transport)
+	}
+	before := baseTr.ResponseHeaderTimeout
+	want := 7 * time.Minute
+	ctx := withStreamTimeouts(context.Background(), StreamTimeouts{FirstContent: want})
+	got := clientForStream(ctx, "openai", "https://relay.example/v1")
+	if got == base {
+		t.Fatal("request-level header budget reused the shared client unchanged")
+	}
+	tr, ok := got.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("request transport = %T, want *http.Transport", got.Transport)
+	}
+	if tr.ResponseHeaderTimeout != want {
+		t.Errorf("request header timeout = %s, want %s", tr.ResponseHeaderTimeout, want)
+	}
+	if tr == baseTr {
+		t.Fatal("request header budget mutated the cached transport instead of cloning it")
+	}
+	if baseTr.ResponseHeaderTimeout != before {
+		t.Errorf("shared transport header timeout changed from %s to %s", before, baseTr.ResponseHeaderTimeout)
+	}
+	if plain := clientForStream(context.Background(), "openai", "https://relay.example/v1"); plain != base {
+		t.Error("a request without an override rebuilt the shared client")
 	}
 }
 
