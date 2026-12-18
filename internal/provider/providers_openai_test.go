@@ -31,7 +31,7 @@ type openAIWiringCase struct {
 // Considerations table.
 var openAIProviderCases = []openAIWiringCase{
 	{"groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"},
-	{"xai", "https://api.x.ai/v1", "XAI_API_KEY"},
+	{"xai", "https://api.grok.com/v1", "XAI_API_KEY"},
 	{"cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"},
 	{"mistral", "https://api.mistral.ai", "MISTRAL_API_KEY"},
 	{"moonshotai", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY"},

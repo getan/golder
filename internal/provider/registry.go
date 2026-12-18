@@ -240,7 +240,7 @@ var providerRegistry = []ProviderSpec{
 	{
 		Name:           "xai",
 		EnvVars:        []string{"XAI_API_KEY"},
-		DefaultBaseURL: "https://api.x.ai/v1",
+		DefaultBaseURL: "https://api.grok.com/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
 		PromptCacheKey: true,
