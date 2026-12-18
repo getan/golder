@@ -127,6 +127,14 @@ interactive REPL/TUI.
   drivers, compaction, wire probes, model discovery and direct auxiliary calls,
   falling back to a stable per-process id when a caller has no real conversation
   id. The same fallback now covers opencode-go's `x-opencode-session`.
+- **Session/cache affinity now follows each provider's official API.**
+  OpenAI, Azure OpenAI, Mistral, Cerebras, xAI, Moonshot/Kimi and Kimi Coding
+  Chat Completions requests send `prompt_cache_key` from the session id;
+  OpenRouter sends `x-session-id`; Azure also sends `x-ms-session-id`.
+  Providers without an official session key (Anthropic, DeepSeek, Google,
+  Groq, Z.ai, MiniMax, Xiaomi, DashScope) are left unchanged: their implicit
+  prefix caches need no key, and DashScope's session cache requires
+  `previous_response_id`, which golder does not maintain.
 - **Command Code turns no longer stop after a plain-text "now I'll…"
   narration.** Its DeepSeek route sometimes ended a turn with an announced
   action and no tool call, which the loop correctly treated as a final answer.

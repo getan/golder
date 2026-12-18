@@ -21,33 +21,56 @@ const OpencodeSessionHeader = "x-opencode-session"
 // to 256 chars) is accepted.
 const CommandCodeSessionHeader = "CommandCode-Session-Id"
 
+// OpenRouterSessionHeader is OpenRouter's official sticky-routing and session
+// grouping header. Its docs describe body session_id as equivalent, but the
+// header works on both Chat Completions and Responses with one mechanism.
+const OpenRouterSessionHeader = "x-session-id"
+
+// AzureSessionHeader is the Microsoft Foundry / Azure OpenAI opaque
+// conversation identifier for session affinity; prompt caching also uses
+// prompt_cache_key in the Chat Completions body.
+const AzureSessionHeader = "x-ms-session-id"
+
 // ExtraSessionID is the StreamConfig.Extra key carrying the golder session id
 // (see RunConfig.SessionID) from the loop to the provider drivers. It is
 // opaque to every other layer.
 const ExtraSessionID = "session_id"
 
 // SessionHeaderName returns the session-affinity header a provider expects, or
-// "" when it has no such contract. opencode-* providers mirror opencode's own
-// client gate on model.providerID.startsWith("opencode"); Command Code accepts
-// CommandCode-Session-Id (and its command-code alias resolves to the same
-// canonical provider). Every other provider ignores the session id entirely.
+// "" when it has no such contract. Built-in providers declare the header in the
+// registry; opencode's own client gates on
+// model.providerID.startsWith("opencode"), which remains the fallback for
+// synthetic or renamed opencode provider ids.
 func SessionHeaderName(providerName string) string {
 	name := strings.ToLower(strings.TrimSpace(providerName))
+	if spec, ok := LookupProviderSpec(name); ok && spec.SessionHeader != "" {
+		return spec.SessionHeader
+	}
 	switch {
 	case strings.HasPrefix(name, "opencode"):
 		return OpencodeSessionHeader
-	case name == "commandcode" || name == "command-code":
+	case name == "command-code":
 		return CommandCodeSessionHeader
 	default:
 		return ""
 	}
 }
 
+// promptCacheKeyEnabled reports whether the provider's Chat Completions API
+// officially accepts prompt_cache_key. Registry gating keeps strict
+// OpenAI-compatible endpoints that reject unknown fields untouched.
+func promptCacheKeyEnabled(providerName string) bool {
+	name := strings.ToLower(strings.TrimSpace(providerName))
+	spec, ok := LookupProviderSpec(name)
+	return ok && spec.PromptCacheKey
+}
+
 // SessionHeaderValue returns the value for a provider's session header. An
-// explicit conversation id in extra always wins; a provider that requires a
-// session header falls back to ProcessSessionID instead of silently omitting
-// the header when a direct caller (dream, reviewer, wire probe) has no real
-// conversation id. Providers without a session-header contract return "".
+// explicit conversation id in extra always wins; a provider with a
+// session-header contract falls back to ProcessSessionID instead of silently
+// omitting the header when a direct caller (dream, reviewer, wire probe) has
+// no real conversation id. Providers without a session-header contract return
+// "".
 func SessionHeaderValue(providerName string, extra map[string]any) string {
 	if SessionHeaderName(providerName) == "" {
 		return ""

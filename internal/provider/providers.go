@@ -137,6 +137,13 @@ func encodeOpenAIRequest(providerName string, req CompletionRequest) ([]byte, er
 	if effort := WireReasoningEffort(providerName, req.Model, req.Config.ThinkingLevel); effort != "" {
 		body["reasoning_effort"] = effort
 	}
+	// prompt_cache_key: a stable session id lets providers that support OpenAI's
+	// cache-routing field keep one conversation's requests on the same cache.
+	// Only providers whose official Chat Completions docs accept the field get
+	// it; strict compatible gateways never see an unknown parameter.
+	if sid := requestSessionID(req.Config.Extra); sid != "" && promptCacheKeyEnabled(providerName) {
+		body["prompt_cache_key"] = sid
+	}
 	if tools := encodeOpenAITools(req.Context.Tools); len(tools) > 0 {
 		body["tools"] = tools
 	}

@@ -29,6 +29,10 @@ func TestSessionHeaderValue(t *testing.T) {
 		{"command-code", extra, "sess-123"},
 		{"commandcode", nil, fallback},
 		{"commandcode", map[string]any{ExtraSessionID: "  "}, fallback},
+		{"openrouter", extra, "sess-123"},
+		{"openrouter", nil, fallback},
+		{"azure-openai-responses", extra, "sess-123"},
+		{"azure-openai-responses", nil, fallback},
 	}
 	for _, c := range cases {
 		if got := SessionHeaderValue(c.name, c.extra); got != c.want {

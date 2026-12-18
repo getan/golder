@@ -72,6 +72,15 @@ type ProviderSpec struct {
 	// ExtraHeaders are provider-specific headers attached to every request (may
 	// be nil).
 	ExtraHeaders map[string]string
+	// SessionHeader is the provider's HTTP header for session affinity and
+	// prompt-cache routing (e.g. x-opencode-session, CommandCode-Session-Id,
+	// x-session-id, x-ms-session-id). Empty means no session-header contract.
+	SessionHeader string
+	// PromptCacheKey reports whether the provider's Chat Completions API
+	// officially accepts the OpenAI-style prompt_cache_key body field for cache
+	// routing. The Responses driver already sends prompt_cache_key when a
+	// session id is present.
+	PromptCacheKey bool
 	// BaseURLEnvVars lists provider-specific base-URL override environment
 	// variables (e.g. AZURE_OPENAI_BASE_URL), in precedence order. May be empty;
 	// the generic <PROVIDER>_BASE_URL convention is handled by callers.
@@ -185,6 +194,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.openai.com/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		ModelPrefixes:  []string{"gpt-", "o1-", "o3-", "o4-"},
 		// GPT-6.1 Sol is the family's current balanced model: near-Astra
 		// capability at a fraction of the price, and the successor to GPT-6 Sol
@@ -224,6 +234,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.cerebras.ai/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		DefaultModel:   "gpt-oss-120b",
 	},
 	{
@@ -232,6 +243,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.x.ai/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		ModelPrefixes:  []string{"grok-"},
 		DefaultModel:   "grok-4.6",
 	},
@@ -241,6 +253,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: openRouterBaseURL, // https://openrouter.ai/api/v1
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		SessionHeader:  OpenRouterSessionHeader,
 		DefaultModel:   "openai/gpt-4o",
 	},
 	{
@@ -287,6 +300,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.mistral.ai",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		ModelPrefixes:  []string{"mistral-", "codestral-", "devstral-"},
 		DefaultModel:   "mistral-large-latest",
 	},
@@ -305,6 +319,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.moonshot.ai/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		ModelPrefixes:  []string{"kimi-", "moonshot-"},
 		DefaultModel:   "kimi-k2-thinking",
 	},
@@ -319,6 +334,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://opencode.ai/zen/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		SessionHeader:  OpencodeSessionHeader,
 		ForceProxy:     true,
 		// models.dev keys the Zen gateway as "opencode"; without this the
 		// provider missed the catalog entirely (windows fell back to 1M and
@@ -341,6 +357,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://opencode.ai/zen/go/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		SessionHeader:  OpencodeSessionHeader,
 		ForceProxy:     true,
 		DefaultModel:   "deepseek-v4.1-flash",
 		// Xiaomi's MiMo lineup has no Responses endpoint on this gateway yet;
@@ -386,6 +403,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.commandcode.ai/provider/v1",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		SessionHeader:  CommandCodeSessionHeader,
 		DefaultModel:   "deepseek/deepseek-v4.1-flash",
 		// The foreign upstreams behind the Provider API are reached through
 		// the local proxy in this environment; ForceProxy keeps the legacy
@@ -414,6 +432,7 @@ var providerRegistry = []ProviderSpec{
 		DefaultBaseURL: "https://api.kimi.com/coding",
 		Protocol:       ProtocolOpenAI,
 		AuthScheme:     AuthBearer,
+		PromptCacheKey: true,
 		// Kimi Code's catalog tops out at K3 (1M context); k3-256k is the
 		// reduced-context variant of the same release, not a newer version.
 		DefaultModel: "k3",
@@ -456,6 +475,8 @@ var providerRegistry = []ProviderSpec{
 		// The composed endpoint speaks Chat Completions only; see LockedWire.
 		LockedWire:     WireChat,
 		AuthScheme:     AuthAzure,
+		SessionHeader:  AzureSessionHeader,
+		PromptCacheKey: true,
 		BaseURLEnvVars: []string{"AZURE_OPENAI_BASE_URL"},
 		// The endpoint's OpenAI family tops out at GPT-6.1 Sol. The deployment
 		// map (AZURE_OPENAI_DEPLOYMENT_NAME_MAP) still translates this model id
