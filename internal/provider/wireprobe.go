@@ -53,6 +53,14 @@ const wireProbeTimeout = 30 * time.Second
 // selectWireWithProbe): golder only pays for it when GOLDER_WIRE_PROBE is set,
 // because a run that never needed the answer should not spend it.
 func ProbeWire(ctx context.Context, client *http.Client, baseURL, apiKey, model string, candidates []Wire, timeout time.Duration) (Wire, error) {
+	return probeWire(ctx, "", client, baseURL, apiKey, model, candidates, timeout)
+}
+
+// probeWire is ProbeWire carrying the provider name so probes to gateways that
+// require a session header (opencode-go, Command Code) send the same header a
+// real request does. The exported ProbeWire has no provider identity and
+// leaves it off.
+func probeWire(ctx context.Context, providerName string, client *http.Client, baseURL, apiKey, model string, candidates []Wire, timeout time.Duration) (Wire, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", fmt.Errorf("probe: no base URL")
@@ -85,6 +93,11 @@ func ProbeWire(ctx context.Context, client *http.Client, baseURL, apiKey, model 
 		}
 		if apiKey != "" {
 			setProbeAuth(req, wire, apiKey)
+		}
+		if name := SessionHeaderName(providerName); name != "" {
+			if sid := SessionHeaderValue(providerName, nil); sid != "" {
+				req.Header.Set(name, sid)
+			}
 		}
 		resp, err := probe.Do(req)
 		if err != nil {
@@ -307,7 +320,7 @@ func selectWireWithProbe(spec ProviderSpec, model, baseURL string, env func(stri
 	}
 	go func() {
 		defer probeInflight.Delete(key)
-		if probed, err := ProbeWire(context.Background(), client, base, apiKey, target, ProviderWires(spec), wireProbeTimeout); err == nil {
+		if probed, err := probeWire(context.Background(), spec.Name, client, base, apiKey, target, ProviderWires(spec), wireProbeTimeout); err == nil {
 			storeWire(spec.Name, model, probed)
 			if fam := ModelFamily(model); fam != "" {
 				storeWire(spec.Name, "family:"+fam, probed)

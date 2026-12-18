@@ -14,21 +14,48 @@ import (
 // sticky upstream routing. The full Zen endpoint tolerates its absence.
 const OpencodeSessionHeader = "x-opencode-session"
 
+// CommandCodeSessionHeader carries the per-conversation session id to Command
+// Code's Provider API. Starting 2026-12-23T00:00:00Z, GOAT/Pro/Max requests to
+// /chat/completions, /responses and /messages without it fail with 400
+// session_id_required. One stable printable-ASCII value per conversation (up
+// to 256 chars) is accepted.
+const CommandCodeSessionHeader = "CommandCode-Session-Id"
+
 // ExtraSessionID is the StreamConfig.Extra key carrying the golder session id
 // (see RunConfig.SessionID) from the loop to the provider drivers. It is
 // opaque to every other layer.
 const ExtraSessionID = "session_id"
 
-// SessionHeaderValue returns the x-opencode-session value for a request, or ""
-// when no header should be sent. Only providers whose name starts with
-// "opencode" ever send it (mirroring opencode's own client, which gates on
-// model.providerID.startsWith("opencode")); every other provider ignores the
-// session id entirely.
-func SessionHeaderValue(providerName string, extra map[string]any) string {
-	if !strings.HasPrefix(providerName, "opencode") {
+// SessionHeaderName returns the session-affinity header a provider expects, or
+// "" when it has no such contract. opencode-* providers mirror opencode's own
+// client gate on model.providerID.startsWith("opencode"); Command Code accepts
+// CommandCode-Session-Id (and its command-code alias resolves to the same
+// canonical provider). Every other provider ignores the session id entirely.
+func SessionHeaderName(providerName string) string {
+	name := strings.ToLower(strings.TrimSpace(providerName))
+	switch {
+	case strings.HasPrefix(name, "opencode"):
+		return OpencodeSessionHeader
+	case name == "commandcode" || name == "command-code":
+		return CommandCodeSessionHeader
+	default:
 		return ""
 	}
-	return requestSessionID(extra)
+}
+
+// SessionHeaderValue returns the value for a provider's session header. An
+// explicit conversation id in extra always wins; a provider that requires a
+// session header falls back to ProcessSessionID instead of silently omitting
+// the header when a direct caller (dream, reviewer, wire probe) has no real
+// conversation id. Providers without a session-header contract return "".
+func SessionHeaderValue(providerName string, extra map[string]any) string {
+	if SessionHeaderName(providerName) == "" {
+		return ""
+	}
+	if sid := requestSessionID(extra); sid != "" {
+		return sid
+	}
+	return ProcessSessionID()
 }
 
 // requestSessionID returns the session id carried in a StreamConfig.Extra map,
@@ -61,10 +88,10 @@ func WithSessionExtra(extra map[string]any, sid string) map[string]any {
 }
 
 // ProcessSessionID returns a stable per-process session identity for callers
-// that need the opencode sticky-routing header but have no real session id
-// (e.g. the risk reviewer, or a process-isolated sub-agent). Sharing one
-// affinity bucket with the process's runs is the desired routing behavior
-// there anyway.
+// that need a provider session header but have no real session id (e.g. the
+// risk reviewer, a direct auxiliary completion, or a process-isolated
+// sub-agent). Sharing one affinity bucket with the process's runs is the
+// desired routing behavior there anyway.
 var ProcessSessionID = sync.OnceValue(func() string {
 	return fmt.Sprintf("golder-%d-%d", os.Getpid(), time.Now().Unix())
 })

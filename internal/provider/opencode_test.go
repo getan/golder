@@ -11,6 +11,7 @@ import (
 )
 
 func TestSessionHeaderValue(t *testing.T) {
+	fallback := ProcessSessionID()
 	extra := map[string]any{ExtraSessionID: "sess-123"}
 	cases := []struct {
 		name  string
@@ -21,9 +22,13 @@ func TestSessionHeaderValue(t *testing.T) {
 		{"opencode-zen", extra, "sess-123"},
 		{"openai", extra, ""},
 		{"anthropic", extra, ""},
-		{"opencode-go", nil, ""},
-		{"opencode-go", map[string]any{}, ""},
-		{"opencode-go", map[string]any{ExtraSessionID: "  "}, ""},
+		{"opencode-go", nil, fallback},
+		{"opencode-go", map[string]any{}, fallback},
+		{"opencode-go", map[string]any{ExtraSessionID: "  "}, fallback},
+		{"commandcode", extra, "sess-123"},
+		{"command-code", extra, "sess-123"},
+		{"commandcode", nil, fallback},
+		{"commandcode", map[string]any{ExtraSessionID: "  "}, fallback},
 	}
 	for _, c := range cases {
 		if got := SessionHeaderValue(c.name, c.extra); got != c.want {

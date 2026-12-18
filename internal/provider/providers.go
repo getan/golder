@@ -104,8 +104,10 @@ func (d *openAICompatDriver) StreamCompletion(ctx context.Context, req Completio
 		for k, v := range d.extraHeaders {
 			httpReq.Header.Set(k, v)
 		}
-		if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
-			httpReq.Header.Set(OpencodeSessionHeader, sid)
+		if name := SessionHeaderName(d.name); name != "" {
+			if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
+				httpReq.Header.Set(name, sid)
+			}
 		}
 		return httpReq, nil
 	}
@@ -317,13 +319,14 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 		if d.authHeader != nil {
 			d.authHeader(httpReq, req.Config.APIKey)
 		}
-		// opencode's gateways route by client session id and refuse a Messages
-		// request without it (400 MissingSessionID: "cannot be routed
-		// efficiently"), the same header the chat and Responses drivers attach
-		// (see SessionHeaderValue). Gated on the provider name there, so only
-		// opencode-* providers are decorated.
-		if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
-			httpReq.Header.Set(OpencodeSessionHeader, sid)
+		// Session-affinity headers: opencode's gateways refuse a Messages
+		// request without x-opencode-session (400 MissingSessionID), and
+		// Command Code requires CommandCode-Session-Id on its /messages route.
+		// SessionHeaderName gates both so unrelated providers are untouched.
+		if name := SessionHeaderName(d.name); name != "" {
+			if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
+				httpReq.Header.Set(name, sid)
+			}
 		}
 		return httpReq, nil
 	}

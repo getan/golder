@@ -85,8 +85,10 @@ func (d *geminiCompatDriver) StreamCompletion(ctx context.Context, req Completio
 		if d.authHeader != nil {
 			d.authHeader(httpReq, req.Config.APIKey)
 		}
-		if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
-			httpReq.Header.Set(OpencodeSessionHeader, sid)
+		if name := SessionHeaderName(d.name); name != "" {
+			if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
+				httpReq.Header.Set(name, sid)
+			}
 		}
 		return httpReq, nil
 	}

@@ -119,6 +119,14 @@ interactive REPL/TUI.
   call resets the run.
 
 ### Provider
+- **Command Code now sends `CommandCode-Session-Id` on every inference
+  request, and opencode-go's `x-opencode-session` is guaranteed on every path.**
+  Command Code starts requiring a stable per-conversation session id on
+  `/chat/completions`, `/responses` and `/messages` on 2026-12-23 (HTTP 400
+  `session_id_required`). Golder carries the conversation id on all wire
+  drivers, compaction, wire probes, model discovery and direct auxiliary calls,
+  falling back to a stable per-process id when a caller has no real conversation
+  id. The same fallback now covers opencode-go's `x-opencode-session`.
 - **Command Code turns no longer stop after a plain-text "now I'll…"
   narration.** Its DeepSeek route sometimes ended a turn with an announced
   action and no tool call, which the loop correctly treated as a final answer.

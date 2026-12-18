@@ -87,8 +87,10 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 	if key := strings.TrimSpace(req.Config.APIKey); key != "" {
 		opts = append(opts, option.WithAPIKey(key))
 	}
-	if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
-		opts = append(opts, option.WithHeader(OpencodeSessionHeader, sid))
+	if name := SessionHeaderName(d.name); name != "" {
+		if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
+			opts = append(opts, option.WithHeader(name, sid))
+		}
 	}
 	if pc := clientForStream(ctx, d.name, d.baseURL); pc != nil {
 		// The SDK's SSE decoder dispatches an event on every blank line, so a

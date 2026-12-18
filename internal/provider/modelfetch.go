@@ -75,6 +75,11 @@ func FetchProviderModels(ctx context.Context, providerName, baseURL, protocol, a
 	if apiKey != "" {
 		auth(req, apiKey)
 	}
+	if name := SessionHeaderName(providerName); name != "" {
+		if sid := SessionHeaderValue(providerName, nil); sid != "" {
+			req.Header.Set(name, sid)
+		}
+	}
 
 	newClient := func(freshConn bool) *http.Client {
 		c := &http.Client{Timeout: remoteModelListTimeout}
