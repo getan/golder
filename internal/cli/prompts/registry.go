@@ -1107,7 +1107,7 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 		ArgumentHint: "[name | default [name|off]]",
 		Action:       providerAction,
 	})
-	// /usage reports what is left of the live provider's subscription. Three
+	// /usage reports what is left of the live provider's subscription. Four
 	// providers answer it with the same key the conversation uses; everything else
 	// gets the explanation UsageHint carries (a relay's wallet balance is not the
 	// upstream plan's quota, and no endpoint can ask the upstream on its behalf).
@@ -1116,7 +1116,7 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 	reg.AddBuiltin(runtime.SlashCommand{
 		Name:        "usage",
 		Category:    runtime.CategoryGeneral,
-		Description: "show the provider's remaining subscription quota (opencode-go, commandcode, deepseek)",
+		Description: "show the provider's remaining subscription quota (opencode-go, commandcode, deepseek, xai)",
 		Action: func(string) string {
 			name := live.ProviderName
 			if !provider.UsageSupported(name) {

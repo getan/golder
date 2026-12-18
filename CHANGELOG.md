@@ -119,6 +119,12 @@ interactive REPL/TUI.
   call resets the run.
 
 ### Provider
+- **`/usage` answers for xAI.** The Grok billing proxy
+  (`cli-chat-proxy.grok.com/v1/billing?format=credits`) reports the
+  subscription's current pool — weekly percentage and reset time on an X
+  plan, plus prepaid credit and on-demand spend when present — using the
+  same key as the conversation. Relays are still refused: that endpoint is
+  grok.com's ledger, not a gateway wallet.
 - **Command Code now sends `CommandCode-Session-Id` on every inference
   request, and opencode-go's `x-opencode-session` is guaranteed on every path.**
   Command Code starts requiring a stable per-conversation session id on

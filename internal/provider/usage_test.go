@@ -140,18 +140,101 @@ func TestFetchUsageUnsupported(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUsageUnsupported", err)
 	}
 	hint := UsageHint("openai")
-	for _, want := range []string{"openai", "opencode-go", "commandcode", "deepseek", "relay", "wallet"} {
+	for _, want := range []string{"openai", "opencode-go", "commandcode", "deepseek", "xai", "relay", "wallet"} {
 		if !strings.Contains(hint, want) {
 			t.Errorf("hint missing %q:\n%s", want, hint)
 		}
 	}
-	for _, name := range []string{"opencode-go", "commandcode", "deepseek"} {
+	for _, name := range []string{"opencode-go", "commandcode", "deepseek", "xai"} {
 		if !UsageSupported(name) {
 			t.Errorf("UsageSupported(%q) = false, want true", name)
 		}
 	}
 	if UsageSupported("openai") || UsageSupported("opencode-zen") {
-		t.Error("only the three documented providers should be supported")
+		t.Error("only the documented providers should be supported")
+	}
+}
+
+// TestFetchUsageXAI pins the Grok/X subscription report: the weekly pool as a
+// percentage with its reset time, and prepaid credit when the payload carries
+// it. The lookup always hits cli-chat-proxy, never the conversation's base URL
+// — a relay's /v1/usage would be the relay's wallet.
+func TestFetchUsageXAI(t *testing.T) {
+	var gotHost, gotPath, gotQuery, gotAuth, gotTokenAuth string
+	stubUsageClient(t, func(r *http.Request) (*http.Response, error) {
+		gotHost, gotPath, gotQuery = r.URL.Host, r.URL.Path, r.URL.RawQuery
+		gotAuth, gotTokenAuth = r.Header.Get("Authorization"), r.Header.Get("X-XAI-Token-Auth")
+		return usageJSON(`{"subscriptionTier":"Plus","config":{
+			"creditUsagePercent":74.0,
+			"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY",
+				"start":"2026-10-14T04:00:00Z",
+				"end":"2026-10-21T04:00:00Z"},
+			"prepaidBalance":{"val":"1250"},
+			"onDemandCap":{"val":"0"},
+			"onDemandUsed":{"val":"0"}}}`), nil
+	})
+	out, err := FetchUsage(context.Background(), UsageRequest{
+		Provider: "xai",
+		BaseURL:  "https://relay.example/v1",
+		APIKey:   "grok-session",
+		Now:      usageNow,
+	})
+	if err != nil {
+		t.Fatalf("FetchUsage: %v", err)
+	}
+	if gotHost != "cli-chat-proxy.grok.com" {
+		t.Errorf("host = %q, want cli-chat-proxy.grok.com", gotHost)
+	}
+	if gotPath != "/v1/billing" {
+		t.Errorf("path = %q, want /v1/billing", gotPath)
+	}
+	if gotQuery != "format=credits" {
+		t.Errorf("query = %q, want format=credits", gotQuery)
+	}
+	if gotAuth != "Bearer grok-session" {
+		t.Errorf("auth = %q, want the bearer token", gotAuth)
+	}
+	if gotTokenAuth != "xai-grok-cli" {
+		t.Errorf("X-XAI-Token-Auth = %q, want xai-grok-cli", gotTokenAuth)
+	}
+	for _, want := range []string{"usage · xai (Plus)", "weekly", "74%", "resets in 3d0h", "prepaid  $12.50"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "on-demand") || strings.Contains(out, "monthly") {
+		t.Errorf("zero on-demand / missing monthly should not be listed:\n%s", out)
+	}
+}
+
+// TestFetchUsageXAIMonthlyAllowance pins SuperGrok-style dollar windows on the
+// same endpoint: monthly used against the cap, and on-demand when the cap is set.
+func TestFetchUsageXAIMonthlyAllowance(t *testing.T) {
+	stubUsageClient(t, func(*http.Request) (*http.Response, error) {
+		return usageJSON(`{"config":{
+			"monthlyLimit":{"val":15000},
+			"used":{"val":2712},
+			"billingPeriodEnd":"2026-11-01T00:00:00Z",
+			"onDemandCap":{"val":5000},
+			"onDemandUsed":{"val":250}}}`), nil
+	})
+	out, err := FetchUsage(context.Background(), UsageRequest{
+		Provider: "xai",
+		APIKey:   "grok-session",
+		Now:      usageNow,
+	})
+	if err != nil {
+		t.Fatalf("FetchUsage: %v", err)
+	}
+	for _, want := range []string{
+		"usage · xai",
+		"$27.12 / $150.00", "18.1%",
+		"resets in 13d20h",
+		"on-demand $2.50 / $50.00",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report missing %q:\n%s", want, out)
+		}
 	}
 }
 
