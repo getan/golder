@@ -1107,16 +1107,17 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 		ArgumentHint: "[name | default [name|off]]",
 		Action:       providerAction,
 	})
-	// /usage reports what is left of the live provider's subscription. Four
+	// /usage reports what is left of the live provider's subscription. Three
 	// providers answer it with the same key the conversation uses; everything else
 	// gets the explanation UsageHint carries (a relay's wallet balance is not the
-	// upstream plan's quota, and no endpoint can ask the upstream on its behalf).
+	// upstream plan's quota, no endpoint can ask the upstream on its behalf, and
+	// xAI points at its web billing page instead).
 	// The TUI intercepts this command to run it off the tea loop; the action here
 	// is what the REPL and any other registry consumer gets.
 	reg.AddBuiltin(runtime.SlashCommand{
 		Name:        "usage",
 		Category:    runtime.CategoryGeneral,
-		Description: "show the provider's remaining subscription quota (opencode-go, commandcode, deepseek, xai)",
+		Description: "show the provider's remaining subscription quota (opencode-go, commandcode, deepseek)",
 		Action: func(string) string {
 			name := live.ProviderName
 			if !provider.UsageSupported(name) {

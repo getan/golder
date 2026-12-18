@@ -2,7 +2,7 @@ package provider
 
 // Subscription usage: what is left of the account's quota, per provider.
 //
-// Four providers expose a read-only endpoint that answers this with the same API
+// Three providers expose a read-only endpoint that answers this with the same API
 // key the conversation uses:
 //
 //   - opencode-go: GET {base}/usage — rolling 5h, weekly and monthly windows as
@@ -12,12 +12,6 @@ package provider
 //     the monthly credit balance, and the plan's billing period.
 //   - deepseek: GET https://api.deepseek.com/user/balance — the account's
 //     prepaid/ granted balance.
-//   - xai: GET https://cli-chat-proxy.grok.com/v1/billing?format=credits — the
-//     Grok/X subscription's current pool (weekly on an X plan) as a percentage
-//     with its reset time, plus prepaid credit when the payload carries it.
-//     Chat lives on api.grok.com; billing is a different host, so the lookup
-//     never follows the conversation's base URL (a relay's /v1/usage would be
-//     the relay's wallet, not the grok.com quota).
 //
 // Everything else has no such endpoint, and the report says so instead of
 // guessing. That includes relays: a sub2api deployment answers /v1/usage with its
@@ -25,9 +19,15 @@ package provider
 // upstream subscription's remaining quota — presenting it as the latter would be a
 // comfortable lie.
 //
-// The opencode, commandcode and xAI routes are undocumented (the CLIs use
-// them; the public docs do not list them), so a failure here is reported as
-// "unavailable" and never blocks a turn.
+// xAI is unsupported for a different reason: its subscription pool lives on the
+// grok.com consumer billing proxy (cli-chat-proxy.grok.com), which only accepts
+// a grok.com login session, not the API key the conversation uses. Reading
+// another app's credential store would be unsafe, so /usage reports xAI as
+// unsupported and points at the web page instead.
+//
+// The opencode and commandcode routes are undocumented (the CLI uses them; the
+// public docs do not list them), so a failure here is reported as "unavailable"
+// and never blocks a turn.
 
 import (
 	"context"
@@ -37,7 +37,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -59,7 +58,7 @@ type UsageRequest struct {
 // decide whether to try before it builds a credential.
 func UsageSupported(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "opencode-go", "commandcode", "deepseek", "xai":
+	case "opencode-go", "commandcode", "deepseek":
 		return true
 	}
 	return false
@@ -80,19 +79,27 @@ func FetchUsage(ctx context.Context, req UsageRequest) (string, error) {
 		return fetchCommandCodeUsage(ctx, req)
 	case "deepseek":
 		return fetchDeepSeekUsage(ctx, req)
-	case "xai":
-		return fetchXAIUsage(ctx, req)
 	default:
 		return "", fmt.Errorf("%s: %w", req.Provider, ErrUsageUnsupported)
 	}
 }
 
+// xaiUsageURL is the web page that shows the Grok/X subscription pool and its
+// reset time. /usage cannot read it with an API key, so xAI answers with this
+// pointer instead of a request.
+const xaiUsageURL = "https://grok.com/dashboard/usage"
+
 // UsageHint is the explanation printed for a provider without an endpoint. It
-// names what is supported and why a relay cannot answer the question.
+// names what is supported, why a relay cannot answer the question, and for xAI
+// points at the web page that shows the subscription pool.
 func UsageHint(providerName string) string {
+	if strings.EqualFold(strings.TrimSpace(providerName), "xai") {
+		return "usage: xai exposes no quota endpoint that accepts an API key.\n" +
+			"  the subscription pool and reset time are on the web: " + xaiUsageURL
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "usage: %s exposes no quota endpoint.\n", providerName)
-	b.WriteString("  supported here: opencode-go, commandcode, deepseek, xai\n")
+	b.WriteString("  supported here: opencode-go, commandcode, deepseek\n")
 	b.WriteString("  a relay (sub2api and friends) shows its own wallet balance in its console;")
 	b.WriteString(" it does not carry the upstream subscription's remaining quota.")
 	return b.String()
@@ -113,12 +120,6 @@ var usageClientFor = func(name, base string) *http.Client {
 
 // getJSON fetches url with a bearer token and decodes the body into out.
 func getJSON(ctx context.Context, client *http.Client, url, key string, out any) error {
-	return getJSONExtra(ctx, client, url, key, nil, out)
-}
-
-// getJSONExtra is getJSON with extra request headers (xAI's billing proxy
-// wants X-XAI-Token-Auth alongside the bearer token).
-func getJSONExtra(ctx context.Context, client *http.Client, url, key string, extra map[string]string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -126,11 +127,6 @@ func getJSONExtra(ctx context.Context, client *http.Client, url, key string, ext
 	req.Header.Set("Accept", "application/json")
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	for k, v := range extra {
-		if v != "" {
-			req.Header.Set(k, v)
-		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -337,138 +333,6 @@ func fetchDeepSeekUsage(ctx context.Context, req UsageRequest) (string, error) {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
-}
-
-const xaiBillingOrigin = "https://cli-chat-proxy.grok.com"
-const xaiBillingURL = xaiBillingOrigin + "/v1/billing?format=credits"
-
-// xaiCredits is the Grok CLI billing-proxy payload
-// (GET /v1/billing?format=credits).
-type xaiCredits struct {
-	Config           xaiCreditsConfig `json:"config"`
-	SubscriptionTier string           `json:"subscriptionTier"`
-}
-
-type xaiCreditsConfig struct {
-	CreditUsagePercent *float64  `json:"creditUsagePercent"`
-	CurrentPeriod      xaiPeriod `json:"currentPeriod"`
-	PrepaidBalance     xaiAmount `json:"prepaidBalance"`
-	OnDemandCap        xaiAmount `json:"onDemandCap"`
-	OnDemandUsed       xaiAmount `json:"onDemandUsed"`
-	MonthlyLimit       xaiAmount `json:"monthlyLimit"`
-	Used               xaiAmount `json:"used"`
-	BillingPeriodEnd   string    `json:"billingPeriodEnd"`
-}
-
-type xaiPeriod struct {
-	Type  string `json:"type"`
-	Start string `json:"start"`
-	End   string `json:"end"`
-}
-
-// xaiAmount is a USD-cents value. The proxy sends {"val": "1250"} or
-// {"val": 1250}; both mean $12.50.
-type xaiAmount struct {
-	Val json.RawMessage `json:"val"`
-}
-
-func (a xaiAmount) dollars() (float64, bool) {
-	if len(a.Val) == 0 || string(a.Val) == "null" {
-		return 0, false
-	}
-	var s string
-	if err := json.Unmarshal(a.Val, &s); err == nil {
-		f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err != nil {
-			return 0, false
-		}
-		if f < 0 {
-			f = -f
-		}
-		return f / 100, true
-	}
-	var f float64
-	if err := json.Unmarshal(a.Val, &f); err != nil {
-		return 0, false
-	}
-	if f < 0 {
-		f = -f
-	}
-	return f / 100, true
-}
-
-func fetchXAIUsage(ctx context.Context, req UsageRequest) (string, error) {
-	client := usageClientFor(req.Provider, xaiBillingOrigin+"/v1")
-	var payload xaiCredits
-	if err := getJSONExtra(ctx, client, xaiBillingURL, req.APIKey, map[string]string{
-		"X-XAI-Token-Auth": "xai-grok-cli",
-	}, &payload); err != nil {
-		return "", err
-	}
-	cfg := payload.Config
-	var b strings.Builder
-	b.WriteString("usage · xai")
-	if tier := strings.TrimSpace(payload.SubscriptionTier); tier != "" {
-		fmt.Fprintf(&b, " (%s)", tier)
-	}
-	b.WriteString("\n")
-	wrote := false
-	if cfg.CreditUsagePercent != nil {
-		label := xaiPeriodLabel(cfg.CurrentPeriod.Type)
-		reset := parseXAITime(cfg.CurrentPeriod.End)
-		fmt.Fprintf(&b, "  %-8s %3.0f%%   %s\n", label, *cfg.CreditUsagePercent, resetsIn(req.Now, reset))
-		wrote = true
-	}
-	if cap, ok := cfg.MonthlyLimit.dollars(); ok && cap > 0 {
-		used, _ := cfg.Used.dollars()
-		pct := used / cap * 100
-		reset := parseXAITime(cfg.BillingPeriodEnd)
-		fmt.Fprintf(&b, "  %-8s $%.2f / $%.2f  (%.1f%%)   %s\n", "monthly", used, cap, pct, resetsIn(req.Now, reset))
-		wrote = true
-	}
-	if d, ok := cfg.PrepaidBalance.dollars(); ok && d > 0 {
-		fmt.Fprintf(&b, "  prepaid  $%.2f\n", d)
-		wrote = true
-	}
-	if cap, ok := cfg.OnDemandCap.dollars(); ok && cap > 0 {
-		used, _ := cfg.OnDemandUsed.dollars()
-		fmt.Fprintf(&b, "  on-demand $%.2f / $%.2f\n", used, cap)
-		wrote = true
-	}
-	if !wrote {
-		return "", fmt.Errorf("%s: unexpected response: no quota fields", xaiBillingURL)
-	}
-	return strings.TrimRight(b.String(), "\n"), nil
-}
-
-func xaiPeriodLabel(periodType string) string {
-	u := strings.ToUpper(periodType)
-	switch {
-	case strings.Contains(u, "WEEK"):
-		return "weekly"
-	case strings.Contains(u, "MONTH"):
-		return "monthly"
-	case strings.Contains(u, "DAY"):
-		return "daily"
-	case periodType == "":
-		return "weekly"
-	default:
-		return "period"
-	}
-}
-
-func parseXAITime(s string) time.Time {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return time.Time{}
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t
-	}
-	return time.Time{}
 }
 
 // resetsIn renders a reset time relative to now, in the compact form the rest of
