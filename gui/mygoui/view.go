@@ -350,7 +350,7 @@ func (a *App) navigationRail(c *ui.Context) {
 			a.sidebarClosed = !a.sidebarClosed
 		}
 		ui.Spacer(c)
-		if subtleButton(c, "Mgr").Tooltip("Workspace manager dashboard").Clicked() {
+		if compactIconButton(c, "manager", managerIcon, "Manager", "Workspace manager dashboard").Clicked() {
 			a.managerDashboard.open = true
 			a.refreshManagerDashboard()
 		}

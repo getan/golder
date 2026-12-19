@@ -211,6 +211,9 @@ interactive REPL/TUI.
   the explicit idle footer and Ctrl+O external open.
 
 ### GUI
+- Replace the navigation rail's clipped text `Mgr` entry (which rendered as an
+  off-center ellipsis) with a 30×30 icon button using a new dashboard-grid
+  manager icon, so it aligns with the archive, update and settings buttons.
 - Apply precise trackpad scroll as constant-speed pending travel so fast
   flicks never move more than a line per frame, and a small event never drops
   a glide's remaining travel. This uses MyGo v0.10.3, which also applies
