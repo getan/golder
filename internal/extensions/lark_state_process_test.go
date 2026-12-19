@@ -361,7 +361,7 @@ func TestLarkStateLeaseRemainsHeldDuringSlowCancellation(t *testing.T) {
 	second := make(chan agentcore.AgentToolResult, 1)
 	go func() {
 		result, _ := b.Tools()[0].Execute(agentcore.WithExternalToolAuthorization(ctx), "after-slow-cancel", json.RawMessage(`{}`), func(update agentcore.AgentToolResult) {
-			if strings.Contains(agentcore.ContentToText(update.Content), "Waiting for another Lark operation") {
+			if strings.Contains(agentcore.ContentToText(update.Content), "Waiting for another extension operation") {
 				select {
 				case queued <- struct{}{}:
 				default:

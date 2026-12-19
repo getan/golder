@@ -14,6 +14,23 @@ import (
 
 var errStateInUse = errors.New("extension login state is in use by an active operation or an older persistent connection; wait for the operation or disconnect the older connection, without resetting login")
 
+// managedCallScopedStateHelpers are first-party MCP helpers whose stdio
+// subcommand is a thin client of one shared daemon. The daemon owns the login,
+// socket and player, so these helpers do not need a lifetime HOME lock; their
+// operations acquire the state lease only while the per-call helper runs.
+var managedCallScopedStateHelpers = []string{
+	"golder-lark",
+	"golder-bilibili",
+	"golder-bili",
+	"golder-netease",
+	"golder-telegram",
+	"golder-weibo",
+	"golder-x",
+	"golder-xhs",
+	"golder-xueqiu",
+	"golder-feishu",
+}
+
 // The key and lease are host-only; model arguments and extension environment
 // values cannot bypass prepareCommand's state lock.
 type stateLeaseKey struct{}
@@ -23,23 +40,43 @@ type stateOperationLease struct {
 	unlock func()
 }
 
-type larkNotDispatchedError struct{ cause error }
+type stateNotDispatchedError struct{ cause error }
 
-func (e *larkNotDispatchedError) Error() string {
-	return "Lark operation was not dispatched: " + e.cause.Error()
+func (e *stateNotDispatchedError) Error() string {
+	return "extension operation was not dispatched: " + e.cause.Error()
 }
-func (e *larkNotDispatchedError) Unwrap() error { return e.cause }
+func (e *stateNotDispatchedError) Unwrap() error { return e.cause }
 
-func callScopedLarkState(c SourceConfig) bool {
-	return c.Runtime == "" && c.Transport == "stdio" && c.StateDir && c.stateHome != "" &&
-		filepath.Base(expandPath(c.Command)) == executableName("golder-lark")
+func isLarkStateHelper(c SourceConfig) bool {
+	return filepath.Base(expandPath(c.Command)) == executableName("golder-lark")
+}
+
+// callScopedState reports whether the source acquires the persistent-state
+// lease per operation instead of holding it for the MCP child's lifetime.
+// Managed helpers are known daemon-backed; other stdio sources must opt in
+// explicitly with call_scoped_state.
+func callScopedState(c SourceConfig) bool {
+	if c.Runtime != "" || c.Transport != "stdio" || !c.StateDir || c.stateHome == "" {
+		return false
+	}
+	if c.CallScopedState {
+		return true
+	}
+	name := filepath.Base(expandPath(c.Command))
+	for _, helper := range managedCallScopedStateHelpers {
+		if name == executableName(helper) {
+			return true
+		}
+	}
+	return false
 }
 
 // A logical connection owns the reviewed catalog, not an idle child process.
-// Every operation starts its own helper. Verified Lark business calls share a
-// maintenance lease; unknown CLIs/services retain the setup/reset exclusion.
+// Every operation starts its own helper and holds the shared-state lease only
+// for that operation. Lark's audited business calls may share the maintenance
+// lease; other call-scoped helpers run source-exclusive through their daemon.
 // No credentials are copied to per-session HOMEs.
-type larkStateBackend struct {
+type callScopedStateBackend struct {
 	life          context.Context
 	cancel        context.CancelFunc
 	cfg           SourceConfig
@@ -50,21 +87,21 @@ type larkStateBackend struct {
 	concurrentCLI func() bool // host-only eligibility; not an environment/model flag
 }
 
-func newLarkStateBackend(life context.Context, c SourceConfig, cwd string, logs *logBuffer, dirty func(), check func() error) *larkStateBackend {
+func newCallScopedStateBackend(life context.Context, c SourceConfig, cwd string, logs *logBuffer, dirty func(), check func() error) *callScopedStateBackend {
 	life, cancel := context.WithCancel(life)
-	return &larkStateBackend{life: life, cancel: cancel, cfg: c, check: check,
-		concurrentCLI: func() bool { return verifiedConcurrentLarkCLI(c) },
+	return &callScopedStateBackend{life: life, cancel: cancel, cfg: c, check: check,
+		concurrentCLI: func() bool { return isLarkStateHelper(c) && verifiedConcurrentLarkCLI(c) },
 		open: func(ctx, childLife context.Context) (backend, error) {
 			return openBackend(ctx, childLife, c, cwd, logs, dirty, nil)
 		}}
 }
 
-func (b *larkStateBackend) operation(ctx context.Context, plan larkOperationPlan, report func(extension.Progress), run func(context.Context, backend) error) (err error) {
+func (b *callScopedStateBackend) operation(ctx context.Context, plan larkOperationPlan, report func(extension.Progress), run func(context.Context, backend) error) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(b.life, cancel)
 	defer stop()
-	notDispatched := func(err error) error { return &larkNotDispatchedError{cause: err} }
+	notDispatched := func(err error) error { return &stateNotDispatchedError{cause: err} }
 	if err := b.life.Err(); err != nil {
 		return notDispatched(err)
 	}
@@ -80,7 +117,7 @@ func (b *larkStateBackend) operation(ctx context.Context, plan larkOperationPlan
 	path := filepath.Join(filepath.Dir(b.cfg.stateHome), ".lock")
 	if plan.shared && (b.concurrentCLI == nil || !b.concurrentCLI()) {
 		if report != nil {
-			report(extension.Progress{Message: "Lark CLI is not in the verified concurrency set; using source-exclusive execution."})
+			report(extension.Progress{Message: "This helper is not in the verified concurrency set; using source-exclusive execution."})
 		}
 		plan = larkOperationPlan{}
 	}
@@ -167,10 +204,10 @@ func closeLarkStateOperation(inner backend, lease *stateOperationLease, cancel c
 		}
 		cleanup := func() { cancel(); _ = child.Close() }
 		if !finishStateLease(lease, cleanup) {
-			return errors.New("Lark helper is still draining; login state remains exclusively locked against maintenance or conflicting operations until exit. Do not replay an operation whose outcome is unknown")
+			return errors.New("extension helper is still draining; login state remains exclusively locked against maintenance or conflicting operations until exit. Do not replay an operation whose outcome is unknown")
 		}
 		if child.waitErr != nil {
-			return fmt.Errorf("Lark helper did not exit cleanly: %w", child.waitErr)
+			return fmt.Errorf("extension helper did not exit cleanly: %w", child.waitErr)
 		}
 		return nil
 	}
@@ -180,8 +217,12 @@ func closeLarkStateOperation(inner backend, lease *stateOperationLease, cancel c
 	return err
 }
 
-func (b *larkStateBackend) Catalog(ctx context.Context) (cat Catalog, err error) {
-	err = b.operation(ctx, larkOperationPlan{shared: true}, nil, func(ctx context.Context, inner backend) error {
+func (b *callScopedStateBackend) Catalog(ctx context.Context) (cat Catalog, err error) {
+	plan := larkOperationPlan{}
+	if isLarkStateHelper(b.cfg) {
+		plan.shared = true
+	}
+	err = b.operation(ctx, plan, nil, func(ctx context.Context, inner backend) error {
 		var err error
 		cat, err = inner.Catalog(ctx)
 		if err == nil {
@@ -194,11 +235,15 @@ func (b *larkStateBackend) Catalog(ctx context.Context) (cat Catalog, err error)
 	return cat, err
 }
 
-func (b *larkStateBackend) Call(ctx context.Context, call extension.Call, report func(extension.Progress)) (result extension.Result, err error) {
-	err = b.operation(ctx, larkCallPlan(call), report, func(ctx context.Context, inner backend) error {
+func (b *callScopedStateBackend) Call(ctx context.Context, call extension.Call, report func(extension.Progress)) (result extension.Result, err error) {
+	plan := larkOperationPlan{}
+	if isLarkStateHelper(b.cfg) {
+		plan = larkCallPlan(call)
+	}
+	err = b.operation(ctx, plan, report, func(ctx context.Context, inner backend) error {
 		cat, err := inner.Catalog(ctx)
 		if err != nil {
-			return &larkNotDispatchedError{cause: err}
+			return &stateNotDispatchedError{cause: err}
 		}
 		matched := false
 		b.mu.RLock()
@@ -214,7 +259,7 @@ func (b *larkStateBackend) Call(ctx context.Context, call extension.Call, report
 		}
 		b.mu.RUnlock()
 		if !matched {
-			return &larkNotDispatchedError{cause: fmt.Errorf("tool %q changed; refresh the catalog before retrying", call.Tool)}
+			return &stateNotDispatchedError{cause: fmt.Errorf("tool %q changed; refresh the catalog before retrying", call.Tool)}
 		}
 		result, err = inner.Call(ctx, call, report) // exactly once; never replay
 		return err
@@ -222,7 +267,7 @@ func (b *larkStateBackend) Call(ctx context.Context, call extension.Call, report
 	return result, err
 }
 
-func (b *larkStateBackend) GetPrompt(ctx context.Context, name string, args map[string]string) (text string, err error) {
+func (b *callScopedStateBackend) GetPrompt(ctx context.Context, name string, args map[string]string) (text string, err error) {
 	err = b.operation(ctx, larkOperationPlan{}, nil, func(ctx context.Context, inner backend) error {
 		var err error
 		text, err = inner.GetPrompt(ctx, name, args)
@@ -231,7 +276,7 @@ func (b *larkStateBackend) GetPrompt(ctx context.Context, name string, args map[
 	return text, err
 }
 
-func (b *larkStateBackend) ReadResource(ctx context.Context, uri string) (text string, err error) {
+func (b *callScopedStateBackend) ReadResource(ctx context.Context, uri string) (text string, err error) {
 	err = b.operation(ctx, larkOperationPlan{}, nil, func(ctx context.Context, inner backend) error {
 		var err error
 		text, err = inner.ReadResource(ctx, uri)
@@ -240,4 +285,4 @@ func (b *larkStateBackend) ReadResource(ctx context.Context, uri string) (text s
 	return text, err
 }
 
-func (b *larkStateBackend) Close() error { b.cancel(); return nil }
+func (b *callScopedStateBackend) Close() error { b.cancel(); return nil }

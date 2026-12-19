@@ -107,7 +107,7 @@ func concurrentLarkManagers(t *testing.T, ctx context.Context) (*Manager, *Manag
 			t.Fatal(err)
 		}
 		s, _ := m.get(ref)
-		s.conn.(*larkStateBackend).concurrentCLI = func() bool { return true } // native test double only
+		s.conn.(*callScopedStateBackend).concurrentCLI = func() bool { return true } // native test double only
 	}
 	return a, b, ref
 }

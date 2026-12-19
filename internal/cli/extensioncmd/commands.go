@@ -287,13 +287,14 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 	fs.Usage = func() {}
 	var yes, j bool
 	var transport, url, id string
-	var stateDir bool
+	var stateDir, callScopedState bool
 	fs.BoolVar(&yes, "yes", false, "Approve this exact source and launch ceiling")
 	fs.BoolVar(&j, "json", false, "JSON output")
 	fs.StringVar(&transport, "transport", "stdio", "stdio or http")
 	fs.StringVar(&url, "url", "", "MCP endpoint")
 	fs.StringVar(&id, "id", "", "Plugin identifier")
 	fs.BoolVar(&stateDir, "state-dir", false, "give the extension a persistent private HOME under $GOLDER_HOME")
+	fs.BoolVar(&callScopedState, "call-scoped-state", false, "allow a stdio helper with state_dir to run once per tool call instead of holding a lifetime lock")
 	if e := fs.Parse(args); e != nil {
 		if errors.Is(e, pflag.ErrHelp) {
 			fmt.Fprintf(out, "Usage: golder %s <action> [id] [flags]\n", kind)
@@ -307,6 +308,7 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 					fmt.Fprintln(out, "  add <id> --transport stdio -- <program> [args...]")
 					fmt.Fprintln(out, "  add <id> --transport http --url <url>")
 					fmt.Fprintln(out, "  add <id> --transport stdio --state-dir -- <program> [args...]   persistent HOME for daemons that keep a login or socket")
+					fmt.Fprintln(out, "  add <id> --transport stdio --state-dir --call-scoped-state -- <program> [args...]   stateless helper proxying to a shared daemon")
 					fmt.Fprintln(out, "  update-helper lark --yes   install the matching golder-lark and require review")
 				} else {
 					fmt.Fprintln(out, "  add <manifest-or-executable> [--id <id>]")
@@ -334,6 +336,7 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 			c.Transport = transport
 			c.URL = url
 			c.StateDir = stateDir
+			c.CallScopedState = callScopedState
 			if transport == "stdio" {
 				if len(pos) < 3 {
 					return fail(errors.New("stdio requires -- <program> [args...]"))
@@ -343,6 +346,9 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 			}
 			if c.StateDir && transport != "stdio" {
 				return fail(errors.New("state_dir requires a local stdio process"))
+			}
+			if c.CallScopedState && (!c.StateDir || transport != "stdio") {
+				return fail(errors.New("call_scoped_state requires state_dir with a local stdio process"))
 			}
 		} else if kind == "plugin" {
 			p, e := filepath.Abs(pos[1])

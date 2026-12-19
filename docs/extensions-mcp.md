@@ -180,7 +180,7 @@ golder extensions list|doctor [--json]
 golder plugin list|inspect|tools|logs|enable|disable|remove|test <id>
 golder plugin add <manifest-or-executable> [--id <id>]
 golder mcp list|inspect|tools|logs|enable|disable|remove|test <id>
-golder mcp add <id> --transport stdio -- <program> [args...]
+golder mcp add <id> --transport stdio [--state-dir [--call-scoped-state]] -- <program> [args...]
 golder mcp add <id> --transport http --url <url>
 ```
 

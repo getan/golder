@@ -22,9 +22,9 @@ import (
 
 const larkParallelLimit = 4
 
-// Setup may own source.mu for an operator authorization flow. A business call
-// waiting on that ownership must still honor its own cancellation budget.
-func lockLarkSource(ctx context.Context, s *source) error {
+// Setup may own source.mu for an operator authorization flow. A call-scoped
+// operation waiting on that ownership must still honor its cancellation budget.
+func lockCallScopedSource(ctx context.Context, s *source) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -181,10 +181,10 @@ func larkCallPlan(c extension.Call) larkOperationPlan {
 	return p
 }
 
-// larkStateLockBusy reports whether the shared login-state lock for home is
+// callScopedStateLockBusy reports whether the shared state lock for home is
 // held right now. acquireLarkLease takes this lock first for every operation,
 // so a held lock means an operation is running in this or another process.
-func larkStateLockBusy(home string) bool {
+func callScopedStateLockBusy(home string) bool {
 	if home == "" {
 		return false
 	}
@@ -209,7 +209,7 @@ func acquireLarkLease(ctx context.Context, home string, p larkOperationPlan, rep
 		unlock, err := stateLockMode(nil, path, shared)
 		if errors.Is(err, errStateInUse) {
 			if report != nil {
-				report(extension.Progress{Message: "Waiting for another Lark operation (maintenance or resource conflict)…"})
+				report(extension.Progress{Message: "Waiting for another extension operation (maintenance or resource conflict)…"})
 			}
 			unlock, err = stateLockMode(ctx, path, shared)
 		}
@@ -246,7 +246,7 @@ func acquireLarkLease(ctx context.Context, home string, p larkOperationPlan, rep
 			}
 		}
 		if !announced && report != nil {
-			report(extension.Progress{Message: "Waiting for a free Lark concurrency slot…"})
+			report(extension.Progress{Message: "Waiting for a free extension concurrency slot…"})
 			announced = true
 		}
 		timer := time.NewTimer(25 * time.Millisecond)

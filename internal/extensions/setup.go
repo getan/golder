@@ -21,7 +21,7 @@ func (m *Manager) Setup(ctx context.Context, ref SourceRef, show func(setupevent
 	return m.SetupVariant(ctx, ref, "", show)
 }
 
-// maintenanceSource returns source.mu held. For call-scoped Lark, acquire
+// maintenanceSource returns source.mu held. For call-scoped helpers, acquire
 // maintenance exclusion BEFORE disconnecting: a refused setup/reset must not
 // cancel another conversation's active business request.
 func (m *Manager) maintenanceSource(ref SourceRef) (*source, *stateOperationLease, error) {
@@ -29,7 +29,7 @@ func (m *Manager) maintenanceSource(ref SourceRef) (*source, *stateOperationLeas
 	if err != nil {
 		return nil, nil, err
 	}
-	if !callScopedLarkState(s.cfg) {
+	if !callScopedState(s.cfg) {
 		if err := m.Disconnect(ref); err != nil {
 			return nil, nil, err
 		}

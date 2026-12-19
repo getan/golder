@@ -50,6 +50,7 @@ type SourceConfig struct {
 	CallTimeout     string              `toml:"call_timeout,omitempty" json:"call_timeout,omitempty"`
 	Network         bool                `toml:"network,omitempty" json:"network,omitempty"`
 	StateDir        bool                `toml:"state_dir,omitempty" json:"state_dir,omitempty"`
+	CallScopedState bool                `toml:"call_scoped_state,omitempty" json:"call_scoped_state,omitempty"`
 	Setup           []string            `toml:"setup,omitempty" json:"setup,omitempty"`
 	SetupVariants   map[string][]string `toml:"setup_variants,omitempty" json:"setup_variants,omitempty"`
 	SetupOrigins    []string            `toml:"setup_origins,omitempty" json:"setup_origins,omitempty"`

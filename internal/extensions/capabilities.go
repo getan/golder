@@ -14,6 +14,9 @@ func validateLocalCapabilities(c SourceConfig) error {
 	if c.Transport == "http" && (c.StateDir || len(c.Setup)+len(c.SetupVariants)+len(c.Executables)+len(c.SetupOrigins) > 0) {
 		return errors.New("state_dir, setup and executables require a local process")
 	}
+	if c.CallScopedState && (c.Runtime != "" || c.Transport != "stdio" || !c.StateDir) {
+		return errors.New("call_scoped_state requires a local stdio process with state_dir")
+	}
 	for _, p := range append(append([]string{}, c.Executables...), c.Skills) {
 		if p != "" && !filepath.IsAbs(expandPath(p)) {
 			return errors.New("executables and skills must use absolute paths")

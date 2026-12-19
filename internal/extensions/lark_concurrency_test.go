@@ -153,8 +153,8 @@ func TestLarkStateBackendActuallyOverlapsWithinAndAcrossBackends(t *testing.T) {
 			}
 		}, close: func() error { active.Add(-1); return nil }}, nil
 	}
-	a, b := larkStateTestBackend(t, open), larkStateTestBackend(t, open)
-	for _, backend := range []*larkStateBackend{a, b} {
+	a, b := callScopedStateTestBackend(t, open), callScopedStateTestBackend(t, open)
+	for _, backend := range []*callScopedStateBackend{a, b} {
 		backend.concurrentCLI = func() bool { return true } // test-only native fixture
 		if _, err := backend.Catalog(ctx); err != nil {
 			t.Fatal(err)
@@ -162,7 +162,7 @@ func TestLarkStateBackendActuallyOverlapsWithinAndAcrossBackends(t *testing.T) {
 	}
 	done := make(chan error, 5)
 	for i := range 5 {
-		backend := []*larkStateBackend{a, b}[i%2]
+		backend := []*callScopedStateBackend{a, b}[i%2]
 		go func() {
 			id := fmt.Sprintf("doc%d", i)
 			_, err := backend.Call(ctx, extension.Call{ID: id, Tool: "doc_read", Arguments: json.RawMessage(fmt.Sprintf(`{"options":{"doc":%q}}`, id))}, nil)

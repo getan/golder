@@ -471,7 +471,7 @@ func (m *Manager) connectLockedWithOAuth(ctx context.Context, s *source, oauth a
 	s.life = life
 	s.interrupt.Store(&cancel)
 	defaultInitTimeout := 15 * time.Second
-	if callScopedLarkState(s.cfg) {
+	if callScopedState(s.cfg) {
 		// Waiting for a state lease is not a stalled MCP handshake. The helper
 		// handshake gets its own startup budget after the lease is acquired.
 		defaultInitTimeout = timeout(s.cfg.CallTimeout, 120*time.Second)
@@ -483,8 +483,8 @@ func (m *Manager) connectLockedWithOAuth(ctx context.Context, s *source, oauth a
 	initCtx, stop := context.WithTimeout(ctx, initTimeout)
 	defer stop()
 	var b backend
-	if callScopedLarkState(s.cfg) {
-		b = newLarkStateBackend(life, s.cfg, m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, func() error {
+	if callScopedState(s.cfg) {
+		b = newCallScopedStateBackend(life, s.cfg, m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, func() error {
 			if err := life.Err(); err != nil {
 				return err
 			}
@@ -539,7 +539,7 @@ func (m *Manager) connectLockedWithOAuth(ctx context.Context, s *source, oauth a
 	s.conn = b
 	s.catalog = cat
 	s.state = "ready"
-	if s.cfg.Runtime == "cli" || callScopedLarkState(s.cfg) {
+	if s.cfg.Runtime == "cli" || callScopedState(s.cfg) {
 		s.state = "on demand"
 	}
 	s.clearFailure()
@@ -827,10 +827,10 @@ func (m *Manager) RefreshLiveState() {
 	}
 	m.mu.RUnlock()
 	for _, s := range sources {
-		if !callScopedLarkState(s.cfg) {
+		if !callScopedState(s.cfg) {
 			continue
 		}
-		busy := larkStateLockBusy(s.cfg.stateHome)
+		busy := callScopedStateLockBusy(s.cfg.stateHome)
 		if !s.mu.TryLock() {
 			// An operation owns the source right now; its own transitions will
 			// publish what it is doing.

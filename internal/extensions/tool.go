@@ -116,9 +116,9 @@ func (t *tool) Execute(ctx context.Context, id string, args json.RawMessage, upd
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout(s.cfg.CallTimeout, 120*time.Second))
 	defer cancel()
-	if callScopedLarkState(s.cfg) {
-		if err := lockLarkSource(ctx, s); err != nil {
-			return fail("Lark operation was not dispatched: " + err.Error())
+	if callScopedState(s.cfg) {
+		if err := lockCallScopedSource(ctx, s); err != nil {
+			return fail("extension operation was not dispatched: " + err.Error())
 		}
 	} else {
 		s.mu.Lock()
@@ -164,7 +164,7 @@ func (t *tool) Execute(ctx context.Context, id string, args json.RawMessage, upd
 		update(agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(s.logs.Clean(p.Message, 1024))}})
 	}
 	conn := s.conn
-	_, callScoped := conn.(*larkStateBackend)
+	_, callScoped := conn.(*callScopedStateBackend)
 	var r extension.Result
 	func() {
 		if callScoped {
@@ -178,7 +178,7 @@ func (t *tool) Execute(ctx context.Context, id string, args json.RawMessage, upd
 			PolicyApproved:    requirePolicy && agentcore.PolicyApprovedFor(ctx, id, t.name, args)}, report)
 	}()
 	if e != nil {
-		var notDispatched *larkNotDispatchedError
+		var notDispatched *stateNotDispatchedError
 		if errors.As(e, &notDispatched) {
 			return fail(e.Error()) // queued cancellation/schema changes are not unknown writes
 		}

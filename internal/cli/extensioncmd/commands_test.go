@@ -86,6 +86,28 @@ func TestMCPAddStateDirPersistsForDaemonExtensions(t *testing.T) {
 	}
 }
 
+func TestMCPAddCallScopedStateRequiresStateDirAndPersists(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	var out, errs bytes.Buffer
+	if code := Run("mcp", []string{"add", "shared", "--transport", "stdio", "--state-dir", "--call-scoped-state", "--", "/definitely/missing/shared", "mcp"}, strings.NewReader(""), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	c, err := extensions.LoadConfig(extensions.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.MCP.Servers["shared"]
+	if !got.StateDir || !got.CallScopedState {
+		t.Fatalf("call_scoped_state was not saved with state_dir: %+v", got)
+	}
+
+	out.Reset()
+	errs.Reset()
+	if code := Run("mcp", []string{"add", "bad", "--transport", "stdio", "--call-scoped-state", "--", "/definitely/missing/bad", "mcp"}, strings.NewReader(""), &out, &errs); code == 0 {
+		t.Fatal("call_scoped_state accepted without state_dir")
+	}
+}
+
 func TestExtensionsListLeavesSkillsToSkills(t *testing.T) {
 	t.Setenv("GOLDER_HOME", t.TempDir())
 	m, err := extensions.New(extensions.Options{})

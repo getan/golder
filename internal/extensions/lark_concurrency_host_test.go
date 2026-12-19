@@ -105,7 +105,7 @@ func TestLarkSourceOwnershipWaitIsCancellable(t *testing.T) {
 	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()
-	if err := lockLarkSource(ctx, s); !errors.Is(err, context.DeadlineExceeded) {
+	if err := lockCallScopedSource(ctx, s); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("authorization ownership wait ignored cancellation: %v", err)
 	}
 }
