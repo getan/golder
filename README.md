@@ -4,7 +4,7 @@
 >
 > **Shared usage quota:** The keys draw from a shared quota and are mainly for supporters to try OpenCode Go. As a solo developer, I can’t guarantee a smooth experience for heavy users. Thanks for understanding.
 
-**English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras) | [LINUX DO Community](https://linux.do/)
+**English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
@@ -300,6 +300,7 @@ Full flag list: `golder --help`.
 - Have a feature idea? [Start a feature request](https://github.com/getan/golder/issues/new?template=feature_request.yml).
 - Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md) and [good first issues](https://github.com/getan/golder/labels/good%20first%20issue).
 - Questions or usage ideas? Join [GitHub Discussions](https://github.com/getan/golder/discussions).
+- Want to discuss Golder in Chinese? Visit the [LINUX DO community](https://linux.do/).
 
 ## License
 

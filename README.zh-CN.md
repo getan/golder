@@ -4,7 +4,7 @@
 >
 > **额度共享：** 赠送的 Key 使用共享额度，主要供支持者体验 OpenCode Go。个人开发不易，无法保证重度使用的体验，感谢理解。
 
-[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras) | [LINUX DO 社区](https://linux.do/)
+[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
@@ -300,6 +300,7 @@ golder host-compat status     # 当前宿主与缺失项
 - 有功能建议？[提交 Feature Request](https://github.com/getan/golder/issues/new?template=feature_request.yml)。
 - 想参与开发？先看[贡献指南](CONTRIBUTING.md)和 [good first issues](https://github.com/getan/golder/labels/good%20first%20issue)。
 - 有问题或想分享用法？加入 [GitHub Discussions](https://github.com/getan/golder/discussions)。
+- 想在中文社区交流 Golder？欢迎来到 [LINUX DO 社区](https://linux.do/)。
 
 ## 许可证
 
