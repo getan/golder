@@ -81,6 +81,38 @@ golder workspace
 
 `Ctrl+b d` 脱离客户端；再次在项目目录运行 `golder workspace` 即可接回。每个命名会话都有自己的 daemon 和 pane。
 
+## 扩展、应用与插件生态
+
+<table>
+  <tr>
+    <td width="100%" valign="top">
+      <img src="docs/assets/golder-workspace-masked.png" width="100%" alt="四个 golder-extras 应用并排运行在同一个 golder workspace：X 推荐流、网易云音乐、雪球和哔哩哔哩">
+    </td>
+  </tr>
+  <tr>
+    <td><sub><b>插件生态实景</b><br>X 推荐流、网易云音乐、雪球与哔哩哔哩作为普通 MCP 来源，并排跑在同一个 <code>golder workspace</code>。</sub></td>
+  </tr>
+</table>
+
+**第一方 helper**（MCP stdio 可执行程序，随 Golder 校验并发布）：
+
+| Helper | 能力 |
+|---|---|
+| [`golder-lark`](extension/plugins/lark/README.md) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
+| [`golder-docx`](extension/plugins/docx/README.md) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化。 |
+
+**第三方应用**都在 [`golder-extras`](https://github.com/getan/golder-extras)。每个程序首先是一个正常的终端应用（自带 daemon、TUI 和 MCP adapter），用 `<app> connect` 即可作为普通 MCP 来源注册进 Golder；来源信任和审批照常生效。`golder-extras` 里的程序不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装。
+
+| 应用 | 是什么 |
+|---|---|
+| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | 终端哔哩哔哩查看器：热门、搜索、终端内播放 |
+| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | 网易云音乐播放器：我喜欢的音乐、漫游、搜索、歌单与播放队列 |
+| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram 客户端：聊天、联系人、搜索、图片/语音/文件，发送需审批 |
+| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | 微博阅读器：首页推荐、热搜，游客会话或扫码登录 |
+| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | 雪球客户端：行情、信息流与扫码登录 |
+
+更多扩展说明：[扩展指南](docs/extensions-usage.md) 与 [第一方扩展包](extension/plugins/README.md)。
+
 ## 产品展示
 
 <table>
@@ -108,28 +140,7 @@ golder workspace
 - **原生 Android App。** Kotlin/Compose 通过 JNI 在 App 进程内运行共享 Go Agent：项目、文件与 Git、会话和审批都在手机上，并增加 Keystore 凭据、后台保活、结构化 Git、GitHub Actions APK 构建/下载、**Install APK** 操作和 `android_use` 应用控制。详见 [Android JNI](docs/android-jni.md) 与 [AndroidUse](docs/android-use.md)。
 - **agent / shell / 浏览器同屏的终端工作区。** `golder workspace` 一个面板里跑 agent、shell 和浏览器，焦点即输入，支持预设（`debug-fullstack`、`data-analysis`、`review`）和 `snapshot` 把多 pane 上下文一次交给模型；`Ctrl+b d` 脱离后 daemon 继续运行，命名会话各有独立 daemon。在 [tuios](https://github.com/Gaurav-Gosain/tuios) / [herdr](https://github.com/herdrdev/herdr) 里也可以通过 `golder host-compat install` 上报状态到 rail/Inbox。
 - **Manager 模式。** `golder manager` 打开 Manager 会话与 TUI，作为 workspace 控制面：评审 worker 的证据、给出建议或要求修改、派发任务、跟踪进度，并强制同一仓库只有一个写租约。worker 就是 `golder workspace` 里的 agent pane；桌面 GUI 的 `Mgr` 面板提供只读快照。
-- **扩展与开箱即用的应用生态。** `/extensions` 统一管理声明式 CLI 工具、MCP 服务、旧 RPC 插件与 Skills，仍走同一审批门。第一方 helper 覆盖飞书/Lark + Meegle 与 Word 文档；第三方 [`golder-extras`](https://github.com/getan/golder-extras) 提供 Telegram、网易云音乐、哔哩哔哩、微博和雪球客户端（见下）。
-
-## 扩展、应用与插件生态
-
-**第一方 helper**（MCP stdio 可执行程序，随 Golder 校验并发布）：
-
-| Helper | 能力 |
-|---|---|
-| [`golder-lark`](extension/plugins/lark/README.md) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
-| [`golder-docx`](extension/plugins/docx/README.md) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化。 |
-
-**第三方应用**都在 [`golder-extras`](https://github.com/getan/golder-extras)。每个程序首先是一个正常的终端应用（自带 daemon、TUI 和 MCP adapter），用 `<app> connect` 即可作为普通 MCP 来源注册进 Golder；来源信任和审批照常生效。`golder-extras` 里的程序不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装。
-
-| 应用 | 是什么 |
-|---|---|
-| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | 终端哔哩哔哩查看器：热门、搜索、终端内播放 |
-| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | 网易云音乐播放器：我喜欢的音乐、漫游、搜索、歌单与播放队列 |
-| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram 客户端：聊天、联系人、搜索、图片/语音/文件，发送需审批 |
-| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | 微博阅读器：首页推荐、热搜，游客会话或扫码登录 |
-| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | 雪球客户端：行情、信息流与扫码登录 |
-
-更多扩展说明：[扩展指南](docs/extensions-usage.md) 与 [第一方扩展包](extension/plugins/README.md)。
+- **扩展与开箱即用的应用生态。** `/extensions` 统一管理声明式 CLI 工具、MCP 服务、旧 RPC 插件与 Skills，仍走同一审批门。第一方 helper 覆盖飞书/Lark + Meegle 与 Word 文档；第三方 [`golder-extras`](https://github.com/getan/golder-extras) 提供 Telegram、网易云音乐、哔哩哔哩、微博和雪球客户端。
 
 ## Manager 模式
 
