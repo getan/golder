@@ -4,7 +4,7 @@
 >
 > **Shared usage quota:** The keys draw from a shared quota and are mainly for supporters to try OpenCode Go. As a solo developer, I can’t guarantee a smooth experience for heavy users. Thanks for understanding.
 
-**English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras)
+**English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras) | [LINUX DO Community](https://linux.do/)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)

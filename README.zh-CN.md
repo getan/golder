@@ -4,7 +4,7 @@
 >
 > **额度共享：** 赠送的 Key 使用共享额度，主要供支持者体验 OpenCode Go。个人开发不易，无法保证重度使用的体验，感谢理解。
 
-[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras)
+[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras) | [LINUX DO 社区](https://linux.do/)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
