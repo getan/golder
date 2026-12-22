@@ -114,8 +114,8 @@ func newSlashRegistry(opts Options, live *cli.LiveConfig) *runtime.SlashRegistry
 		fmt.Fprintf(os.Stderr, "golder: slash-commands: %v\n", err)
 	}
 	reg.AddBuiltin(runtime.SlashCommand{
-		Name: "bg", Description: "view scheduled background reminders", Category: runtime.CategorySession,
-		Action: func(string) string { return "Use /bg to view scheduled reminders." },
+		Name: "bg", Description: "view background shells and scheduled reminders", Category: runtime.CategorySession,
+		Action: func(string) string { return "Use /bg to view background shells and scheduled reminders." },
 	})
 	registerUpdateCommand(reg)
 	return reg

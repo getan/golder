@@ -1121,11 +1121,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if end, ok := msg.(toolEndMsg); ok && (end.name == "schedule_create" || end.name == "schedule_delete") {
 		model.relayout()
 	}
-	// The runtime can deliver a reminder between UI events, without a separate
-	// schedule tool call. Keep the collapsed indicator's reserved row in sync.
-	if !model.background.open && !model.approval.active && model.height >= 8 && model.session != nil && model.session.schedule != nil {
-		_, pending := model.session.schedule.NextFire()
-		if pending != (model.backgroundRows > 0) {
+	// Background shells can start or exit without a dedicated UI message, and
+	// the runtime can deliver a reminder between UI events. Reconcile the
+	// reserved rows whenever the panel's rendered height changes, including the
+	// collapsed summary.
+	if !model.approval.active && model.width > 0 && model.height >= 8 {
+		if len(model.backgroundLines(model.width)) != model.backgroundRows {
 			model.relayout()
 		}
 	}

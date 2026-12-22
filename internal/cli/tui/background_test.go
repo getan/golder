@@ -1,13 +1,20 @@
 package tui
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/execsess"
 )
 
 func TestBackgroundPanelReminders(t *testing.T) {
@@ -135,5 +142,150 @@ func TestBackgroundPanelRelayoutAfterDelivery(t *testing.T) {
 	m = apply(t, m, struct{}{})
 	if m.backgroundRows != 0 {
 		t.Fatal("delivery did not reclaim the summary row")
+	}
+}
+
+func TestBackgroundPanelShellSessions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("background shell test uses bash")
+	}
+	mgr := execsess.NewManager()
+	flag := filepath.Join(t.TempDir(), "release")
+	command := fmt.Sprintf("echo shell-hello; while [ ! -e %q ]; do sleep 0.05; done", flag)
+	running, err := mgr.Start(execsess.StartRequest{
+		Command: command,
+		Argv:    []string{"bash", "-c", command},
+	})
+	if err != nil {
+		t.Fatalf("start running shell: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(flag, []byte("1"), 0o600)
+		running.Wait(context.Background(), 5*time.Second, execsess.WaitExit)
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(running.TailOutput(4096), "shell-hello") {
+		if time.Now().After(deadline) {
+			t.Fatal("running shell produced no output")
+		}
+		running.Wait(context.Background(), 50*time.Millisecond, execsess.WaitOutput)
+	}
+	exited, err := mgr.Start(execsess.StartRequest{
+		Command: "exit 7",
+		Argv:    []string{"bash", "-c", "exit 7"},
+	})
+	if err != nil {
+		t.Fatalf("start exited shell: %v", err)
+	}
+	if !exited.Wait(context.Background(), 5*time.Second, execsess.WaitExit) {
+		t.Fatal("exited shell did not exit")
+	}
+	now := time.Now()
+	s := agenttool.NewSchedule()
+	s.Now = func() time.Time { return now }
+	at := now.Add(time.Hour)
+	if _, err := s.Create("scheduled work", &at, 0); err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(Options{
+		NoAnimations:      true,
+		NoPromptTemplates: true,
+		Tools:             []agentcore.AgentTool{&agenttool.BashTool{Sessions: mgr}},
+	})
+	m = apply(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.session = &runSession{schedule: s}
+	m.relayout()
+	text := ansi.Strip(strings.Join(m.backgroundLines(80), "\n"))
+	if !strings.Contains(text, "1 shell running") || !strings.Contains(text, "1 scheduled") {
+		t.Fatalf("collapsed summary = %q", text)
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyF8})
+	text = ansi.Strip(strings.Join(m.backgroundLines(80), "\n"))
+	for _, want := range []string{running.ID, "running", "echo shell-hello", "sched-1", "scheduled work", exited.ID, "exited 7", "exit 7"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("panel list missing %q:\n%s", want, text)
+		}
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	text = ansi.Strip(strings.Join(m.backgroundLines(80), "\n"))
+	if !strings.Contains(text, "command:") || !strings.Contains(text, "echo shell-hello") {
+		t.Fatalf("shell detail missing command:\n%s", text)
+	}
+	for i := 0; i < 10; i++ {
+		m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	text = ansi.Strip(strings.Join(m.backgroundLines(80), "\n"))
+	if !strings.Contains(text, "output:") || !strings.Contains(text, "shell-hello") {
+		t.Fatalf("shell detail missing output tail:\n%s", text)
+	}
+	if got := running.ReadNew(); !strings.Contains(got, "shell-hello") {
+		t.Fatalf("viewing background detail consumed output: %q", got)
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.background.detail || !m.background.open {
+		t.Fatal("Esc should return to the unified list")
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	text = ansi.Strip(strings.Join(m.backgroundLines(80), "\n"))
+	if !strings.Contains(text, "sched-1") || !strings.Contains(text, "scheduled work") {
+		t.Fatalf("reminder detail after shell selection:\n%s", text)
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if m.background.open || m.quitting {
+		t.Fatal("Ctrl+C in background panel should close it without quitting")
+	}
+	if len(mgr.List()) != 2 || len(s.List()) != 1 {
+		t.Fatal("viewing background tasks changed tracked state")
+	}
+	if err := os.WriteFile(flag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !running.Wait(context.Background(), 5*time.Second, execsess.WaitExit) {
+		t.Fatal("running shell did not exit after release")
+	}
+}
+
+func TestBackgroundPanelShellRelayout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("background shell test uses bash")
+	}
+	mgr := execsess.NewManager()
+	flag := filepath.Join(t.TempDir(), "release")
+	command := fmt.Sprintf("while [ ! -e %q ]; do sleep 0.05; done", flag)
+	m := NewModel(Options{
+		NoAnimations:      true,
+		NoPromptTemplates: true,
+		Tools:             []agentcore.AgentTool{&agenttool.BashTool{Sessions: mgr}},
+	})
+	m = apply(t, m, tea.WindowSizeMsg{Width: 80, Height: 20})
+	m.relayout()
+	if m.backgroundRows != 0 {
+		t.Fatalf("empty background reserved %d rows", m.backgroundRows)
+	}
+	run, err := mgr.Start(execsess.StartRequest{
+		Command: command,
+		Argv:    []string{"bash", "-c", command},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(flag, []byte("1"), 0o600)
+		run.Wait(context.Background(), 5*time.Second, execsess.WaitExit)
+	})
+	m = apply(t, m, struct{}{})
+	if m.backgroundRows != 1 {
+		t.Fatalf("running shell reserved %d rows, want 1", m.backgroundRows)
+	}
+	if err := os.WriteFile(flag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !run.Wait(context.Background(), 5*time.Second, execsess.WaitExit) {
+		t.Fatal("shell did not exit after release")
+	}
+	m = apply(t, m, struct{}{})
+	if m.backgroundRows != 0 {
+		t.Fatalf("finished shell left %d summary rows reserved", m.backgroundRows)
 	}
 }

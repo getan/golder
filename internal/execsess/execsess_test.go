@@ -339,3 +339,24 @@ func TestManagerCleanupRunsOnStartFailure(t *testing.T) {
 		t.Fatal("Cleanup did not run after a failed spawn")
 	}
 }
+
+func TestTailOutputDoesNotAdvanceReadNew(t *testing.T) {
+	requireShell(t)
+	m := NewManager()
+	s, err := m.Start(StartRequest{Command: "printf abcdefghij", Argv: bashArgv("printf abcdefghij")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Wait(context.Background(), 5*time.Second, WaitExit) {
+		t.Fatal("session did not exit")
+	}
+	if got := s.TailOutput(4); got != "ghij" {
+		t.Fatalf("TailOutput(4) = %q, want ghij", got)
+	}
+	if got := s.TailOutput(0); got != "" {
+		t.Fatalf("TailOutput(0) = %q, want empty", got)
+	}
+	if got := s.ReadNew(); got != "abcdefghij" {
+		t.Fatalf("ReadNew after TailOutput = %q, want full output", got)
+	}
+}

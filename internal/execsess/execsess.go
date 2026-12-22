@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maxSessions caps concurrently tracked sessions per manager. It is a var so
@@ -655,6 +656,37 @@ func (s *Session) Snapshot() Snapshot {
 		StartedAt:  s.StartedAt,
 		FinishedAt: s.finished,
 	}
+}
+
+// TailOutput returns up to maxBytes from the end of the retained output
+// without moving the ReadNew cursor. It is a read-only preview for observers
+// such as the TUI background task panel, which must not consume output that
+// the model's write_stdin polling still needs.
+func (s *Session) TailOutput(maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	from := s.buf.written() - int64(maxBytes)
+	if from < 0 {
+		from = 0
+	}
+	head, tail, omitted, _ := s.buf.readFrom(from)
+	var b strings.Builder
+	if omitted > 0 {
+		fmt.Fprintf(&b, "[truncated %d bytes]\n", omitted)
+	}
+	b.Write(head)
+	b.Write(tail)
+	out := b.String()
+	if omitted == 0 && from > 0 {
+		// A byte-bounded cut can land inside a multi-byte rune.
+		for len(out) > 0 && !utf8.RuneStart(out[0]) {
+			out = out[1:]
+		}
+	}
+	return out
 }
 
 // Exited reports whether the process has finished.
