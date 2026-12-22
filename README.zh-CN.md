@@ -1,8 +1,8 @@
 # golder
 
-> **点 Star，免费领一个月的 OpenCode Go Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，把截图发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)。我会回邮件把 Key 发给你。
+> **点 Star 领 Command Code GOAT 体验 Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，然后把你自己使用 Golder 工作的截图发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)，并注明 GitHub 用户名和一句你用它做了什么或测试了什么。
 >
-> **额度共享：** 赠送的 Key 使用共享额度，主要供支持者体验 OpenCode Go。个人开发不易，无法保证重度使用的体验，感谢理解。
+> 审核通过后，我会回信赠送一个 Command Code GOAT 体验 Key。限 50 个审核通过名额；人工审核，不保证通过。Key 使用共享额度，仅用于体验 Golder；个人开发不易，无法保证重度使用的体验。与 Command Code 官方无关。
 
 [English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras)
 

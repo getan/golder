@@ -1,8 +1,8 @@
 # golder
 
-> **Get a free one-month OpenCode Go key:** Star [Golder on GitHub](https://github.com/getan/golder) and send a screenshot showing your star to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). I’ll email you the key in return.
+> **Star Golder for a Command Code GOAT trial key:** Star [Golder on GitHub](https://github.com/getan/golder) and email a screenshot of Golder doing real work for you to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). Tell me your GitHub username and one line about what you built or tested.
 >
-> **Shared usage quota:** The keys draw from a shared quota and are mainly for supporters to try OpenCode Go. As a solo developer, I can’t guarantee a smooth experience for heavy users. Thanks for understanding.
+> If approved, I’ll reply with a Command Code GOAT trial key. Limited to 50 approved users; manual review; approval isn’t guaranteed. The trial quota is shared, so please use it only to try Golder. I can’t guarantee a smooth experience for heavy users. Not affiliated with Command Code.
 
 **English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras)
 
