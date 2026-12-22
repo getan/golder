@@ -229,6 +229,7 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 					Model:     model,
 					Provider:  resolvedName,
 					Stream:    provider.StreamFnFromProvider(prov),
+					Prewarm:   provider.PrewarmFunc(prov),
 					GetAPIKey: childCreds.GetAPIKey,
 				},
 				Batch: agenttool.BatchConfig{ToolExecutorConfig: agenttool.ToolExecutorConfig{
@@ -819,6 +820,7 @@ func NewConfig(model, providerName string, thinking agentcore.ThinkingLevel, pro
 			Provider:      providerName,
 			ThinkingLevel: thinking,
 			Stream:        provider.StreamFnFromProvider(prov),
+			Prewarm:       provider.PrewarmFunc(prov),
 			GetAPIKey:     creds.GetAPIKey,
 			// Auto-compaction is on by default here so a headless/SDK run
 			// cannot silently outgrow its window: the caller still gates it by

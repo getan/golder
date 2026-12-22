@@ -70,6 +70,8 @@ func NewOpenAIResponsesProvider(name, baseURL string, models []Model) *responses
 func (d *responsesDriver) Name() string    { return d.name }
 func (d *responsesDriver) Models() []Model { return d.models }
 
+func (d *responsesDriver) Prewarm(ctx context.Context) { PrewarmRoute(ctx, d.name, d.baseURL) }
+
 // StreamCompletion issues a streaming Responses API call and surfaces the result
 // on an AssistantMessageEventStream: a start event, incremental text events as
 // deltas arrive, and a terminal done event carrying the aggregated message.

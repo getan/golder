@@ -81,6 +81,10 @@ type ProviderSpec struct {
 	// routing. The Responses driver already sends prompt_cache_key when a
 	// session id is present.
 	PromptCacheKey bool
+	// PromptCacheControl reports whether the provider's Anthropic Messages API
+	// accepts cache_control ephemeral breakpoints. Enable only for verified
+	// endpoints; compatible gateways stay on the plain string system body.
+	PromptCacheControl bool
 	// BaseURLEnvVars lists provider-specific base-URL override environment
 	// variables (e.g. AZURE_OPENAI_BASE_URL), in precedence order. May be empty;
 	// the generic <PROVIDER>_BASE_URL convention is handled by callers.
@@ -180,13 +184,14 @@ const (
 // list. LookupProviderSpec indexes it by name.
 var providerRegistry = []ProviderSpec{
 	{
-		Name:           "anthropic",
-		EnvVars:        []string{"ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY"},
-		DefaultBaseURL: anthropicBaseURL, // https://api.anthropic.com/v1
-		Protocol:       ProtocolAnthropic,
-		AuthScheme:     AuthXAPIKey,
-		ModelPrefixes:  []string{"claude-", "fable-"},
-		DefaultModel:   "claude-fable-5-1",
+		Name:               "anthropic",
+		EnvVars:            []string{"ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY"},
+		DefaultBaseURL:     anthropicBaseURL, // https://api.anthropic.com/v1
+		Protocol:           ProtocolAnthropic,
+		AuthScheme:         AuthXAPIKey,
+		PromptCacheControl: true,
+		ModelPrefixes:      []string{"claude-", "fable-"},
+		DefaultModel:       "claude-fable-5-1",
 	},
 	{
 		Name:           "openai",

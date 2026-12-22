@@ -24,6 +24,7 @@ func withTaskRunConfig(ctx context.Context, cfg RunConfig) context.Context {
 			APIKey:        cfg.APIKey,
 			GetAPIKey:     cfg.GetAPIKey,
 			Stream:        cfg.Stream,
+			Prewarm:       cfg.Prewarm,
 			ThinkingLevel: cfg.ThinkingLevel,
 			ContextWindow: cfg.ContextWindow,
 			Compaction:    cfg.Compaction,

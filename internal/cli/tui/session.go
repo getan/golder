@@ -621,6 +621,7 @@ func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
 			Provider:      s.live.ProviderName,
 			ThinkingLevel: s.live.ThinkingLevel,
 			Stream:        provider.StreamFnFromProvider(s.live.Provider),
+			Prewarm:       provider.PrewarmFunc(s.live.Provider),
 			GetAPIKey:     s.creds.GetAPIKey,
 			ContextWindow: s.live.ContextWindow,
 			Compaction:    s.live.CompactionSettings(),

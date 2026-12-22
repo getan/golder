@@ -210,6 +210,7 @@ func runGoalLoop(setCancel func(context.CancelFunc), out io.Writer, host cli.Hos
 			Provider:      host.Live().ProviderName,
 			ThinkingLevel: host.Live().ThinkingLevel,
 			Stream:        provider.StreamFnFromProvider(host.Live().Provider),
+			Prewarm:       provider.PrewarmFunc(host.Live().Provider),
 			GetAPIKey:     host.Creds().GetAPIKey,
 			ContextWindow: host.Live().ContextWindow,
 			Compaction:    host.Live().CompactionSettings(),

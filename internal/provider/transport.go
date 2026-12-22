@@ -127,6 +127,7 @@ func StreamRequest(ctx context.Context, cfg TransportConfig) (*AssistantMessageE
 	// as a returned error (the only early-error case per FR-13).
 	resp, err := connect(ctx, client, cfg.NewRequest, maxRetries, cfg.RetryBody)
 	if err != nil {
+		RequestTraceFromContext(ctx).MarkFailed()
 		return nil, err
 	}
 
@@ -143,11 +144,15 @@ func connect(ctx context.Context, client *http.Client, newReq func(context.Conte
 	// retried guards the body correction below to a single re-issue per stream:
 	// the loop's attempt budget is for transport conditions.
 	var retried bool
+	trace := RequestTraceFromContext(ctx)
+	trace.MarkConnectStart(time.Now())
 	for attempt := 0; attempt <= maxRetries; attempt++ {
+		trace.MarkAttempt()
 		req, err := newReq(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("transport: build request: %w", err)
 		}
+		trace.MarkRequestBuilt(time.Now(), req.ContentLength)
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = classifyTransportError(err)
@@ -183,6 +188,7 @@ func connect(ctx context.Context, client *http.Client, newReq func(context.Conte
 			}
 			return nil, fmt.Errorf("transport: upstream %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
+		trace.MarkHeaders(time.Now(), resp.Proto)
 		return resp, nil
 	}
 	return nil, lastErr
@@ -215,8 +221,12 @@ func streamEventsProgress(events []StreamEvent) bool {
 // forwarding events onto the stream. All runtime failures become a terminal
 // error event; pump always closes the stream.
 func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.Response, dec Decoder) {
+	trace := RequestTraceFromContext(ctx)
 	defer stream.Close()
 	defer resp.Body.Close()
+	if trace != nil {
+		defer func() { trace.MarkDone(time.Now()) }()
+	}
 
 	idle := idleTimeoutFor(ctx)
 	// content-stall watchdog defaults to slightly slacker than idle
@@ -261,6 +271,7 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 	}
 
 	fail := func(msg string, err error) {
+		trace.MarkFailed()
 		stream.Emit(context.Background(), StreamErrorEvent{
 			Message: agentcore.AssistantMessage{
 				RoleField:    agentcore.RoleAssistant,
@@ -276,6 +287,7 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 	// ("error: stream aborted" in the transcript, plus an error-flavored turn
 	// end) — the wording that made Ctrl+C feel broken rather than responsive.
 	abort := func() {
+		trace.MarkFailed()
 		stream.Emit(context.Background(), StreamErrorEvent{
 			Message: agentcore.AssistantMessage{
 				RoleField:  agentcore.RoleAssistant,
@@ -304,12 +316,15 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 			sawDone = true
 			return nil, false, nil
 		}
+		trace.MarkFirstSSE(time.Now())
 		events, err = dec.Decode([]byte(payload))
 		if err != nil {
 			return nil, false, err
 		}
+		trace.ObserveEvents(events)
 		produced = streamEventsProgress(events)
 		if produced {
+			trace.MarkFirstToken(time.Now())
 			seen.Frames++
 			// Only real model output ends the first-token phase. A framed
 			// metadata/lifecycle event (role, response.created, usage, …) is not
@@ -343,9 +358,11 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 	finishStream := func() {
 		finalEvents, err := dec.Finish()
 		if err != nil {
+			trace.MarkFailed()
 			fail("finish error: "+err.Error(), err)
 			return
 		}
+		trace.ObserveEvents(finalEvents)
 		emit(finalEvents)
 	}
 

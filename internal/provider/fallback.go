@@ -75,6 +75,18 @@ type wireFallbackProvider struct {
 func (p *wireFallbackProvider) Name() string    { return p.primary.Name() }
 func (p *wireFallbackProvider) Models() []Model { return p.primary.Models() }
 
+func (p *wireFallbackProvider) Prewarm(ctx context.Context) {
+	p.mu.Lock()
+	target := p.promoted
+	if target == nil {
+		target = p.primary
+	}
+	p.mu.Unlock()
+	if pw, ok := target.(Prewarmer); ok {
+		pw.Prewarm(ctx)
+	}
+}
+
 // CurrentWire reports the wire serving requests now: the one promoted after a
 // successful fallback when there is one, otherwise the resolved primary. The
 // status bar reads it live, so a fallback that succeeds mid-turn updates the

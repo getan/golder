@@ -641,6 +641,7 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 			Provider:      deps.live.ProviderName,
 			ThinkingLevel: deps.live.ThinkingLevel,
 			Stream:        provider.StreamFnFromProvider(deps.live.Provider),
+			Prewarm:       provider.PrewarmFunc(deps.live.Provider),
 			GetAPIKey:     deps.creds.GetAPIKey,
 			ContextWindow: deps.live.ContextWindow,
 			Compaction:    deps.live.CompactionSettings(),

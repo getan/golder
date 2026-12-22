@@ -169,6 +169,10 @@ func ProxyStatus(name, baseURL string) string {
 var directTransport = func() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // Provider selection must not become a process-wide proxy.
+	tr.ForceAttemptHTTP2 = true
+	tr.MaxIdleConnsPerHost = 8
+	tr.DialContext = transportWarmDialer.DialContext
+	tr.DialTLSContext = transportWarmDialer.DialTLSContext
 	// The body guard only starts once response headers exist, so a server that
 	// accepts the request and then never sends headers used to be unbounded.
 	// Bound that phase with the same first-token budget; a timeout here is a
@@ -248,6 +252,9 @@ func clientForURL(name, rawURL string) *http.Client {
 		u, _ := url.Parse(raw)
 		tr := transportForProvider(name)
 		tr.Proxy = http.ProxyURL(u)
+		// DialTLSContext is only for non-proxied HTTPS. Proxied HTTPS uses
+		// DialContext to reach the proxy hop and performs CONNECT/TLS itself.
+		tr.DialTLSContext = nil
 		return &http.Client{Transport: tr}
 	})
 }

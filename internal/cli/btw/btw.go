@@ -220,6 +220,7 @@ func AskSide(setCancel func(context.CancelFunc), out io.Writer, host cli.Host, s
 			Provider:      settings.ProviderName,
 			ThinkingLevel: settings.ThinkingLevel,
 			Stream:        provider.StreamFnFromProvider(settings.Provider),
+			Prewarm:       provider.PrewarmFunc(settings.Provider),
 			GetAPIKey:     host.Creds().GetAPIKey,
 			ContextWindow: host.Live().ContextWindow,
 			Compaction:    host.Live().CompactionSettings(),

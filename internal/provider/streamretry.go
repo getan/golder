@@ -191,6 +191,12 @@ type streamRetryProvider struct {
 func (p *streamRetryProvider) Name() string    { return p.inner.Name() }
 func (p *streamRetryProvider) Models() []Model { return p.inner.Models() }
 
+func (p *streamRetryProvider) Prewarm(ctx context.Context) {
+	if pw, ok := p.inner.(Prewarmer); ok {
+		pw.Prewarm(ctx)
+	}
+}
+
 // CurrentWire delegates to the inner provider when it can report a live wire and
 // otherwise returns the resolver's initial choice. The status bar reads this per
 // frame, so the protocol segment follows the adaptive fallback without an event.

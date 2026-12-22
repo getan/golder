@@ -131,8 +131,13 @@ func NewAssistantMessageEventStream(buffer int) *AssistantMessageEventStream {
 // LLM-bound messages (UI-only messages already filtered), and the tools.
 type LlmContext struct {
 	SystemPrompt string
-	Messages     agentcore.MessageList
-	Tools        []agentcore.AgentTool
+	// SystemPromptStatic and SystemPromptDynamic are an optional split of
+	// SystemPrompt. SystemPrompt always carries the complete text; providers
+	// that support prefix caching may send the two parts as ordered blocks.
+	SystemPromptStatic  string
+	SystemPromptDynamic string
+	Messages            agentcore.MessageList
+	Tools               []agentcore.AgentTool
 }
 
 // StreamTimeouts overrides the stream watchdog windows for one request. Zero

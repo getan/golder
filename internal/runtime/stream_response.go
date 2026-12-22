@@ -58,6 +58,11 @@ type LoopConfig struct {
 
 	// Extra is forwarded to StreamConfig.Extra.
 	Extra map[string]any
+	// Prewarm, when set, starts provider transport connection setup before
+	// prompt/context shaping so DNS/TCP/TLS work overlaps local request building.
+	// It must return promptly and fail silently; the real request falls back to
+	// a normal connection.
+	Prewarm func(context.Context)
 }
 
 // streamAssistantResponse runs one assistant turn: it builds the request from
@@ -67,6 +72,12 @@ type LoopConfig struct {
 // identical to pi. It never returns an error for a request failure — such
 // failures arrive as a terminal assistant message with stopReason error/aborted.
 func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentContext, cfg LoopConfig, emit agentcore.EmitFunc) (agentcore.AssistantMessage, error) {
+	trace := provider.NewRequestTrace(cfg.Provider, cfg.Model)
+	ctx = provider.WithRequestTrace(ctx, trace)
+	defer trace.Emit()
+	if cfg.Prewarm != nil {
+		cfg.Prewarm(ctx)
+	}
 	// 1. transformContext (optional, must not error).
 	msgs := agentCtx.Messages
 	if cfg.TransformContext != nil {
@@ -99,11 +110,15 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 	if r := redact.Default(); r != nil {
 		systemPrompt = r.Text(redact.SeamSession, "", systemPrompt)
 	}
+	staticPrompt, dynamicPrompt := provider.SplitSystemPrompt(systemPrompt)
 	llm := provider.LlmContext{
-		SystemPrompt: systemPrompt,
-		Messages:     msgs,
-		Tools:        agentCtx.Tools,
+		SystemPrompt:        systemPrompt,
+		SystemPromptStatic:  staticPrompt,
+		SystemPromptDynamic: dynamicPrompt,
+		Messages:            msgs,
+		Tools:               agentCtx.Tools,
 	}
+	trace.SetPromptSummary(len(systemPrompt), len(agentCtx.Tools), len(msgs), provider.PromptFingerprint(systemPrompt, agentCtx.Tools))
 	// 4. resolve API key dynamically, fall back to static.
 	key := cfg.APIKey
 	if cfg.GetAPIKey != nil {

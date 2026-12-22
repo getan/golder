@@ -60,6 +60,8 @@ func geminiAuthHeaderFor(scheme string) func(*http.Request, string) {
 func (d *geminiCompatDriver) Name() string    { return d.name }
 func (d *geminiCompatDriver) Models() []Model { return d.models }
 
+func (d *geminiCompatDriver) Prewarm(ctx context.Context) { PrewarmRoute(ctx, d.name, d.baseURL) }
+
 // StreamCompletion builds the v1beta request and streams it, decoding with
 // GeminiDecoder.
 func (d *geminiCompatDriver) StreamCompletion(ctx context.Context, req CompletionRequest) (*AssistantMessageEventStream, error) {

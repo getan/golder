@@ -119,6 +119,7 @@ func handleSubAgentRequest(ctx context.Context, enc *json.Encoder, req *jsonrpc.
 			Model:     model,
 			Provider:  providerName,
 			Stream:    provider.StreamFnFromProvider(prov),
+			Prewarm:   provider.PrewarmFunc(prov),
 			GetAPIKey: creds.GetAPIKey,
 		},
 		Batch: agenttool.BatchConfig{ToolExecutorConfig: agenttool.ToolExecutorConfig{Registry: reg}},
