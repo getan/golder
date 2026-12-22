@@ -194,6 +194,7 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 				}
 				n.Rationale = browserAuditRationale(n.Rationale)
 			}
+			n.Rationale = withHTTPWarning(ctx, lang, n.Rationale)
 			if n.DecisionCode == "" {
 				n.DecisionCode = decisionCode(mode, opts.Enforce, call, Verdict{Level: n.Level, Failed: n.Kind == NoteUnavailable}, n.Kind == NoteDenied || n.Kind == NoteReadOnly)
 			}
@@ -753,6 +754,7 @@ func askDecision(ctx context.Context, opts ConsentOpts, call agentcore.AgentTool
 	if req.Rationale == "" {
 		req.Rationale = consentRationale(v, needs, lang)
 	}
+	req.Rationale = withHTTPWarning(ctx, lang, req.Rationale)
 	done := func() {}
 	if opts.OnPrompt != nil {
 		if d := opts.OnPrompt(approvalQuestion(call.Name, req.Summary)); d != nil {

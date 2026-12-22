@@ -90,6 +90,92 @@ func TestGitPushFactsDistinguishHTTPSAndGitTransport(t *testing.T) {
 	}
 }
 
+func TestGitPushFactsPlaintextHTTPWarnsAndBindsFallback(t *testing.T) {
+	repo := gitFactRepo(t)
+	gitFactCommand(t, repo, "remote", "add", "origin", "http://gitlab.example.com/team/project.git")
+	facts := resolveGitPushFacts(context.Background(), "git push origin main", repo, runGitFactQuery)
+	fact := oneExecutionFact(t, facts)
+	if fact.Transport != "http" || fact.Host != "gitlab.example.com" || fact.Resolution != "resolved" ||
+		fact.Authentication != "git_credential_helper_may_be_used" || !fact.NeedsNetwork || !fact.RequiresUnconfined ||
+		fact.LocalHook != "absent" || fact.ContainmentReason != "git_credentials_may_be_outside_file_sandbox" ||
+		fact.Warning != warningPlaintextHTTPRemote {
+		t.Fatalf("plaintext HTTP fact = %+v", fact)
+	}
+	if !facts.requiresNetwork || !facts.requiresUnconfined || facts.binding == "" || !facts.blocksBare {
+		t.Fatalf("plaintext HTTP private facts = %+v", facts)
+	}
+	raw, _ := json.Marshal(facts.Public)
+	if !strings.Contains(string(raw), `"warning":"plaintext_http_remote"`) {
+		t.Fatalf("facts JSON missing warning: %s", raw)
+	}
+	for _, secret := range []string{"team/project", "http://"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("plaintext HTTP facts leaked %q: %s", secret, raw)
+		}
+	}
+	state := renderExecutionFacts(withExecutionFacts(context.Background(), facts))
+	for _, want := range []string{
+		"plaintext_http_remote",
+		"plaintext HTTP",
+		"git remote set-url origin https://gitlab.example.com/<path>.git",
+	} {
+		if !strings.Contains(state, want) {
+			t.Fatalf("review facts missing %q: %s", want, state)
+		}
+	}
+	if strings.Contains(state, "team/project") {
+		t.Fatalf("review facts leaked remote path: %s", state)
+	}
+
+	gitFactCommand(t, repo, "remote", "set-url", "origin", "https://gitlab.example.com/team/project.git")
+	upgraded := resolveGitPushFacts(context.Background(), "git push origin main", repo, runGitFactQuery)
+	upgradedFact := oneExecutionFact(t, upgraded)
+	if upgradedFact.Transport != "https" || upgradedFact.Warning != "" || !upgradedFact.RequiresUnconfined || upgraded.binding == "" {
+		t.Fatalf("HTTPS switch did not restore the normal bound path: fact=%+v private=%+v", upgradedFact, upgraded)
+	}
+}
+
+func TestGitPushFactsPlaintextHTTPExternalHookRemainsOpaque(t *testing.T) {
+	repo := gitFactRepo(t)
+	gitFactCommand(t, repo, "remote", "add", "origin", "http://gitlab.example.com/team/project.git")
+	external := t.TempDir()
+	if err := os.WriteFile(filepath.Join(external, "pre-push"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitFactCommand(t, repo, "config", "core.hooksPath", external)
+	facts := resolveGitPushFacts(context.Background(), "git push origin main", repo, runGitFactQuery)
+	fact := oneExecutionFact(t, facts)
+	if fact.Resolution != "opaque" || fact.ContainmentReason != "pre_push_hook_not_bound" || fact.RequiresUnconfined ||
+		facts.requiresUnconfined || facts.binding != "" || fact.Warning != warningPlaintextHTTPRemote || !fact.NeedsNetwork {
+		t.Fatalf("unbound HTTP hook fact=%+v private=%+v", fact, facts)
+	}
+}
+
+func TestGitPushFactsFeedHTTPReviewerWithWarning(t *testing.T) {
+	repo := gitFactRepo(t)
+	gitFactCommand(t, repo, "remote", "add", "origin", "http://review.example.com/team/repo.git")
+	call := agentcore.AgentToolCall{ID: "push", Name: "bash", Arguments: json.RawMessage(`{"command":"git push origin main","network":"on"}`)}
+	stub := &reviewStub{answer: `{"level":"confirm","risk":"medium","authorization":"high","rationale":"bounded push; plaintext_http_remote warning and HTTPS switch recommended","network":"allow"}`}
+	j := NewLLMJudge(stub.fn, repo, true)
+	ctx := withExecutionFacts(context.Background(), resolveExecutionFacts(context.Background(), call, repo))
+	if v := j.Classify(ctx, call.Name, call.Arguments); v.Failed {
+		t.Fatalf("verdict = %+v state=%s", v, stub.user)
+	}
+	for _, want := range []string{
+		`"warning":"plaintext_http_remote"`,
+		`"requiresUnconfined":true`,
+		"plaintext HTTP",
+		"git remote set-url origin https://review.example.com/<path>.git",
+	} {
+		if !strings.Contains(stub.user, want) {
+			t.Fatalf("review state missing %q: %s", want, stub.user)
+		}
+	}
+	if strings.Contains(stub.user, "team/repo") {
+		t.Fatalf("review state leaked remote path: %s", stub.user)
+	}
+}
+
 func TestGitPushFactsDistinguishExplicitLocalFromMissingDefault(t *testing.T) {
 	repo := gitFactRepo(t)
 	explicit := resolveGitPushFacts(context.Background(), "git push backup.git main", repo, runGitFactQuery)

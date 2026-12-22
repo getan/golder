@@ -213,8 +213,9 @@ func LocalBoundPushVerdict(ctx context.Context, tool string, args json.RawMessag
 		return Verdict{}, false
 	}
 	lang := ConversationLanguage(agentcore.MessageSnapshotFromContext(ctx))
+	reason := withHTTPWarning(ctx, lang, localRationale(lang, "external_effects"))
 	return Verdict{Level: Confirm, Source: LocalSource, Confidence: 1, Risk: "medium",
-		Lang: lang, Reasons: []string{localRationale(lang, "external_effects")}, Network: true}, true
+		Lang: lang, Reasons: []string{reason}, Network: true}, true
 }
 
 // ordinaryPushArguments excludes remote deletion, forced refspecs, custom

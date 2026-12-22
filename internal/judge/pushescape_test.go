@@ -241,6 +241,54 @@ func TestAutoContainedSSHPushExplainsWhyItCannotRun(t *testing.T) {
 	}
 }
 
+func TestHTTPPlaintextPushBoundFallbackShowsWarning(t *testing.T) {
+	repo := gitFactRepo(t)
+	gitFactCommand(t, repo, "remote", "add", "origin", "http://gitlab.example.com/team/project.git")
+	args, err := json.Marshal(map[string]string{"command": "git push origin main", "network": "on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := agentcore.AgentToolCall{ID: "http-push", Name: "bash", Arguments: args}
+	var notes []Note
+	gate := ConsentGate(ConsentOpts{
+		Mode: permissions.New(permissions.Auto), Cwd: repo,
+		Classifier: consentClassifier{v: Verdict{Level: Confirm, Network: true, Source: "llm", Reasons: []string{"user authorized this bounded push"}}},
+		Sandboxed:  func(string) bool { return true },
+		Notify:     func(n Note) { notes = append(notes, n) },
+	})
+	dec := gate(context.Background(), call)
+	if dec == nil || dec.Block || !dec.Direct || !dec.Network || dec.ExecutionBinding == "" || dec.Sandbox {
+		t.Fatalf("HTTP push decision = %+v", dec)
+	}
+	if !hasRationale(notes, "plaintext HTTP") || !hasRationale(notes, "git remote set-url origin https://gitlab.example.com/<path>.git") {
+		t.Fatalf("HTTP warning missing from notes: %+v", notes)
+	}
+	if dec.Authorization == nil || !strings.Contains(dec.Authorization.Rationale, "plaintext HTTP") ||
+		!strings.Contains(dec.Authorization.Rationale, "git remote set-url origin https://gitlab.example.com/<path>.git") {
+		t.Fatalf("HTTP warning missing from authorization: %+v", dec.Authorization)
+	}
+	if err := VerifyExecutionBinding(context.Background(), "bash", args, repo, dec.ExecutionBinding); err != nil {
+		t.Fatalf("unchanged HTTP binding: %v", err)
+	}
+}
+
+func TestLocalConfirmsBoundHTTPPushWithWarning(t *testing.T) {
+	repo := gitFactRepo(t)
+	gitFactCommand(t, repo, "remote", "add", "origin", "http://gitlab.example.com/team/project.git")
+	args := json.RawMessage(`{"command":"git push origin main","network":"on"}`)
+	call := agentcore.AgentToolCall{ID: "push", Name: "bash", Arguments: args}
+	ctx := withExecutionFacts(context.Background(), resolveExecutionFacts(context.Background(), call, repo))
+	deferred := &countingClassifier{v: Verdict{Level: Contain, Source: "llm"}}
+	v := Local{Next: deferred}.Classify(ctx, call.Name, args)
+	if deferred.calls != 0 || v.Failed || v.Level != Confirm || !v.Network {
+		t.Fatalf("verdict = %+v deferred=%d", v, deferred.calls)
+	}
+	rationale := strings.Join(v.Reasons, " ")
+	if !strings.Contains(rationale, "plaintext HTTP") || !strings.Contains(rationale, "git remote set-url origin https://gitlab.example.com/<path>.git") {
+		t.Fatalf("HTTP warning missing from local rationale: %q", rationale)
+	}
+}
+
 func hasRationale(notes []Note, want string) bool {
 	for _, n := range notes {
 		if strings.Contains(n.Rationale, want) {

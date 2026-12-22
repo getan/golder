@@ -26,7 +26,11 @@ func priorPushRetryEvidence(tool string, args json.RawMessage, cwd string, msgs 
 	if _, ok := parseSingleGitPush(current.Command, cwd); !ok {
 		return ""
 	}
-	results := make(map[string]agentcore.ToolResultMessage)
+	type bashResult struct {
+		msg   agentcore.ToolResultMessage
+		index int
+	}
+	results := make(map[string]bashResult)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		switch msg := msgs[i].(type) {
 		case agentcore.UserMessage:
@@ -44,14 +48,15 @@ func priorPushRetryEvidence(tool string, args json.RawMessage, cwd string, msgs 
 			return ""
 		case agentcore.ToolResultMessage:
 			if msg.ToolName == "bash" && msg.ToolCallID != "" {
-				results[msg.ToolCallID] = msg
+				results[msg.ToolCallID] = bashResult{msg: msg, index: i}
 			}
 		case agentcore.AssistantMessage:
 			for _, call := range msg.ToolCalls() {
-				result, ok := results[call.ID]
+				res, ok := results[call.ID]
 				if !ok || call.Name != "bash" || call.IsServer() {
 					continue
 				}
+				result := res.msg
 				var previous struct {
 					Command string `json:"command"`
 				}
@@ -60,22 +65,57 @@ func priorPushRetryEvidence(tool string, args json.RawMessage, cwd string, msgs 
 				}
 				// The latest matching attempt controls. A previous escape request,
 				// successful call, or missing structured envelope is not a retry.
-				if escalationRequested(call.Arguments) || !result.IsError {
+				if escalationRequested(call.Arguments) {
 					return ""
 				}
 				details, ok := result.Details.(map[string]any)
 				if !ok {
 					return ""
 				}
-				envelope, ok := details["envelope"].(string)
-				if !ok || envelope != "sandbox" || !nonzeroExitCode(details["exitCode"]) {
+				envelope, _ := details["envelope"].(string)
+				if envelope != "sandbox" {
 					return ""
 				}
-				return "prior matching bash call: failed inside the sandbox; this call requests an outside-sandbox retry (conversation evidence only; not a grant)"
+				if result.IsError && nonzeroExitCode(details["exitCode"]) {
+					return priorPushRetryEvidenceText
+				}
+				status, _ := details["status"].(string)
+				bashID, _ := details["bash_id"].(string)
+				if status == "running" && bashID != "" && backgroundBashFailedInSandbox(msgs, res.index, bashID) {
+					return priorPushRetryEvidenceText
+				}
+				return ""
 			}
 		}
 	}
 	return ""
+}
+
+const priorPushRetryEvidenceText = "prior matching bash call: failed inside the sandbox; this call requests an outside-sandbox retry (conversation evidence only; not a grant)"
+
+// backgroundBashFailedInSandbox finds the write_stdin result that finished a
+// background bash session which started inside the sandbox. A non-zero exit
+// from that session is the same contained-push failure as a foreground result.
+func backgroundBashFailedInSandbox(msgs agentcore.MessageList, bashResultIndex int, bashID string) bool {
+	for i := bashResultIndex + 1; i < len(msgs); i++ {
+		result, ok := msgs[i].(agentcore.ToolResultMessage)
+		if !ok || result.ToolName != "write_stdin" {
+			continue
+		}
+		details, ok := result.Details.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := details["bash_id"].(string)
+		if id != bashID {
+			continue
+		}
+		status, _ := details["status"].(string)
+		if status == "exited" && nonzeroExitCode(details["exitCode"]) {
+			return true
+		}
+	}
+	return false
 }
 
 // samePushAttempt reports whether two bash git push commands target the same

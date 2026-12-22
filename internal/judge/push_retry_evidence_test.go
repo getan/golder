@@ -142,11 +142,74 @@ func TestPriorPushRetryEvidenceMatchesEquivalentPushTarget(t *testing.T) {
 	}
 }
 
+func TestPriorPushRetryEvidenceRecognizesBackgroundSandboxFailure(t *testing.T) {
+	cwd := t.TempDir()
+	current := json.RawMessage(`{"command":"git push origin dev-getan","sandbox_permissions":"require_escalated","justification":"retry"}`)
+	bashCall := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{
+		agentcore.NewToolCallContent("call-bg", "bash", json.RawMessage(`{"command":"git push origin dev-getan","network":"on","yield_time_ms":1000}`)),
+	}}
+	pollCall := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{
+		agentcore.NewToolCallContent("poll-1", "write_stdin", json.RawMessage(`{"bash_id":"bash_7"}`)),
+	}}
+	bashResult := func(envelope, status, bashID string, isError bool, code any) agentcore.ToolResultMessage {
+		details := map[string]any{"bash_id": bashID, "status": status}
+		if envelope != "" {
+			details["envelope"] = envelope
+		}
+		if code != nil {
+			details["exitCode"] = code
+		}
+		return agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: "call-bg", ToolName: "bash", IsError: isError, Details: details}
+	}
+	pollResult := func(bashID, status string, code any) agentcore.ToolResultMessage {
+		details := map[string]any{"bash_id": bashID, "status": status}
+		if code != nil {
+			details["exitCode"] = code
+		}
+		return agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: "poll-1", ToolName: "write_stdin", Details: details}
+	}
+	background := func(envelope, bashStatus, bashID, pollStatus, pollID string, pollCode any, isError bool) agentcore.MessageList {
+		return agentcore.MessageList{
+			bashCall,
+			bashResult(envelope, bashStatus, bashID, isError, nil),
+			pollCall,
+			pollResult(pollID, pollStatus, pollCode),
+		}
+	}
+	tests := []struct {
+		name string
+		msgs agentcore.MessageList
+		want bool
+	}{
+		{"background exited non-zero", background("sandbox", "running", "bash_7", "exited", "bash_7", 128, false), true},
+		{"background still running", background("sandbox", "running", "bash_7", "running", "bash_7", nil, false), false},
+		{"background exited zero", background("sandbox", "running", "bash_7", "exited", "bash_7", 0, false), false},
+		{"background bare envelope", background("bare", "running", "bash_7", "exited", "bash_7", 128, false), false},
+		{"background different session", background("sandbox", "running", "bash_7", "exited", "bash_8", 128, false), false},
+		{"background new user turn", append(background("sandbox", "running", "bash_7", "exited", "bash_7", 128, false), agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("retry it")}}), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := priorPushRetryEvidence("bash", current, cwd, tc.msgs)
+			if (got != "") != tc.want {
+				t.Fatalf("evidence=%q, want present=%t", got, tc.want)
+			}
+			if got != "" && !strings.Contains(got, "not a grant") {
+				t.Fatalf("evidence must not authorize an escape: %q", got)
+			}
+		})
+	}
+}
+
 func TestReviewPromptPrioritizesBoundPushFacts(t *testing.T) {
 	prompt := reviewSystemPrompt("en")
 	for _, want := range []string{
 		"do not also require a prior failed contained push",
 		"pre_push_hook_not_bound",
+		"plaintext_http_remote",
+		"Git SSH, HTTPS, or plaintext-HTTP push",
+		"Git HTTPS or HTTP push",
+		"git remote set-url <remote> https://<host>/<path>.git",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("reviewer prompt missing %q", want)
