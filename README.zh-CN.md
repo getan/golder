@@ -1,6 +1,6 @@
 # golder
 
-> **点 Star 领 Command Code GOAT 体验 Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，然后把你自己使用 Golder 工作的截图发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)，并注明 GitHub 用户名和一句你用它做了什么或测试了什么。
+> **点 Star 领 Command Code GOAT 体验 Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，然后把 Star 截图和你自己使用 Golder 工作的截图一起发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)，并注明 GitHub 用户名和一句你用它做了什么或测试了什么。
 >
 > 审核通过后，我会回信赠送一个 Command Code GOAT 体验 Key。限 50 个审核通过名额；人工审核，不保证通过。Key 使用共享额度，仅用于体验 Golder；个人开发不易，无法保证重度使用的体验。与 Command Code 官方无关。
 

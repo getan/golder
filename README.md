@@ -1,6 +1,6 @@
 # golder
 
-> **Star Golder for a Command Code GOAT trial key:** Star [Golder on GitHub](https://github.com/getan/golder) and email a screenshot of Golder doing real work for you to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). Tell me your GitHub username and one line about what you built or tested.
+> **Star Golder for a Command Code GOAT trial key:** Star [Golder on GitHub](https://github.com/getan/golder) and email both a screenshot showing your star and a screenshot of Golder doing real work for you to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). Tell me your GitHub username and one line about what you built or tested.
 >
 > If approved, I’ll reply with a Command Code GOAT trial key. Limited to 50 approved users; manual review; approval isn’t guaranteed. The trial quota is shared, so please use it only to try Golder. I can’t guarantee a smooth experience for heavy users. Not affiliated with Command Code.
 
