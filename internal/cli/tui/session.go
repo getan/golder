@@ -856,6 +856,7 @@ func (s *runSession) newRunChannel() chan tea.Msg {
 // hands the initial save and the agent loop to the run goroutine. Update can
 // show the submitted prompt and accept input while the save is in progress.
 func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (chan tea.Msg, tea.Cmd) {
+	submitted := time.Now()
 	content, imgErr := ui.BuildUserContent(prompt)
 	if imgErr != nil {
 		// A malformed image reference must not swallow the turn: fall back to the
@@ -902,6 +903,7 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 	// Snapshot the live config on the UI goroutine: the composer can already
 	// run commands that change those settings when the save starts.
 	cfg, header := s.buildConfig(ch), s.persistHeader()
+	cfg.SubmittedAt = submitted
 	saved := make(chan struct{})
 	s.promptSaved = saved
 	go func() {

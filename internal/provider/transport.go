@@ -85,6 +85,8 @@ const (
 type TransportConfig struct {
 	// Client is the HTTP client; defaults to http.DefaultClient when nil.
 	Client *http.Client
+	// Encoding is selected by the driver for a verified endpoint.
+	Encoding string
 	// NewRequest builds a fresh *http.Request for each connection attempt. It is
 	// called once per connect (initial + reconnects) so retries never replay a
 	// consumed body — the caller owns idempotent request construction.
@@ -125,7 +127,7 @@ func StreamRequest(ctx context.Context, cfg TransportConfig) (*AssistantMessageE
 
 	// Connect once up front so a "cannot even build the stream" failure surfaces
 	// as a returned error (the only early-error case per FR-13).
-	resp, err := connect(ctx, client, cfg.NewRequest, maxRetries, cfg.RetryBody)
+	resp, err := connect(ctx, client, cfg.NewRequest, maxRetries, cfg.RetryBody, cfg.Encoding)
 	if err != nil {
 		RequestTraceFromContext(ctx).MarkFailed()
 		return nil, err
@@ -139,21 +141,17 @@ func StreamRequest(ctx context.Context, cfg TransportConfig) (*AssistantMessageE
 // connect performs the initial connection with retry. It only retries when the
 // server explicitly signals a retryable condition (429/503/529); it never
 // replays a consumed stream, so retrying at connect time is always safe.
-func connect(ctx context.Context, client *http.Client, newReq func(context.Context) (*http.Request, error), maxRetries int, retryBody func(status int, body []byte) bool) (*http.Response, error) {
+func connect(ctx context.Context, client *http.Client, newReq func(context.Context) (*http.Request, error), maxRetries int, retryBody func(status int, body []byte) bool, encoding string) (*http.Response, error) {
 	var lastErr error
 	// retried guards the body correction below to a single re-issue per stream:
 	// the loop's attempt budget is for transport conditions.
 	var retried bool
-	trace := RequestTraceFromContext(ctx)
-	trace.MarkConnectStart(time.Now())
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		trace.MarkAttempt()
 		req, err := newReq(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("transport: build request: %w", err)
 		}
-		trace.MarkRequestBuilt(time.Now(), req.ContentLength)
-		resp, err := client.Do(req)
+		resp, err := sendStreamRequest(req, client, client.Do, encoding)
 		if err != nil {
 			lastErr = classifyTransportError(err)
 			if !isRetryableNetErr(err) || attempt == maxRetries {
@@ -188,7 +186,6 @@ func connect(ctx context.Context, client *http.Client, newReq func(context.Conte
 			}
 			return nil, fmt.Errorf("transport: upstream %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
-		trace.MarkHeaders(time.Now(), resp.Proto)
 		return resp, nil
 	}
 	return nil, lastErr
@@ -306,6 +303,7 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 	// not decide what a failure means: a malformed frame at an event boundary is
 	// the wire's real answer, while one left behind by a cut connection is just
 	// the unfinished tail (see the read-error branch).
+	firstFrame := true
 	decodeBuffered := func() (events []StreamEvent, produced bool, err error) {
 		if dataBuf.Len() == 0 {
 			return nil, false, nil
@@ -316,7 +314,10 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 			sawDone = true
 			return nil, false, nil
 		}
-		trace.MarkFirstSSE(time.Now())
+		if trace != nil && firstFrame {
+			trace.MarkFirstSSE(time.Now())
+			firstFrame = false
+		}
 		events, err = dec.Decode([]byte(payload))
 		if err != nil {
 			return nil, false, err
@@ -324,7 +325,9 @@ func pump(ctx context.Context, stream *AssistantMessageEventStream, resp *http.R
 		trace.ObserveEvents(events)
 		produced = streamEventsProgress(events)
 		if produced {
-			trace.MarkFirstToken(time.Now())
+			if trace != nil && seen.Frames == 0 {
+				trace.MarkFirstToken(time.Now())
+			}
 			seen.Frames++
 			// Only real model output ends the first-token phase. A framed
 			// metadata/lifecycle event (role, response.created, usage, …) is not

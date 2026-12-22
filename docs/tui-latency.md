@@ -4,6 +4,10 @@ When keys are delayed, separate **terminal input → decoder → Update → View
 terminal write → terminal display**. A splash animation finishing at the same
 time is not proof that it blocked the keyboard.
 
+For model latency, see [Provider timing and transport options](provider-latency.md).
+`first_sized_view_ms` is process start to first sized View construction, not
+terminal paint or time to first model output.
+
 ## Capture a timing trace
 
 With a build containing this diagnostic, run on the affected machine:

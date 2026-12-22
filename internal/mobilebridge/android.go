@@ -155,6 +155,7 @@ func NewAndroidSession(cfg Config) (Backend, error) {
 		Workspace:         cfg.Workspace,
 		Model:             cfg.Model,
 		Provider:          name,
+		Prewarm:           provider.PrewarmFunc(prov),
 		Stream:            streamFn,
 		GetAPIKey:         credentials.GetAPIKey,
 		SystemPrompt:      prompt,

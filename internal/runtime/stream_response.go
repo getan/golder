@@ -7,6 +7,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/compaction"
@@ -18,6 +19,9 @@ import (
 // optional (nil = use the default). The pointer/func-field pattern mirrors pi's
 // optional callbacks.
 type LoopConfig struct {
+	// SubmittedAt is consumed by the first turn only. Later tool turns
+	// start their own clocks before synchronizing tools.
+	SubmittedAt time.Time
 	// Model is the model id passed to StreamFn.
 	Model string
 	// APIKey is the static fallback key when GetAPIKey is nil or returns "".
@@ -71,10 +75,16 @@ type LoopConfig struct {
 // (transformContext → convertToLlm → resolve key → stream → drain) is kept
 // identical to pi. It never returns an error for a request failure — such
 // failures arrive as a terminal assistant message with stopReason error/aborted.
-func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentContext, cfg LoopConfig, emit agentcore.EmitFunc) (agentcore.AssistantMessage, error) {
-	trace := provider.NewRequestTrace(cfg.Provider, cfg.Model)
-	ctx = provider.WithRequestTrace(ctx, trace)
-	defer trace.Emit()
+func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentContext, cfg LoopConfig, emit agentcore.EmitFunc) (result agentcore.AssistantMessage, retErr error) {
+	var trace *provider.RequestTrace
+	if provider.RequestTracing() {
+		trace = provider.NewRequestTrace(cfg.Provider, cfg.Model)
+		if !cfg.SubmittedAt.IsZero() {
+			trace.Start = cfg.SubmittedAt
+		}
+		ctx = provider.WithRequestTrace(ctx, trace)
+		defer func() { trace.Finish(result, retErr) }()
+	}
 	if cfg.Prewarm != nil {
 		cfg.Prewarm(ctx)
 	}
@@ -118,7 +128,9 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 		Messages:            msgs,
 		Tools:               agentCtx.Tools,
 	}
-	trace.SetPromptSummary(len(systemPrompt), len(agentCtx.Tools), len(msgs), provider.PromptFingerprint(systemPrompt, agentCtx.Tools))
+	if trace != nil {
+		trace.Prompt(llm)
+	}
 	// 4. resolve API key dynamically, fall back to static.
 	key := cfg.APIKey
 	if cfg.GetAPIKey != nil {
@@ -154,6 +166,7 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 	}
 
 	events := stream.Events()
+	awaitDelivery := trace != nil
 	for {
 		select {
 		case <-ctx.Done():
@@ -169,6 +182,9 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 					return agentcore.AssistantMessage{}, err
 				}
 				return final, nil
+			}
+			if awaitDelivery && trace.Delivered(ev) {
+				awaitDelivery = false
 			}
 			switch e := ev.(type) {
 			case provider.StreamStartEvent:

@@ -46,10 +46,60 @@ type RequestTrace struct {
 	ToolCount         int
 	MessageCount      int
 
-	emitted bool
+	network       networkTiming
+	cacheReported bool
+	finalized     bool
+	staticPrefix  string
+	firstDelivery time.Time
+	emitted       bool
 }
 
 type requestTraceKey struct{}
+
+func RequestTracing() bool { return requestTraceEnabled() || diagtrace.Enabled() }
+
+// Finish uses the outer loop's verdict, not the outcome of an individual
+// transport attempt. A retry or wire switch may have recovered that failure.
+func (t *RequestTrace) Finish(msg agentcore.AssistantMessage, err error) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.DoneAt = time.Now()
+	t.finalized = true
+	t.Failed = err != nil || msg.StopReason == agentcore.StopReasonError || msg.StopReason == agentcore.StopReasonAborted || msg.StopReason == ""
+	t.observeUsageLocked(msg.Usage)
+	t.mu.Unlock()
+	t.Emit()
+}
+
+func (t *RequestTrace) Delivered(ev StreamEvent) bool {
+	if t == nil || !streamEventsProgress([]StreamEvent{ev}) {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.firstDelivery = time.Now()
+	if t.FirstTokenAt.IsZero() {
+		t.FirstTokenAt = t.firstDelivery
+	}
+	return true
+}
+
+func (t *RequestTrace) Prompt(llm LlmContext) {
+	if t == nil {
+		return
+	}
+	full := PromptFingerprint(llm.SystemPrompt, llm.Tools)
+	static := full
+	if llm.SystemPromptStatic != "" && llm.SystemPromptStatic != llm.SystemPrompt {
+		static = PromptFingerprint(llm.SystemPromptStatic, llm.Tools)
+	}
+	t.mu.Lock()
+	t.staticPrefix = static
+	t.mu.Unlock()
+	t.SetPromptSummary(len(llm.SystemPrompt), len(llm.Tools), len(llm.Messages), full)
+}
 
 // NewRequestTrace starts a trace at the current instant. The runtime creates
 // it before context shaping so build_ms covers the local work before the HTTP
@@ -99,45 +149,12 @@ func PromptFingerprint(systemPrompt string, tools []agentcore.AgentTool) string 
 		h.Write([]byte{0})
 		h.Write([]byte(tool.Name()))
 		h.Write([]byte{0})
-		h.Write([]byte(tool.Schema()))
+		h.Write([]byte(tool.Description()))
+		h.Write([]byte{0})
+		h.Write(tool.Schema())
 	}
 	sum := h.Sum(nil)
 	return fmt.Sprintf("%x", sum[:8])
-}
-
-// MarkConnectStart records the start of the first client.Do attempt.
-func (t *RequestTrace) MarkConnectStart(at time.Time) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.ConnectStartAt.IsZero() {
-		t.ConnectStartAt = at
-	}
-}
-
-// MarkAttempt counts a request attempt, including retries.
-func (t *RequestTrace) MarkAttempt() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.Attempts++
-	t.mu.Unlock()
-}
-
-// MarkRequestBuilt records when NewRequest returned the first request.
-func (t *RequestTrace) MarkRequestBuilt(at time.Time, bytes int64) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.RequestBuiltAt.IsZero() {
-		t.RequestBuiltAt = at
-		t.RequestBytes = bytes
-	}
 }
 
 // MarkHeaders records acceptance of response headers for the final attempt.
@@ -182,7 +199,9 @@ func (t *RequestTrace) MarkDone(at time.Time) {
 		return
 	}
 	t.mu.Lock()
-	t.DoneAt = at
+	if !t.finalized {
+		t.DoneAt = at
+	}
 	t.mu.Unlock()
 }
 
@@ -203,7 +222,9 @@ func (t *RequestTrace) MarkFailed() {
 		return
 	}
 	t.mu.Lock()
-	t.Failed = true
+	if !t.finalized {
+		t.Failed = true
+	}
 	t.mu.Unlock()
 }
 
@@ -213,26 +234,29 @@ func (t *RequestTrace) ObserveEvents(events []StreamEvent) {
 	if t == nil || len(events) == 0 {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	for _, ev := range events {
 		switch e := ev.(type) {
 		case StreamDoneEvent:
-			t.observeUsageLocked(e.Message.Usage)
+			t.mu.Lock()
+			if !t.finalized {
+				t.Failed = false
+				t.observeUsageLocked(e.Message.Usage)
+			}
+			t.mu.Unlock()
 		case StreamErrorEvent:
-			t.Failed = true
-			t.observeUsageLocked(e.Message.Usage)
+			t.MarkFailed()
 		}
 	}
 }
 
 func (t *RequestTrace) observeUsageLocked(u *agentcore.Usage) {
 	if u == nil {
-		return
+		u = &agentcore.Usage{}
 	}
 	t.InputTokens = u.InputTokens
 	t.OutputTokens = u.OutputTokens
-	t.CacheReadTokens = u.CacheReadTokens
+	t.cacheReported = u.CacheReported
+	t.CacheReadTokens = u.CacheReadTokens + u.IncludedCacheTokens
 	t.CacheWrite = u.CacheWriteTokens
 }
 
@@ -256,21 +280,27 @@ func (t *RequestTrace) formatLocked(now time.Time) string {
 	if t.Failed {
 		status = "error"
 	}
-	cacheState := "none"
+	cacheState := "unknown"
 	switch {
 	case t.CacheReadTokens > 0:
 		cacheState = "hit"
 	case t.CacheWrite > 0:
 		cacheState = "write"
+	case t.cacheReported:
+		cacheState = "miss"
 	}
-	prewarmState := "miss"
-	if t.WarmHit {
+	prewarmState := "unknown"
+	if t.network.reused {
+		prewarmState = "pooled"
+	} else if t.WarmHit {
 		prewarmState = "hit"
+	} else if !t.network.got.IsZero() {
+		prewarmState = "miss"
 	}
 	return fmt.Sprintf(
 		"golder: request-trace provider=%s model=%s status=%s total_ms=%d build_ms=%d headers_ms=%d first_sse_ms=%d first_token_ms=%d request_bytes=%d attempts=%d http=%s prewarm=%s cache=%s cache_read=%d cache_write=%d input_tokens=%d output_tokens=%d prefix=%s system_chars=%d tools=%d messages=%d",
-		t.Provider,
-		t.Model,
+		traceLabel(t.Provider),
+		traceLabel(t.Model),
 		status,
 		msBetween(t.Start, done),
 		msBetween(t.Start, t.RequestBuiltAt),
@@ -290,7 +320,7 @@ func (t *RequestTrace) formatLocked(now time.Time) string {
 		t.SystemChars,
 		t.ToolCount,
 		t.MessageCount,
-	)
+	) + t.network.summary(t.Start) + fmt.Sprintf(" static_prefix=%s first_delivery_ms=%d", t.staticPrefix, msBetween(t.Start, t.firstDelivery))
 }
 
 // Emit writes one trace line at most once. It is thereafter always recorded in

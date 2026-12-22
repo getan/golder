@@ -78,7 +78,7 @@ func Run(opts Options) (runErr error) {
 	}()
 	prepareTerminalPalette(startupQueriesDisabled())
 	trace.event("model begin")
-	m := NewModel(opts).withSession(s, history)
+	m := newModelForSession(opts, s).withSession(s, history)
 	stopUpdates := m.startUpdateMonitor()
 	defer stopUpdates()
 	trace.event("model end trust_pending=%t logo_running=%t", m.pendingTrust, m.logoRunning)

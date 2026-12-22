@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	prewarmDialTimeout = 10 * time.Second
+	prewarmDialTimeout = 5 * time.Second
 	prewarmTTL         = 30 * time.Second
+	maxWarmRoutes      = 16
 )
 
 type warmKind uint8
@@ -29,25 +32,35 @@ type warmKey struct {
 }
 
 type warmEntry struct {
-	key       warmKey
+	cancel    context.CancelFunc
+	stop      func() bool
+	timer     *time.Timer
 	ready     chan struct{}
 	conn      net.Conn
-	err       error
 	createdAt time.Time
-	claimed   bool
 }
 
 // warmDialer keeps at most one short-lived, unclaimed connection per route
-// target. A request that arrives while the dial is in flight waits for the same
-// attempt instead of opening a duplicate; expiry or failure simply falls back
-// to a normal dial. Prewarmed connections are never sent any bytes until the
-// HTTP transport adopts them.
+// target. Track live physical connections (including the raw TCP connection
+// under TLS) so a healthy pool needs no speculative dials.
 type warmDialer struct {
 	base    *net.Dialer
 	tlsBase *tls.Config
 
 	mu      sync.Mutex
 	entries map[warmKey]*warmEntry
+	live    map[warmKey]int
+}
+
+type trackedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
 }
 
 func newWarmDialer(base *net.Dialer, tlsBase *tls.Config) *warmDialer {
@@ -58,6 +71,7 @@ func newWarmDialer(base *net.Dialer, tlsBase *tls.Config) *warmDialer {
 		base:    base,
 		tlsBase: tlsBase,
 		entries: make(map[warmKey]*warmEntry),
+		live:    make(map[warmKey]int),
 	}
 }
 
@@ -76,12 +90,14 @@ type Prewarmer interface {
 
 // PrewarmFunc adapts a Provider into the runtime's optional prewarm hook.
 func PrewarmFunc(p Provider) func(context.Context) {
-	if p == nil {
+	pw, ok := p.(Prewarmer)
+	if !ok {
 		return nil
 	}
 	return func(ctx context.Context) {
-		if pw, ok := p.(Prewarmer); ok {
-			pw.Prewarm(ctx)
+		// Even resolving the user's proxy file can block on slow filesystems.
+		if ctx.Err() == nil && os.Getenv("GOLDER_PREWARM") != "0" {
+			go pw.Prewarm(ctx)
 		}
 	}
 }
@@ -90,11 +106,15 @@ func PrewarmFunc(p Provider) func(context.Context) {
 // as clientForURL. Only DNS/TCP/TLS setup is performed; no request body or
 // credential is sent. Unknown schemes and invalid proxy settings are ignored.
 func PrewarmRoute(ctx context.Context, providerName, rawURL string) {
+	prewarmRoute(ctx, providerName, rawURL, false)
+}
+
+func prewarmRoute(ctx context.Context, providerName, rawURL string, tcpOnly bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
+	if rawURL == "" || ctx.Err() != nil || os.Getenv("GOLDER_PREWARM") == "0" {
 		return
 	}
 	u, err := url.Parse(rawURL)
@@ -141,7 +161,7 @@ func PrewarmRoute(ctx context.Context, providerName, rawURL string) {
 		}
 	}
 	key := warmKey{addr: net.JoinHostPort(u.Hostname(), port)}
-	if strings.EqualFold(u.Scheme, "https") {
+	if !tcpOnly && strings.EqualFold(u.Scheme, "https") {
 		key.kind = warmTLS
 		key.serverName = u.Hostname()
 	} else {
@@ -153,58 +173,62 @@ func PrewarmRoute(ctx context.Context, providerName, rawURL string) {
 // Warm starts one asynchronous connection attempt for key unless an unexpired
 // entry is already pending/ready.
 func (d *warmDialer) Warm(ctx context.Context, key warmKey) {
-	if d == nil || key.addr == "" {
+	if d == nil || key.addr == "" || ctx.Err() != nil {
 		return
 	}
-	now := time.Now()
 	d.mu.Lock()
-	if existing, ok := d.entries[key]; ok {
-		if now.Sub(existing.createdAt) < prewarmTTL {
-			d.mu.Unlock()
-			return
-		}
-		d.removeLocked(key, existing)
+	if d.live[key] > 0 || d.entries[key] != nil || len(d.entries) >= maxWarmRoutes {
+		d.mu.Unlock()
+		return
 	}
-	entry := &warmEntry{key: key, ready: make(chan struct{}), createdAt: now}
+	dialCtx, cancel := context.WithTimeout(ctx, prewarmDialTimeout)
+	entry := &warmEntry{ready: make(chan struct{}), createdAt: time.Now(), cancel: cancel}
 	d.entries[key] = entry
+	entry.stop = context.AfterFunc(ctx, func() { d.expire(key, entry) })
 	d.mu.Unlock()
 
-	dialCtx, cancel := context.WithTimeout(ctx, prewarmDialTimeout)
 	go func() {
 		defer cancel()
 		conn, err := d.dial(dialCtx, key)
 		d.mu.Lock()
-		entry.conn = conn
-		entry.err = err
-		ready := entry.ready
-		d.mu.Unlock()
-		close(ready)
-		if err != nil {
-			d.mu.Lock()
+		if d.entries[key] != entry || err != nil || ctx.Err() != nil {
 			if d.entries[key] == entry {
 				delete(d.entries, key)
 			}
-			d.mu.Unlock()
-			return
+			entry.stop()
+		} else {
+			entry.conn, conn = conn, nil
+			ttl := prewarmTTL
+			// HTTP/2 peers generally require the client preface promptly.
+			if c, ok := entry.conn.(*tls.Conn); ok && c.ConnectionState().NegotiatedProtocol == "h2" {
+				ttl = 5 * time.Second
+			}
+			entry.timer = time.AfterFunc(ttl, func() { d.expire(key, entry) })
 		}
-		time.AfterFunc(prewarmTTL, func() { d.expire(key, entry) })
+		close(entry.ready)
+		d.mu.Unlock()
+		if conn != nil {
+			conn.Close()
+		}
 	}()
-}
-
-func (d *warmDialer) removeLocked(key warmKey, entry *warmEntry) {
-	if d.entries[key] == entry {
-		delete(d.entries, key)
-	}
-	if entry.conn != nil && !entry.claimed {
-		entry.conn.Close()
-		entry.conn = nil
-	}
 }
 
 func (d *warmDialer) expire(key warmKey, entry *warmEntry) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.removeLocked(key, entry)
+	var conn net.Conn
+	if d.entries[key] == entry {
+		delete(d.entries, key)
+		entry.cancel()
+		entry.stop()
+		if entry.timer != nil {
+			entry.timer.Stop()
+		}
+		conn, entry.conn = entry.conn, nil
+	}
+	d.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
 }
 
 func (d *warmDialer) acquire(ctx context.Context, key warmKey) (net.Conn, bool, error) {
@@ -217,36 +241,67 @@ func (d *warmDialer) acquire(ctx context.Context, key warmKey) (net.Conn, bool, 
 		d.mu.Unlock()
 		return nil, false, nil
 	}
-	if time.Since(entry.createdAt) >= prewarmTTL {
-		d.removeLocked(key, entry)
-		d.mu.Unlock()
-		return nil, false, nil
-	}
 	d.mu.Unlock()
 
+	// Never serialize a foreground dial behind the speculative timeout.
+	// Give a nearly finished handshake a short head start, then race it.
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	var fresh chan dialResult
+	timer := time.NewTimer(5 * time.Millisecond)
+	defer timer.Stop()
 	select {
 	case <-entry.ready:
 	case <-ctx.Done():
 		return nil, false, ctx.Err()
+	case <-timer.C:
+		raceCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		fresh = make(chan dialResult)
+		go func() {
+			c, err := d.dial(raceCtx, key)
+			select {
+			case fresh <- dialResult{c, err}:
+			case <-raceCtx.Done():
+				if c != nil {
+					c.Close()
+				}
+			}
+		}()
+		select {
+		case result := <-fresh:
+			if result.conn != nil {
+				go d.expire(key, entry)
+			}
+			return result.conn, false, result.err
+		case <-entry.ready:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
 	}
 
 	d.mu.Lock()
-	if entry.claimed {
+	if d.entries[key] != entry || entry.conn == nil {
 		d.mu.Unlock()
-		return nil, false, nil
-	}
-	if d.entries[key] == entry {
-		delete(d.entries, key)
-	}
-	if entry.err != nil || entry.conn == nil || time.Since(entry.createdAt) >= prewarmTTL {
-		if entry.conn != nil {
-			entry.conn.Close()
-			entry.conn = nil
+		if fresh != nil {
+			select {
+			case result := <-fresh:
+				return result.conn, false, result.err
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			}
 		}
-		d.mu.Unlock()
 		return nil, false, nil
 	}
-	entry.claimed = true
+	if time.Since(entry.createdAt) >= prewarmTTL || !entry.stop() {
+		d.mu.Unlock()
+		go d.expire(key, entry)
+		return nil, false, nil
+	}
+	delete(d.entries, key)
+	entry.timer.Stop()
 	conn := entry.conn
 	d.mu.Unlock()
 	return conn, true, nil
@@ -257,17 +312,36 @@ func (d *warmDialer) dial(ctx context.Context, key warmKey) (net.Conn, error) {
 	if base == nil {
 		base = &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	}
-	if key.kind == warmTCP {
-		return base.DialContext(ctx, "tcp", key.addr)
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, prewarmDialTimeout)
-	defer cancel()
-	raw, err := base.DialContext(dialCtx, "tcp", key.addr)
+	raw, err := base.DialContext(ctx, "tcp", key.addr)
 	if err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	d.live[key]++
+	d.mu.Unlock()
+	raw = &trackedConn{Conn: raw, release: func() {
+		d.mu.Lock()
+		d.live[key]--
+		if d.live[key] == 0 {
+			delete(d.live, key)
+		}
+		d.mu.Unlock()
+	}}
+	if key.kind == warmTCP {
+		return raw, nil
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	tlsConn := tls.Client(raw, d.tlsConfig(key.serverName))
-	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+	ct := httptrace.ContextClientTrace(ctx)
+	if ct != nil && ct.TLSHandshakeStart != nil {
+		ct.TLSHandshakeStart()
+	}
+	err = tlsConn.HandshakeContext(dialCtx)
+	if ct != nil && ct.TLSHandshakeDone != nil {
+		ct.TLSHandshakeDone(tlsConn.ConnectionState(), err)
+	}
+	if err != nil {
 		raw.Close()
 		return nil, err
 	}
@@ -294,17 +368,11 @@ func (d *warmDialer) tlsConfig(serverName string) *tls.Config {
 // TCP connection when one is ready (plain HTTP or the proxy hop for HTTPS),
 // otherwise it dials normally.
 func (d *warmDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if network != "tcp" && network != "tcp4" && network != "tcp6" {
-		return d.dial(ctx, warmKey{kind: warmTCP, addr: addr})
+	if network != "tcp" {
+		return d.base.DialContext(ctx, network, addr)
 	}
 	key := warmKey{kind: warmTCP, addr: addr}
-	if conn, ok, err := d.acquire(ctx, key); err != nil {
-		return nil, err
-	} else if ok {
-		RequestTraceFromContext(ctx).MarkWarmHit()
-		return conn, nil
-	}
-	return d.dial(ctx, key)
+	return d.foreground(ctx, key)
 }
 
 // DialTLSContext is installed on direct provider transports. It adopts a
@@ -314,10 +382,16 @@ func (d *warmDialer) DialContext(ctx context.Context, network, addr string) (net
 func (d *warmDialer) DialTLSContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	serverName := tlsServerName(addr)
 	key := warmKey{kind: warmTLS, addr: addr, serverName: serverName}
+	return d.foreground(ctx, key)
+}
+
+func (d *warmDialer) foreground(ctx context.Context, key warmKey) (net.Conn, error) {
 	if conn, ok, err := d.acquire(ctx, key); err != nil {
 		return nil, err
-	} else if ok {
-		RequestTraceFromContext(ctx).MarkWarmHit()
+	} else if conn != nil {
+		if ok {
+			RequestTraceFromContext(ctx).MarkWarmHit()
+		}
 		return conn, nil
 	}
 	return d.dial(ctx, key)

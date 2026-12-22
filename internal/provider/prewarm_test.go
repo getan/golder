@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+func readyWarm(t *testing.T, pool *warmDialer, key warmKey) {
+	t.Helper()
+	pool.Warm(t.Context(), key)
+	pool.mu.Lock()
+	e := pool.entries[key]
+	pool.mu.Unlock()
+	if e == nil {
+		t.Fatal("warm dial failed")
+	}
+	select {
+	case <-e.ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("warm dial stalled")
+	}
+}
+
 func TestWarmDialerReusesPrewarmedTCPConnection(t *testing.T) {
 	var newConns atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +44,7 @@ func TestWarmDialerReusesPrewarmedTCPConnection(t *testing.T) {
 
 	pool := newWarmDialer(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}, nil)
 	addr := srv.Listener.Addr().String()
-	pool.Warm(context.Background(), warmKey{kind: warmTCP, addr: addr})
+	readyWarm(t, pool, warmKey{kind: warmTCP, addr: addr})
 
 	tr := &http.Transport{
 		DialContext:       pool.DialContext,
@@ -82,7 +98,7 @@ func TestWarmDialerPrewarmsTLSHTTP2(t *testing.T) {
 		&tls.Config{InsecureSkipVerify: true},
 	)
 	addr := srv.Listener.Addr().String()
-	pool.Warm(context.Background(), warmKey{kind: warmTLS, addr: addr, serverName: tlsServerName(addr)})
+	readyWarm(t, pool, warmKey{kind: warmTLS, addr: addr, serverName: tlsServerName(addr)})
 
 	tr := &http.Transport{
 		DialContext:       pool.DialContext,

@@ -1,6 +1,9 @@
 package provider
 
-import "strings"
+import (
+	"os"
+	"strings"
+)
 
 // systemPromptDynamicMarker separates the stable base instruction from the
 // environment/project-instruction suffix assembled by BuildSystemPrompt.
@@ -19,12 +22,21 @@ func SplitSystemPrompt(full string) (static, dynamic string) {
 	return full, ""
 }
 
-// anthropicPromptCacheEnabled is a provider-capability gate: only verified
-// first-party Anthropic endpoints receive cache_control fields. Strict
-// Anthropic-compatible gateways keep the historical single-string system body.
-func anthropicPromptCacheEnabled(providerName string) bool {
+// Extended retention is independent of routing and response storage. It can
+// change data handling, so require an explicit root even for first-party APIs.
+func cacheRetention(base string) string {
+	if endpointOptIn("GOLDER_CACHE_24H_ENDPOINTS", base) {
+		return "24h"
+	}
+	return ""
+}
+
+// Only native Anthropic and explicitly selected Messages gateways get blocks.
+func anthropicPromptCacheEnabled(providerName, baseURL string) bool {
 	spec, ok := LookupProviderSpec(providerName)
-	return ok && spec.PromptCacheControl
+	return os.Getenv("GOLDER_PROMPT_CACHE") != "0" &&
+		((ok && spec.PromptCacheControl && strings.TrimRight(baseURL, "/") == spec.DefaultBaseURL) ||
+			endpointOptIn("GOLDER_MESSAGES_CACHE_ENDPOINTS", baseURL))
 }
 
 func anthropicCacheControl() map[string]any {
@@ -39,12 +51,8 @@ func anthropicSystemBlocks(req CompletionRequest) any {
 	full := req.Context.SystemPrompt
 	static := req.Context.SystemPromptStatic
 	dynamic := req.Context.SystemPromptDynamic
-	if static == "" && dynamic == "" {
-		static = full
-	}
-	if static == "" {
-		static = full
-		dynamic = ""
+	if static == "" || static+dynamic != full {
+		static, dynamic = SplitSystemPrompt(full)
 	}
 	blocks := make([]map[string]any, 0, 2)
 	if static != "" {

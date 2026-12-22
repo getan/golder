@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -394,6 +395,12 @@ type Model struct {
 // derived from Options; withSession rebinds it to the session's live config so a
 // /model switch reaches the run loop.
 func NewModel(opts Options) Model {
+	return newModelForSession(opts, nil)
+}
+
+// Production already loaded templates, skills and the model catalog while
+// opening the session. Don't build a second registry just to discard it.
+func newModelForSession(opts Options, s *runSession) Model {
 	remote := isSSHSession()
 	opts.NoAnimations = opts.NoAnimations || noAnimationsFromEnv()
 	cwd, err := os.Getwd()
@@ -404,14 +411,17 @@ func NewModel(opts Options) Model {
 		cwd = opts.Manager.Project
 	}
 	theme := DefaultTheme()
-	live := &cli.LiveConfig{
-		Model:         opts.Model,
-		ProviderName:  opts.ProviderName,
-		Provider:      opts.Provider,
-		BaseURL:       opts.BaseURL,
-		Protocol:      opts.Protocol,
-		ThinkingLevel: opts.ThinkingLevel,
-		ContextWindow: cli.ResolveContextWindow(opts.ProviderName, opts.Model),
+	if s == nil {
+		live := &cli.LiveConfig{
+			Model:         opts.Model,
+			ProviderName:  opts.ProviderName,
+			Provider:      opts.Provider,
+			BaseURL:       opts.BaseURL,
+			Protocol:      opts.Protocol,
+			ThinkingLevel: opts.ThinkingLevel,
+			ContextWindow: cli.ResolveContextWindow(opts.ProviderName, opts.Model),
+		}
+		s = &runSession{live: live, slash: newSlashRegistry(opts, live)}
 	}
 	bar := newStatusBar(theme, opts, cwd)
 	if remote {
@@ -426,8 +436,8 @@ func NewModel(opts Options) Model {
 		statusBar:         bar,
 		gitRefresh:        newGitRefreshState(),
 		toolCards:         make(map[string]*toolCard),
-		slash:             newSlashRegistry(opts, live),
-		live:              live,
+		slash:             s.slash,
+		live:              s.live,
 		remoteTerminal:    remote,
 		noTerminalQueries: startupQueriesDisabled(),
 		menu:              newSlashMenu(theme),
@@ -1061,6 +1071,11 @@ func (m Model) resumeSession(arg string) (tea.Model, tea.Cmd) {
 // requested declaratively via the AltScreen field on the View returned by View.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{func() tea.Msg { return gitRefreshStartMsg{} }, m.input.Focus(), browserContinuationTickCmd()}
+	if m.session != nil && m.session.trusted && m.live != nil && !m.pendingTrust && m.opts.Manager == nil {
+		if warm := provider.PrewarmFunc(m.live.Provider); warm != nil {
+			cmds = append(cmds, func() tea.Msg { warm(context.Background()); return nil })
+		}
+	}
 	if m.opts.Manager != nil {
 		cmds = append(cmds, managerRefresh(m.opts.Manager, true))
 	}
@@ -4500,6 +4515,8 @@ func (m Model) pumpNext() tea.Cmd {
 	return nil
 }
 
+var traceFirstView sync.Once
+
 // View implements tea.Model. It renders the shell: the scrolling transcript
 // filling the top rows, then the autocomplete popup (when open) and the
 // multi-line input editor, and finally the persistent status bar (#386) on the
@@ -4509,6 +4526,11 @@ func (m Model) pumpNext() tea.Cmd {
 // user's scrollback on quit.
 func (m Model) View() tea.View {
 	v := m.view()
+	if m.width > 0 && m.height > 0 && diagtrace.Enabled() {
+		traceFirstView.Do(func() {
+			diagtrace.Event("tui", "first_sized_view_ms=%d", time.Since(diagtrace.Started()).Milliseconds())
+		})
+	}
 	// A standalone local terminal can report its own focus; in workspace,
 	// tuios-mini reports pane focus using the same DEC 1004 protocol. SSH
 	// sessions leave focus reporting off: the bastion terminal emulator may not

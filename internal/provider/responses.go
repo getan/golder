@@ -28,8 +28,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
@@ -53,6 +55,7 @@ type responsesDriver struct {
 	// clientOpts are extra SDK options; tests inject option.WithHTTPClient here
 	// to stub the transport.
 	clientOpts []option.RequestOption
+	socket     responseSocket
 }
 
 // NewOpenAIResponsesProvider builds a Responses API provider targeting baseURL.
@@ -70,7 +73,11 @@ func NewOpenAIResponsesProvider(name, baseURL string, models []Model) *responses
 func (d *responsesDriver) Name() string    { return d.name }
 func (d *responsesDriver) Models() []Model { return d.models }
 
-func (d *responsesDriver) Prewarm(ctx context.Context) { PrewarmRoute(ctx, d.name, d.baseURL) }
+func (d *responsesDriver) Prewarm(ctx context.Context) {
+	// Upgrade requires HTTP/1.1. Warm the raw socket rather than negotiating
+	// h2 on a connection that the WebSocket transport cannot adopt.
+	prewarmRoute(ctx, d.name, d.baseURL, d.socketEnabled())
+}
 
 // StreamCompletion issues a streaming Responses API call and surfaces the result
 // on an AssistantMessageEventStream: a start event, incremental text events as
@@ -94,19 +101,23 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 			opts = append(opts, option.WithHeader(name, sid))
 		}
 	}
-	if pc := clientForStream(ctx, d.name, d.baseURL); pc != nil {
+	pc := clientForStream(ctx, d.name, d.baseURL)
+	if pc != nil {
 		// The SDK's SSE decoder dispatches an event on every blank line, so a
 		// contentless frame (a keep-alive, a stray separator) reaches
 		// json.Unmarshal as empty input and fails the whole run with
 		// "unexpected end of JSON input". guardSSEFrames copies the client and
 		// drops those frames; see sse_guard.go.
 		opts = append(opts, option.WithHTTPClient(guardSSEFrames(pc)))
+		opts = append(opts, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			return sendStreamRequest(r, pc, next, requestEncoding(d.baseURL, WireResponses))
+		}))
 	}
 	opts = append(opts, d.clientOpts...)
 	client := openai.NewClient(opts...)
 
 	stream := NewAssistantMessageEventStream(0)
-	go d.pump(ctx, stream, &client, req)
+	go d.pump(ctx, stream, &client, pc, req)
 	return stream, nil
 }
 
@@ -121,7 +132,7 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 // the final aggregation matches the non-streamed result exactly. If no completed
 // event arrives (a truncated stream that still ended cleanly), the accumulated
 // delta text is used as a fallback.
-func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEventStream, client *openai.Client, req CompletionRequest) {
+func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEventStream, client *openai.Client, route *http.Client, req CompletionRequest) {
 	defer stream.Close()
 
 	if err := stream.Emit(ctx, StreamStartEvent{Partial: d.newPartial()}); err != nil {
@@ -148,7 +159,26 @@ func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEven
 		traceID := nextResponsesTrace()
 		traceID.event("attempt=%d hosted_search=%t", attempt, useHosted)
 		params := buildResponsesParamsTraced(d.name, req, useHosted, traceID)
-		msg, empty, err := d.runOnce(ctx, stream, client, params, seen, traceID)
+		params.ServiceTier = responses.ResponseNewParamsServiceTier(serviceTier(d.baseURL))
+		if retention := cacheRetention(d.baseURL); retention != "" {
+			params.SetExtraFields(map[string]any{"prompt_cache_retention": retention})
+		}
+		var source responseEvents
+		if d.socketEnabled() && requestSessionID(req.Config.Extra) != "" {
+			// A transport fallback must not change the retention policy.
+			params.Store = openai.Bool(false)
+			if attempt == 0 {
+				source = d.socket.open(ctx, d, route, req, params, useHosted)
+			}
+		}
+		if source == nil {
+			source = client.Responses.NewStreaming(ctx, params)
+		}
+		msg, empty, err := d.runOnce(ctx, stream, source, params, seen, traceID)
+		if errors.Is(err, errPreviousMissing) && empty && ctx.Err() == nil {
+			// Explicit rejection before generation: resend the complete history once.
+			msg, empty, err = d.runOnce(ctx, stream, client.Responses.NewStreaming(ctx, params), params, seen, traceID)
+		}
 		traceID.result(err, empty)
 		if err == nil {
 			// Bind opaque state to the requested model, not a gateway's resolved
@@ -176,7 +206,15 @@ func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEven
 				retriedAnswerless = true
 				continue
 			}
-			stream.Emit(ctx, StreamDoneEvent{Message: msg})
+			done := StreamDoneEvent{Message: msg}
+			if trace := RequestTraceFromContext(ctx); trace != nil {
+				if msg.HasVisibleOutput() || msg.HasThinking() {
+					trace.MarkFirstToken(time.Now())
+				}
+				trace.ObserveEvents([]StreamEvent{done})
+				trace.MarkDone(time.Now())
+			}
+			stream.Emit(ctx, done)
 			return
 		}
 		// Retry only a pristine first attempt: any accumulated content means
@@ -190,6 +228,7 @@ func (d *responsesDriver) pump(ctx context.Context, stream *AssistantMessageEven
 		// A cut stream (dropped connection, idle, stall) is retried by
 		// streamretry.go, one layer up: the policy is wire-agnostic, so it lives
 		// there rather than here.
+		RequestTraceFromContext(ctx).MarkFailed()
 		d.emitError(stream, err)
 		return
 	}
@@ -236,11 +275,10 @@ func wireMismatchText(text string) bool {
 		(strings.Contains(msg, "unsupported_model") && strings.Contains(msg, "endpoint"))
 }
 
-// runOnce consumes one Responses SSE stream, emitting text/thinking/tool-call
+// runOnce consumes one Responses event stream, emitting text/thinking/tool-call
 // partials as they arrive, and returns the terminal message (from the
 // authoritative response.completed payload) or the failure.
-func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageEventStream, client *openai.Client, params responses.ResponseNewParams, seen map[string]bool, traceID responsesTraceID) (agentcore.AssistantMessage, bool, error) {
-	sse := client.Responses.NewStreaming(ctx, params)
+func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageEventStream, sse responseEvents, params responses.ResponseNewParams, seen map[string]bool, traceID responsesTraceID) (agentcore.AssistantMessage, bool, error) {
 	defer sse.Close()
 
 	var text strings.Builder
@@ -262,11 +300,24 @@ func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageE
 		}
 		return nil
 	}
+	trace := RequestTraceFromContext(ctx)
+	firstFrame := true
 	for sse.Next() {
 		if ctx.Err() != nil {
 			return agentcore.AssistantMessage{}, empty(), ctx.Err()
 		}
-		switch variant := sse.Current().AsAny().(type) {
+		event := sse.Current()
+		if trace != nil {
+			if firstFrame {
+				trace.MarkFirstSSE(time.Now())
+				firstFrame = false
+			}
+			if responsesEventProgress([]byte(event.RawJSON())) && (!strings.HasSuffix(event.Type, ".delta") || event.JSON.Delta.Raw() != `""`) {
+				trace.MarkFirstToken(time.Now())
+				trace = nil
+			}
+		}
+		switch variant := event.AsAny().(type) {
 		case responses.ResponseCreatedEvent:
 			responseID = variant.Response.ID
 			responseModel = string(variant.Response.Model)
@@ -364,6 +415,10 @@ func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageE
 	// belongs in protocol state and may be rendered without reconstructing it.
 	if thinkingText := reasoningItemsText(msg.ReasoningItems); thinkingText != "" && !hasThinkingContent(msg.Content) {
 		msg.Content = append(agentcore.ContentList{agentcore.NewThinkingContent(thinkingText)}, msg.Content...)
+	}
+	if ws, ok := sse.(*socketEvents); ok && completed != nil && msg.HasVisibleOutput() {
+		msg.Model = string(params.Model)
+		ws.commit(msg)
 	}
 	return msg, empty(), nil
 }
@@ -503,8 +558,10 @@ func (d *responsesDriver) mapResponse(resp *responses.Response, seen map[string]
 	}
 	if resp.Usage.InputTokens != 0 || resp.Usage.OutputTokens != 0 {
 		msg.Usage = &agentcore.Usage{
-			InputTokens:  int(resp.Usage.InputTokens),
-			OutputTokens: int(resp.Usage.OutputTokens),
+			InputTokens:         int(resp.Usage.InputTokens),
+			OutputTokens:        int(resp.Usage.OutputTokens),
+			IncludedCacheTokens: int(resp.Usage.InputTokensDetails.CachedTokens),
+			CacheReported:       resp.Usage.InputTokensDetails.JSON.CachedTokens.Valid(),
 		}
 	}
 	return msg

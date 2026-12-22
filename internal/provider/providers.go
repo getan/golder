@@ -89,7 +89,7 @@ func (d *openAICompatDriver) StreamCompletion(ctx context.Context, req Completio
 	if err := checkImageSupport(d.name, req.Model, d.models, req.Context.Messages); err != nil {
 		return nil, err
 	}
-	body, err := encodeOpenAIRequest(d.name, req)
+	body, err := encodeChatRequest(d.name, req, d.baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("%s: build request body: %w", d.name, err)
 	}
@@ -113,12 +113,16 @@ func (d *openAICompatDriver) StreamCompletion(ctx context.Context, req Completio
 		}
 		return httpReq, nil
 	}
-	return StreamRequest(ctx, TransportConfig{Client: clientForStream(ctx, d.name, d.baseURL), NewRequest: newReq, Decoder: NewOpenAIDecoder()})
+	return StreamRequest(ctx, TransportConfig{Client: clientForStream(ctx, d.name, d.baseURL), Encoding: requestEncoding(d.baseURL, WireChat), NewRequest: newReq, Decoder: NewOpenAIDecoder()})
 }
 
 // encodeOpenAIRequest serializes a CompletionRequest into an OpenAI Chat
 // Completions JSON body with streaming enabled and usage requested.
 func encodeOpenAIRequest(providerName string, req CompletionRequest) ([]byte, error) {
+	return encodeChatRequest(providerName, req, "")
+}
+
+func encodeChatRequest(providerName string, req CompletionRequest, baseURL string) ([]byte, error) {
 	msgs := make([]map[string]any, 0, len(req.Context.Messages)+1)
 	if sp := req.Context.SystemPrompt; sp != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": sp})
@@ -131,6 +135,12 @@ func encodeOpenAIRequest(providerName string, req CompletionRequest) ([]byte, er
 		"messages":       msgs,
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
+	}
+	if retention := cacheRetention(baseURL); retention != "" {
+		body["prompt_cache_retention"] = retention
+	}
+	if tier := serviceTier(baseURL); tier != "" {
+		body["service_tier"] = tier
 	}
 	// Reasoning effort: when a thinking level is requested, forward it as the
 	// OpenAI `reasoning_effort` field. Reasoning models (o-series, DeepSeek-R1,
@@ -312,7 +322,7 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 		return nil, err
 	}
 	plan := anthropicThinkingPlanFor(d.name, req.Model, req.Config.ThinkingLevel)
-	body, err := encodeAnthropicRequestWithPlan(d.name, req, d.models, plan)
+	body, err := encodeAnthropicRequestWithPlan(anthropicPromptCacheEnabled(d.name, d.baseURL), req, d.models, plan)
 	if err != nil {
 		return nil, fmt.Errorf("%s: build request body: %w", d.name, err)
 	}
@@ -343,6 +353,7 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 	}
 	return StreamRequest(ctx, TransportConfig{
 		Client:     clientForStream(ctx, d.name, d.baseURL),
+		Encoding:   requestEncoding(d.baseURL, WireMessages),
 		NewRequest: newReq,
 		Decoder:    NewAnthropicDecoder(),
 		// A model newer than the catalog still gets the thinking body it accepts:
@@ -360,7 +371,7 @@ func (d *anthropicCompatDriver) StreamCompletion(ctx context.Context, req Comple
 // the model accepts (see anthropicThinkingPlanFor); the same answer decides
 // whether history's thinking blocks may be echoed.
 func encodeAnthropicRequest(providerName string, req CompletionRequest, models []Model) ([]byte, error) {
-	return encodeAnthropicRequestWithPlan(providerName, req, models,
+	return encodeAnthropicRequestWithPlan(anthropicPromptCacheEnabled(providerName, anthropicBaseURL), req, models,
 		anthropicThinkingPlanFor(providerName, req.Model, req.Config.ThinkingLevel))
 }
 
@@ -368,14 +379,13 @@ func encodeAnthropicRequest(providerName string, req CompletionRequest, models [
 // thinking plan. The recovery path re-encodes the same request after a gateway
 // named the shape it accepts; going through the plan keeps one body builder, so
 // the corrected request cannot drift from the original.
-func encodeAnthropicRequestWithPlan(providerName string, req CompletionRequest, models []Model, plan anthropicThinkingPlan) ([]byte, error) {
+func encodeAnthropicRequestWithPlan(cacheEnabled bool, req CompletionRequest, models []Model, plan anthropicThinkingPlan) ([]byte, error) {
 	msgs := make([]map[string]any, 0, len(req.Context.Messages))
 	for _, m := range req.Context.Messages {
 		if enc := encodeAnthropicMessage(m, plan.thinking != nil); enc != nil {
 			msgs = append(msgs, enc)
 		}
 	}
-	cacheEnabled := anthropicPromptCacheEnabled(providerName)
 	if cacheEnabled {
 		applyAnthropicMessageCacheControl(msgs)
 	}
@@ -415,6 +425,9 @@ func encodeAnthropicRequestWithPlan(providerName string, req CompletionRequest, 
 		body["output_config"] = map[string]any{"effort": plan.effort}
 	}
 	if tools := encodeAnthropicTools(req.Context.Tools); len(tools) > 0 {
+		if cacheEnabled {
+			tools[len(tools)-1]["cache_control"] = anthropicCacheControl()
+		}
 		body["tools"] = tools
 	}
 	return json.Marshal(body)
@@ -493,7 +506,7 @@ func (d *anthropicCompatDriver) thinkingShapeCorrection(req CompletionRequest, p
 		if status != http.StatusBadRequest || !bytes.Contains(respBody, []byte(effortShapeHint)) {
 			return false
 		}
-		corrected, err := encodeAnthropicRequestWithPlan(d.name, req, d.models, anthropicThinkingPlan{
+		corrected, err := encodeAnthropicRequestWithPlan(anthropicPromptCacheEnabled(d.name, d.baseURL), req, d.models, anthropicThinkingPlan{
 			thinking: map[string]any{"type": "adaptive"},
 			effort:   adaptiveEffort(d.name, req.Model, req.Config.ThinkingLevel),
 		})

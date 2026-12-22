@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/getan/golder/internal/cli/config"
 )
@@ -171,6 +172,7 @@ var directTransport = func() *http.Transport {
 	tr.Proxy = nil // Provider selection must not become a process-wide proxy.
 	tr.ForceAttemptHTTP2 = true
 	tr.MaxIdleConnsPerHost = 8
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 10 * time.Second}
 	tr.DialContext = transportWarmDialer.DialContext
 	tr.DialTLSContext = transportWarmDialer.DialTLSContext
 	// The body guard only starts once response headers exist, so a server that

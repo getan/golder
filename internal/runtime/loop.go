@@ -223,6 +223,9 @@ type LoopEventStream = agentcore.EventStream[agentcore.AgentEvent, []agentcore.A
 // EventStream; a producer goroutine drives the loop and closes the stream when
 // the run ends.
 func agentLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfig) *LoopEventStream {
+	if cfg.SubmittedAt.IsZero() {
+		cfg.SubmittedAt = time.Now()
+	}
 	stream := agentcore.NewEventStream[agentcore.AgentEvent, []agentcore.AgentMessage](cfg.EventBuffer)
 	go func() {
 		// A panic anywhere in the loop must still terminate the stream: the
@@ -404,6 +407,12 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		// progress (text plus a tool call) or by anything else resuming the loop.
 		unfinished := 0
 		for { // inner loop: turns until no tool calls
+			if cfg.SubmittedAt.IsZero() {
+				cfg.SubmittedAt = time.Now()
+			}
+			if cfg.Prewarm != nil {
+				cfg.Prewarm(ctx)
+			}
 			if cfg.SyncTools != nil {
 				cfg.SyncTools(ctx, agentCtx)
 			}
@@ -413,6 +422,8 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			}
 
 			lcfg := cfg.LoopConfig
+			lcfg.Prewarm = nil // already started before SyncTools
+			cfg.SubmittedAt = time.Time{}
 			if needFirstTodo {
 				inner := lcfg.TransformContext
 				lcfg.TransformContext = func(ctx context.Context, msgs agentcore.MessageList) agentcore.MessageList {

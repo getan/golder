@@ -44,6 +44,11 @@ type Usage struct {
 	// their decoders leave these zero; context accounting adds them on top.
 	CacheReadTokens  int `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
+	// IncludedCacheTokens is the cached subset of InputTokens on inclusive
+	// wires. Never add it to the context budget. CacheReported distinguishes
+	// an explicit zero from a gateway which omitted the metric.
+	IncludedCacheTokens int  `json:"includedCacheTokens,omitempty"`
+	CacheReported       bool `json:"cacheReported,omitempty"`
 }
 
 // UserMessage is input from the user. Content is restricted at construction to

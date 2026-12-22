@@ -28,6 +28,7 @@ require (
 	github.com/getan/tuios-mini v0.10.58
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
+	github.com/klauspost/compress v1.18.6
 	github.com/mmonterroca/docxgo/v2 v2.16.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/muesli/termenv v0.16.0
@@ -90,7 +91,6 @@ require (
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
 	github.com/kenshaw/rasterm v0.1.17 // indirect
 	github.com/kevinburke/ssh_config v1.2.0 // indirect
-	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/lrstanley/bubbletint/v2 v2.0.2 // indirect
 	github.com/lrstanley/go-nf v0.0.0-20260418212552-215ab243b591 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect

@@ -181,7 +181,7 @@ func TestGeminiDecoder(t *testing.T) {
 	if msg.StopReason != agentcore.StopReasonEndTurn {
 		t.Errorf("stop = %q, want end_turn", msg.StopReason)
 	}
-	if msg.Usage == nil || msg.Usage.InputTokens != 7 || msg.Usage.OutputTokens != 3 || msg.Usage.CacheReadTokens != 2 {
+	if msg.Usage == nil || msg.Usage.InputTokens != 7 || msg.Usage.OutputTokens != 3 || msg.Usage.IncludedCacheTokens != 2 || msg.Usage.CacheReadTokens != 0 {
 		t.Errorf("usage = %+v, want 7/3/2", msg.Usage)
 	}
 	if tc, ok := msg.Content[2].(agentcore.ToolCallContent); !ok || tc.ThoughtSignature != "sig-1" {

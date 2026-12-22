@@ -52,6 +52,7 @@ type OpenAIDecoder struct {
 	legacyCallID  string
 	inputTokens   int
 	outputTokens  int
+	cachedTokens  *int
 	stopReason    string // mapped golder stop reason (empty until finish_reason)
 	done          bool
 }
@@ -97,6 +98,10 @@ type openaiChunk struct {
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
+		Details          struct {
+			Cached *int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		CacheHit *int `json:"prompt_cache_hit_tokens"`
 	} `json:"usage"`
 	// Some gateways surface an error object inline on the stream.
 	Error *struct {
@@ -151,6 +156,11 @@ func (d *OpenAIDecoder) Decode(payload []byte) ([]StreamEvent, error) {
 	if chunk.Usage != nil {
 		d.inputTokens = chunk.Usage.PromptTokens
 		d.outputTokens = chunk.Usage.CompletionTokens
+		if n := chunk.Usage.Details.Cached; n != nil {
+			d.cachedTokens = n
+		} else if chunk.Usage.CacheHit != nil {
+			d.cachedTokens = chunk.Usage.CacheHit
+		}
 	}
 
 	var events []StreamEvent
@@ -268,8 +278,12 @@ func (d *OpenAIDecoder) partial() agentcore.AssistantMessage {
 		ResponseID:    d.responseID,
 		ResponseModel: d.responseModel,
 	}
-	if d.inputTokens != 0 || d.outputTokens != 0 {
+	if d.inputTokens != 0 || d.outputTokens != 0 || d.cachedTokens != nil {
 		msg.Usage = &agentcore.Usage{InputTokens: d.inputTokens, OutputTokens: d.outputTokens}
+		if d.cachedTokens != nil {
+			msg.Usage.CacheReported = true
+			msg.Usage.IncludedCacheTokens = *d.cachedTokens
+		}
 	}
 	if d.thinking.Len() > 0 {
 		msg.Content = append(msg.Content, agentcore.NewThinkingContent(d.thinking.String()))

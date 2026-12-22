@@ -76,7 +76,8 @@ type Config struct {
 
 	// Stream produces the provider stream. A mobile host normally wires the
 	// real provider; tests use a scripted one.
-	Stream provider.StreamFn
+	Stream  provider.StreamFn
+	Prewarm func(context.Context)
 	// APIKey is the static fallback. GetAPIKey, when set, is consulted per
 	// request and wins over APIKey, which is how a host refreshes short-lived
 	// credentials without rebuilding the session.
@@ -191,6 +192,7 @@ func New(cfg Config) (*Session, error) {
 			Model:         cfg.Model,
 			Provider:      cfg.Provider,
 			Stream:        cfg.Stream,
+			Prewarm:       cfg.Prewarm,
 			APIKey:        cfg.APIKey,
 			GetAPIKey:     cfg.GetAPIKey,
 			ThinkingLevel: cfg.ThinkingLevel,

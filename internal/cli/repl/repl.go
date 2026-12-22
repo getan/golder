@@ -271,6 +271,13 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 	// prompt instead of nothing at all.
 	deps.hostStart()
 	trusted := deps.trust != nil && deps.trust.IsTrusted(deps.cwd)
+	if trusted && deps.live != nil {
+		if warm := provider.PrewarmFunc(deps.live.Provider); warm != nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			warm(ctx)
+		}
+	}
 	if set, err := run.ResolveHookSet(deps.cwd, trusted); err != nil {
 		fmt.Fprintf(out, "golder: hooks disabled: %v\n", err)
 	} else if d := run.BuildDispatcher(set, deps.hookDeps); d != nil {
@@ -595,6 +602,7 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 // the run ends. The context grows in place so the next prompt continues the
 // conversation.
 func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string) {
+	submitted := time.Now()
 	// Route permission-gate decisions (approval, sandbox routing, denial) to
 	// this turn's output. The gate publishes on the run goroutine; the prompt
 	// mutex keeps the note from interleaving with a confirmation prompt.
@@ -637,6 +645,7 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 	deps.agentCtx.Messages = append(deps.agentCtx.Messages, agentcore.NewUserInput(content))
 	cfg := runtime.RunConfig{
 		LoopConfig: runtime.LoopConfig{
+			SubmittedAt:   submitted,
 			Model:         deps.live.Model,
 			Provider:      deps.live.ProviderName,
 			ThinkingLevel: deps.live.ThinkingLevel,

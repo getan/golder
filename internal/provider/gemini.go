@@ -96,6 +96,7 @@ func (d *geminiCompatDriver) StreamCompletion(ctx context.Context, req Completio
 	}
 	return StreamRequest(ctx, TransportConfig{
 		Client:     clientForStream(ctx, d.name, d.baseURL),
+		Encoding:   requestEncoding(d.baseURL, WireGemini),
 		NewRequest: newReq,
 		Decoder:    NewGeminiDecoder(),
 	})
@@ -354,9 +355,9 @@ type geminiChunk struct {
 		FinishReason string `json:"finishReason"`
 	} `json:"candidates"`
 	UsageMetadata *struct {
-		PromptTokenCount        int `json:"promptTokenCount"`
-		CandidatesTokenCount    int `json:"candidatesTokenCount"`
-		CachedContentTokenCount int `json:"cachedContentTokenCount"`
+		PromptTokenCount        int  `json:"promptTokenCount"`
+		CandidatesTokenCount    int  `json:"candidatesTokenCount"`
+		CachedContentTokenCount *int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -395,9 +396,12 @@ func (d *GeminiDecoder) Decode(payload []byte) ([]StreamEvent, error) {
 	}
 	if ch.UsageMetadata != nil {
 		d.usage = &agentcore.Usage{
-			InputTokens:     ch.UsageMetadata.PromptTokenCount,
-			OutputTokens:    ch.UsageMetadata.CandidatesTokenCount,
-			CacheReadTokens: ch.UsageMetadata.CachedContentTokenCount,
+			InputTokens:  ch.UsageMetadata.PromptTokenCount,
+			OutputTokens: ch.UsageMetadata.CandidatesTokenCount,
+		}
+		if n := ch.UsageMetadata.CachedContentTokenCount; n != nil {
+			d.usage.CacheReported = true
+			d.usage.IncludedCacheTokens = *n
 		}
 	}
 	return out, nil
