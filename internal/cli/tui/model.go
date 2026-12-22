@@ -321,8 +321,10 @@ type Model struct {
 	// records its start time), subagentProgressMsg refreshes activity/tokens, and
 	// the task's toolEndMsg removes it. View renders it as a multi-line panel just
 	// above the spinner; it contributes zero rows when empty.
-	subagents    subagentPanel
-	managerPanel managerPanel
+	subagents      subagentPanel
+	managerPanel   managerPanel
+	background     backgroundPanel
+	backgroundRows int
 
 	// pastes stores the full text of collapsed multi-line pastes, keyed by the id
 	// shown in the "[Pasted text #N · M lines · size]" placeholder left in the
@@ -1116,6 +1118,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Every message that can leave the session idle re-arms the one timer, so
 	// a new settle exit cannot silently forget scheduled reminders.
 	model.rearmScheduleWakeAfter(msg)
+	if end, ok := msg.(toolEndMsg); ok && (end.name == "schedule_create" || end.name == "schedule_delete") {
+		model.relayout()
+	}
+	// The runtime can deliver a reminder between UI events, without a separate
+	// schedule tool call. Keep the collapsed indicator's reserved row in sync.
+	if !model.background.open && !model.approval.active && model.height >= 8 && model.session != nil && model.session.schedule != nil {
+		_, pending := model.session.schedule.NextFire()
+		if pending != (model.backgroundRows > 0) {
+			model.relayout()
+		}
+	}
 	model.publishMobileSnapshot()
 	return model, cmd
 }
@@ -1242,6 +1255,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if msg.Height > 0 && msg.Height < 8 {
+			m.background = backgroundPanel{}
+		}
 		if m.mcpWizard != nil {
 			m.mcpWizard.input.SetWidth(max(10, msg.Width-8))
 		}
@@ -1656,6 +1672,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case turnEndMsg:
 		m.transcript.finalizeTurn(msg.msg)
+		// A due reminder may have been delivered by the run's settle pull.
+		// Reconcile the reserved rows before painting its updated summary.
+		m.relayout()
 		// Surface a failed or empty turn so a provider/API error is never silent.
 		// The loop delivers request failures (e.g. a 4xx from the endpoint) as a
 		// terminal assistant message with stopReason error/aborted via TurnEndEvent
@@ -2242,6 +2261,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.relayout()
 			return m, nil
 		}
+	}
+	if !m.approval.active && m.background.open {
+		return m.backgroundKey(msg)
+	}
+	if !m.approval.active && msg.String() == "f8" && m.histSearch == nil && m.pasteEdit == nil && !m.privateOperation() && (m.height <= 0 || m.height >= 8) {
+		m.background.open = true
+		m.menu.close()
+		m.fileMenu.close()
+		m.relayout()
+		return m, nil
 	}
 	// An active Ctrl+R search owns every key until accepted or cancelled:
 	// printable keys edit the query, Ctrl+R/↑ and Ctrl+S/↓ walk matches, Enter
@@ -2923,6 +2952,17 @@ func (m Model) submitSlashSelected() (tea.Model, tea.Cmd) {
 func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 	if (m.remoteStarting || m.session != nil && m.session.remote != nil && m.session.remote.pairing) && line != "/remote-control" && !strings.HasPrefix(line, "/remote-control ") {
 		m.transcript.addSystem("Finish or cancel remote pairing before starting another operation.")
+		return m, nil
+	}
+	if line == "/bg" {
+		if m.height > 0 && m.height < 8 {
+			m.transcript.addSystem("The background panel needs at least 8 rows.")
+			return m, nil
+		}
+		m.input.Clear()
+		m.menu.close()
+		m.background.open = true
+		m.relayout()
 		return m, nil
 	}
 	// /exit terminates the TUI, mirroring the REPL loop which intercepts it
@@ -4665,6 +4705,11 @@ func (m Model) renderContent() (string, int) {
 		b.WriteByte('\n')
 		inputRow++
 	}
+	for _, line := range m.backgroundLines(width) {
+		b.WriteString(line)
+		b.WriteByte('\n')
+		inputRow++
+	}
 	// The working spinner sits on its own row just above the input while a run is
 	// in flight (relayout reserves the row so the transcript shrinks to fit). The
 	// sub-agent status panel, when any `task` sub-agents are live, renders on the
@@ -5053,6 +5098,8 @@ func (m *Model) relayout() {
 	rows := m.height - 1 - m.input.Height() - len(m.composerExtraLines(m.width)) -
 		overlayRows - m.histSearchRows() - len(m.browserCardLines(m.width))
 	rows -= len(m.managerLines(m.width))
+	m.backgroundRows = len(m.backgroundLines(m.width))
+	rows -= m.backgroundRows
 	if m.running {
 		rows-- // the working spinner occupies the row just above the input
 		// The sub-agent panel reserves one status row per live sub-agent, plus the
