@@ -55,6 +55,29 @@ func TestHistorySearchFindsCompactedAndSiblingEntries(t *testing.T) {
 	}
 }
 
+func TestHistorySearchPaginatesWithinTransaction(t *testing.T) {
+	s := newStore(t)
+	h := SessionHeader{ID: "search-transaction"}
+	user := func(text string) agentcore.Message {
+		return agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(text)})
+	}
+	leaf, err := s.AppendBranch(h, "", agentcore.MessageList{user("root")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendBranch(h, leaf, agentcore.MessageList{user("needle one"), user("needle two"), user("needle three")}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := SearchHistory(context.Background(), s.Dir(), h.ID, "needle", HistorySearchOptions{Limit: 2}, nil)
+	if err != nil || len(first.Hits) != 2 || first.NextBeforeLine == 0 {
+		t.Fatalf("first page: %+v, %v", first, err)
+	}
+	second, err := SearchHistory(context.Background(), s.Dir(), h.ID, "needle", HistorySearchOptions{Limit: 2, BeforeLine: first.NextBeforeLine}, nil)
+	if err != nil || len(second.Hits) != 1 || !strings.Contains(second.Hits[0].Snippet, "one") {
+		t.Fatalf("second page: %+v, %v", second, err)
+	}
+}
+
 func TestHistorySearchLegacyRedactionAndSkippedLines(t *testing.T) {
 	s := newStore(t)
 	data := `{"id":"old","version":2}` + "\n" +

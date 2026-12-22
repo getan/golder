@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,39 @@ import (
 
 	"github.com/getan/golder/internal/agentcore"
 )
+
+func TestCompactionAppendsWithStaleHeaderVersion(t *testing.T) {
+	s := newStore(t)
+	h := SessionHeader{ID: "compaction-append", UpdatedAt: time.Now()}
+	user := func(text string) agentcore.Message {
+		return agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent(text)}}
+	}
+	leaf, err := s.AppendBranch(h, "", agentcore.MessageList{user("first"), user("second")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Rename(h.ID, "kept name"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(s.path(h.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AppendCompaction(h, leaf, 2, nil, agentcore.CompactionMessage{
+		RoleField: agentcore.RoleCompaction, Summary: "summary", KeptCount: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(s.path(h.ID))
+	if err != nil || !bytes.HasPrefix(after, before) {
+		t.Fatalf("compaction rewrote existing history: %v", err)
+	}
+	header, _, err := s.LoadEntries(h.ID)
+	if err != nil || header.DisplayName != "kept name" {
+		t.Fatalf("compaction lost metadata: %+v, %v", header, err)
+	}
+}
 
 func TestCompactionPreservesEntriesAndProjectsEachBranch(t *testing.T) {
 	s := newStore(t)

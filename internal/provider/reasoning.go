@@ -146,8 +146,18 @@ const (
 	// example Context, or the Options that decide the request's thinking shape),
 	// so an out-of-date version is treated as "no cache" and refreshed in the
 	// background instead of surfacing zero values.
-	reasoningCatalogVersion = 3
+	reasoningCatalogVersion = 4
 )
+
+// ModelCost is a model's published API price in USD per million tokens, as
+// carried by models.dev's catalog. Pointer use on reasoningEntry distinguishes
+// an explicit cost object (including a free $0 model) from missing metadata.
+type ModelCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read,omitempty"`
+	CacheWrite float64 `json:"cache_write,omitempty"`
+}
 
 // reasoningEntry is one model's catalog metadata: whether the model reasons at
 // all, the effort-type levels it advertises (empty when it reasons but exposes
@@ -167,6 +177,9 @@ type reasoningEntry struct {
 	// budget. It rides the same API response and 24h disk cache the reasoning
 	// metadata uses, so context-window lookups cost no extra network request.
 	Context int `json:"context,omitempty"`
+	// Cost is models.dev's per-million-token API pricing used for the TUI's
+	// approximate end-of-run cost footer.
+	Cost *ModelCost `json:"cost,omitempty"`
 }
 
 // reasoningCatalogFile is the on-disk shape of the cached catalog.
@@ -443,6 +456,23 @@ func ContextWindowFor(providerName, model string) int {
 	return e.Context
 }
 
+// ModelCostFor returns the models.dev per-million-token API price for
+// (providerName, model). ok is false when the catalog has no cost object for
+// the model; zero prices are valid and reported as ok=true.
+func ModelCostFor(providerName, model string) (ModelCost, bool) {
+	if providerName == "" || model == "" {
+		return ModelCost{}, false
+	}
+	e, ok := catalogEntry(providerName, model)
+	if !ok {
+		e, ok = catalogEntryFold(providerName, model)
+	}
+	if !ok || e.Cost == nil {
+		return ModelCost{}, false
+	}
+	return *e.Cost, true
+}
+
 // EnsureReasoningCatalog refreshes the catalog when the in-memory or on-disk
 // copy is missing or older than the TTL, and loads it into memory. Concurrent
 // callers serialize; the loser of the race re-checks freshness and returns
@@ -545,6 +575,7 @@ type modelsDevProvider struct {
 		Limit struct {
 			Context int `json:"context"`
 		} `json:"limit"`
+		Cost *ModelCost `json:"cost"`
 	} `json:"models"`
 }
 
@@ -608,6 +639,10 @@ func fetchModelsDevCatalog(ctx context.Context, ifNoneMatch string) (map[string]
 		models := make(map[string]reasoningEntry, len(prov.Models))
 		for id, m := range prov.Models {
 			e := reasoningEntry{Reasoning: m.Reasoning, Context: m.Limit.Context}
+			if m.Cost != nil {
+				cost := *m.Cost
+				e.Cost = &cost
+			}
 			for _, opt := range m.ReasoningOptions {
 				switch opt.Type {
 				case "effort":

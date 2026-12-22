@@ -300,6 +300,10 @@ type Model struct {
 	// turn footer follows Codex: only a turn that did concrete work gets a
 	// duration, so a pure conversation never grows a divider.
 	runHadWork bool
+	// runUsage and runGeneration aggregate the in-flight run's normalized token
+	// accounting and measured model-response time for the completed-run footer.
+	runUsage      runTokenUsage
+	runGeneration time.Duration
 
 	// streamRenderArmed is true while a coalescing render tick is in flight:
 	// provider deltas keep growing the live assistant block, but no reflow runs
@@ -307,6 +311,9 @@ type Model struct {
 	// seconds, and queued reflows would starve key handling — Ctrl+C among them
 	// — so completions render immediately while the stream itself is batched.
 	streamRenderArmed bool
+	// streamBlurred slows body rendering for a pane that reported terminal
+	// blur; zero value is the familiar focused cadence.
+	streamBlurred bool
 
 	// logoRunning is true while ticks keep advancing the startup wordmark's
 	// entrance.
@@ -321,10 +328,11 @@ type Model struct {
 	// records its start time), subagentProgressMsg refreshes activity/tokens, and
 	// the task's toolEndMsg removes it. View renders it as a multi-line panel just
 	// above the spinner; it contributes zero rows when empty.
-	subagents      subagentPanel
-	managerPanel   managerPanel
-	background     backgroundPanel
-	backgroundRows int
+	subagents       subagentPanel
+	managerPanel    managerPanel
+	background      backgroundPanel
+	backgroundRows  int
+	backgroundCache backgroundSnapshot
 
 	// pastes stores the full text of collapsed multi-line pastes, keyed by the id
 	// shown in the "[Pasted text #N · M lines · size]" placeholder left in the
@@ -1118,15 +1126,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Every message that can leave the session idle re-arms the one timer, so
 	// a new settle exit cannot silently forget scheduled reminders.
 	model.rearmScheduleWakeAfter(msg)
-	if end, ok := msg.(toolEndMsg); ok && (end.name == "schedule_create" || end.name == "schedule_delete") {
-		model.relayout()
-	}
 	// Background shells can start or exit without a dedicated UI message, and
 	// the runtime can deliver a reminder between UI events. Reconcile the
-	// reserved rows whenever the panel's rendered height changes, including the
-	// collapsed summary.
-	if !model.approval.active && model.width > 0 && model.height >= 8 {
-		if len(model.backgroundLines(model.width)) != model.backgroundRows {
+	// reserved rows only after a real snapshot scan, never on every token.
+	if model.refreshBackground(model.background.open != m.background.open || backgroundEventAffects(msg)) {
+		if !model.approval.active && model.width > 0 && model.height >= 8 &&
+			model.backgroundReservedRows() != model.backgroundRows {
 			model.relayout()
 		}
 	}
@@ -1309,10 +1314,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.FocusMsg:
+		m.streamBlurred = false
 		cmd := m.setGitFocus(true)
 		return m, cmd
 
 	case tea.BlurMsg:
+		m.streamBlurred = true
 		cmd := m.setGitFocus(false)
 		return m, cmd
 
@@ -1672,6 +1679,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpNext()
 
 	case turnEndMsg:
+		m.runUsage.add(msg.msg.Usage)
+		if msg.generation > 0 {
+			m.runGeneration += msg.generation
+		}
 		m.transcript.finalizeTurn(msg.msg)
 		// A due reminder may have been delivered by the run's settle pull.
 		// Reconcile the reserved rows before painting its updated summary.
@@ -2090,9 +2101,25 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !interrupted && msg.err == nil && !m.sideRun && !m.spinner.start.IsZero() {
 			completedAt := time.Now()
 			duration := completedAt.Sub(m.spinner.start)
-			footer = workedForText(m.runHadWork, m.spinner.start, completedAt)
-			if m.session != nil && m.session.agentCtx != nil && m.runHadWork && duration > 0 {
-				stamped, stampedOK = stampTurnFooter(m.session.agentCtx.Messages, completedAt, duration)
+			if duration < 0 {
+				duration = 0
+			}
+			pricing, priced := m.runModelCost()
+			cost := 0.0
+			if priced {
+				cost = m.runUsage.costUSD(pricing)
+			}
+			footer = completedRunFooter(m.runHadWork, m.spinner.start, completedAt, m.runUsage, m.runGeneration, cost, priced)
+			if m.session != nil && m.session.agentCtx != nil && duration > 0 {
+				if m.runHadWork {
+					if workedMsg, ok := stampTurnFooter(m.session.agentCtx.Messages, completedAt, duration); ok {
+						stamped, stampedOK = workedMsg, true
+					}
+				}
+				stats := newTurnStats(duration, m.runGeneration, m.runUsage, cost, priced)
+				if statsMsg, ok := stampTurnStats(m.session.agentCtx.Messages, stats); ok {
+					stamped, stampedOK = statsMsg, true
+				}
 			}
 		}
 		// Persist the turn's new messages as a branch so the conversation survives
@@ -4044,7 +4071,11 @@ func labelBashSession(card *toolCard, sessions map[string]string) {
 	if id == "" {
 		return
 	}
-	card.sessionLabel = sessions[id]
+	label := sessions[id]
+	if label != "" && card.sessionLabel != label {
+		card.sessionLabel = label
+		card.touch()
+	}
 }
 
 // beginRun arms the shared state for an agent run about to start: the event
@@ -4058,6 +4089,8 @@ func (m *Model) beginRun(ch chan tea.Msg) {
 	m.runCh = ch
 	m.running = true
 	m.runHadWork = false
+	m.runUsage = runTokenUsage{}
+	m.runGeneration = 0
 	m.quitArmedAt = time.Time{}
 	m.quitArmedKey = ""
 	m.interruptRequested = false
@@ -4175,7 +4208,15 @@ const streamRenderInterval = 50 * time.Millisecond
 // handling or dropping a token. Turn/tool completion still flushes immediately.
 const reducedMotionStreamRenderInterval = 150 * time.Millisecond
 
+// Unfocused panes (e.g. another tuios window is active) need not repaint the
+// transcript at the focused cadence; they still receive every token and flush
+// immediately on completion/tool events.
+const unfocusedStreamRenderInterval = 250 * time.Millisecond
+
 func (m Model) streamRenderDelay() time.Duration {
+	if m.streamBlurred {
+		return unfocusedStreamRenderInterval
+	}
 	if m.opts.NoAnimations {
 		return reducedMotionStreamRenderInterval
 	}
@@ -5099,7 +5140,7 @@ func (m *Model) relayout() {
 	rows := m.height - 1 - m.input.Height() - len(m.composerExtraLines(m.width)) -
 		overlayRows - m.histSearchRows() - len(m.browserCardLines(m.width))
 	rows -= len(m.managerLines(m.width))
-	m.backgroundRows = len(m.backgroundLines(m.width))
+	m.backgroundRows = m.backgroundReservedRows()
 	rows -= m.backgroundRows
 	if m.running {
 		rows-- // the working spinner occupies the row just above the input

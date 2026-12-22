@@ -113,6 +113,7 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
 	seq      int
+	revision uint64
 }
 
 // NewManager returns an empty manager.
@@ -147,7 +148,9 @@ func (m *Manager) Start(req StartRequest) (*Session, error) {
 		prefix = "bash"
 	}
 	s := newSession(fmt.Sprintf("%s_%d", prefix, m.seq), req)
+	s.onStateChange = m.bumpRevision
 	m.sessions[s.ID] = s
+	m.revision++
 	m.mu.Unlock()
 
 	if victim != nil {
@@ -159,11 +162,27 @@ func (m *Manager) Start(req StartRequest) (*Session, error) {
 	if err := s.start(); err != nil {
 		m.mu.Lock()
 		delete(m.sessions, s.ID)
+		m.revision++
 		m.mu.Unlock()
 		cleanup(req)
 		return nil, err
 	}
 	return s, nil
+}
+
+// Revision returns a monotonically increasing counter for membership or
+// lifecycle changes. Callers that cache a manager scan can use it to detect a
+// new or exited shell in O(1) without calling List on every UI event.
+func (m *Manager) Revision() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.revision
+}
+
+func (m *Manager) bumpRevision() {
+	m.mu.Lock()
+	m.revision++
+	m.mu.Unlock()
 }
 
 // Get returns the session with the given id, or (nil, false).
@@ -251,11 +270,13 @@ func (m *Manager) pruneLocked() *Session {
 	for _, mt := range metas {
 		if mt.exited {
 			delete(m.sessions, mt.sess.ID)
+			m.revision++
 			return mt.sess
 		}
 	}
 	if len(metas) > 0 {
 		delete(m.sessions, metas[0].sess.ID)
+		m.revision++
 		return metas[0].sess
 	}
 	return nil
@@ -306,18 +327,22 @@ type Session struct {
 	tty      bool
 	env      []string
 
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	pid      int
-	tree     uintptr // Windows job object; always 0 on Unix
-	buf      *headTailBuffer
-	cursor   int64
-	status   Status
-	exitCode int
-	errMsg   string
-	timedOut bool
-	finished time.Time
-	cleanup  func()
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	pid    int
+	tree   uintptr // Windows job object; always 0 on Unix
+	buf    *headTailBuffer
+	cursor int64
+	status Status
+	// onStateChange is owned by the Manager that registered this session. It is
+	// called after a terminal state transition so cached manager snapshots can
+	// be invalidated without polling every session.
+	onStateChange func()
+	exitCode      int
+	errMsg        string
+	timedOut      bool
+	finished      time.Time
+	cleanup       func()
 	// lastUsed is when the session was last interacted with (spawn, poll,
 	// write, or interrupt). It drives LRU eviction at capacity.
 	lastUsed time.Time
@@ -463,6 +488,9 @@ func (s *Session) reap(cmd *exec.Cmd) {
 	cleanupFn := s.cleanup
 	s.cleanup = nil
 	s.mu.Unlock()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	if s.pumpDone != nil {
 		// Wait for the pty pump to drain the post-exit bytes (EOF/EIO), with a
 		// short cap so a stray master writer cannot pin reaping (codex uses the

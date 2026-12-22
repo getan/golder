@@ -41,6 +41,7 @@ import (
 	"github.com/getan/golder/internal/contextbudget"
 	"github.com/getan/golder/internal/diagtrace"
 	"github.com/getan/golder/internal/dream"
+	"github.com/getan/golder/internal/execsess"
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/hooks"
 	"github.com/getan/golder/internal/hostcompat"
@@ -75,6 +76,10 @@ type runSession struct {
 	computerEnabled bool
 	reminders       *runtime.ReminderRegistry
 	schedule        *agenttool.Schedule
+	// shells is the execsess manager captured when the session's tools are
+	// assembled. Keeping it stable avoids reading the runtime-mutated Tool slice
+	// from the TUI goroutine and lets background panels query one manager.
+	shells *execsess.Manager
 	// wake is the session's single scheduler wake timer. Model is a value that
 	// Update copies, so a timer owned there would be duplicated on every
 	// keystroke; this pointer lives for exactly as long as the session.
@@ -428,6 +433,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		computerEnabled: opts.Manager == nil && (opts.EnableComputer || len(opts.Tools) > 0),
 		reminders:       run.TodoReminders(opts.Tools),
 		schedule:        agenttool.ScheduleFromTools(opts.Tools),
+		shells:          run.ExecSessionsFromTools(opts.Tools),
 		snap:            run.SnapshotRecorderFromTools(opts.Tools),
 		goal:            agenttool.NewGoalState(),
 		creds:           creds,
@@ -1187,7 +1193,7 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 				}
 				t.addToolCard(replayToolCard(c, res, bashSessions))
 			}
-			if footer := recordedWorkedForText(msg); footer != "" {
+			if footer := recordedTurnFooter(msg); footer != "" {
 				t.addMeta(footer)
 			}
 		}
@@ -1228,6 +1234,7 @@ func replayToolCard(c agentcore.ToolCallContent, res *agentcore.ToolResultMessag
 	labelBashSession(card, bashSessions)
 	if res == nil {
 		card.state = cardWarn
+		card.touch()
 		return card
 	}
 	card.complete(!res.IsError, agentcore.ContentToText(res.Content), res.Details)

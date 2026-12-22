@@ -14,6 +14,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -47,7 +48,13 @@ import (
 // v4 adds non-destructive compaction entries. A firstKeptEntryId on the entry
 // wrapper means its summary projects a smaller model context, not that the
 // original transcript was removed or reordered.
-const SchemaVersion = 4
+//
+// v5 makes the JSONL file physically append-only. After the immutable header
+// and entry lines, the writer may append small control records: a meta record
+// carrying the latest mutable SessionHeader (UpdatedAt, Model, DisplayName,
+// ArchivedAt, …) and message-update records for completed-turn footers. Older
+// v1–v4 files remain readable and are migrated to v5 on their first write.
+const SchemaVersion = 5
 
 // sessionScanBufInit / sessionScanBufMax bound the line scanner used to read a
 // session file. A single line holds one message, which can be large (a long
@@ -160,6 +167,56 @@ type entryWire struct {
 	Message          json.RawMessage `json:"message"`
 }
 
+// v5 control-record kinds. Entries have no "type" field; a record with one of
+// these kinds is interpreted by readSession instead of being decoded as Entry.
+const (
+	recordMeta            = "meta"
+	recordEntryUpdate     = "entry_update"
+	recordAssistantUpdate = "assistant_update"
+	recordTransaction     = "transaction"
+)
+
+type recordEnvelope struct {
+	Type string `json:"type"`
+}
+
+// transactionRecord commits a checkpoint as a single newline-terminated JSONL
+// record. An interrupted write cannot expose a valid subset of its entries.
+type transactionRecord struct {
+	Type    string            `json:"type"`
+	Records []json.RawMessage `json:"records"`
+}
+
+// metaRecord carries the latest header snapshot. It is deliberately a separate
+// append rather than an in-place header edit, so appending needs no full-file
+// temp/rename rewrite.
+type metaRecord struct {
+	Type   string        `json:"type"`
+	Header SessionHeader `json:"header"`
+}
+
+// entryUpdateRecord patches one known entry (used by UpdateEntryMessage).
+type entryUpdateRecord struct {
+	Type    string          `json:"type"`
+	EntryID string          `json:"entryId"`
+	Message json.RawMessage `json:"message"`
+}
+
+// assistantUpdateRecord patches the nearest assistant ancestor of leafID at
+// read time. The writer therefore does not need to scan the file to discover
+// which persisted entry carries the completed-turn footer.
+type assistantUpdateRecord struct {
+	Type    string          `json:"type"`
+	LeafID  string          `json:"leafId"`
+	Message json.RawMessage `json:"message"`
+}
+
+type pendingEntryUpdate struct {
+	entryID string
+	leafID  string
+	message agentcore.Message
+}
+
 // MarshalJSON emits the entry as {"id","parentId","timestamp","message":{…}}.
 func (e Entry) MarshalJSON() ([]byte, error) {
 	mb, err := json.Marshal(e.Message)
@@ -208,6 +265,65 @@ func newEntryID() string {
 		return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+func recordKind(raw []byte) string {
+	var env recordEnvelope
+	if json.Unmarshal(raw, &env) != nil {
+		return ""
+	}
+	switch env.Type {
+	case recordMeta, recordEntryUpdate, recordAssistantUpdate, recordTransaction:
+		return env.Type
+	default:
+		return ""
+	}
+}
+
+func decodeRecordMessage(raw json.RawMessage) (agentcore.Message, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("session: record missing message")
+	}
+	var one agentcore.MessageList
+	if err := json.Unmarshal([]byte("["+string(raw)+"]"), &one); err != nil {
+		return nil, fmt.Errorf("session: decode record message: %w", err)
+	}
+	if len(one) != 1 {
+		return nil, fmt.Errorf("session: record decoded to %d messages, want 1", len(one))
+	}
+	return one[0], nil
+}
+
+// applyEntryUpdates folds v5 update records into the decoded tree. Entry
+// updates target a known id; assistant updates walk the branch from leafID to
+// its nearest assistant ancestor, exactly like the old in-place update did.
+func applyEntryUpdates(entries []Entry, updates []pendingEntryUpdate) {
+	if len(updates) == 0 || len(entries) == 0 {
+		return
+	}
+	index := make(map[string]int, len(entries))
+	for i := range entries {
+		index[entries[i].ID] = i
+	}
+	for _, update := range updates {
+		if update.entryID != "" {
+			if i, ok := index[update.entryID]; ok {
+				entries[i].Message = update.message
+			}
+			continue
+		}
+		for cur := update.leafID; cur != ""; {
+			i, ok := index[cur]
+			if !ok {
+				break
+			}
+			if _, ok := entries[i].Message.(agentcore.AssistantMessage); ok {
+				entries[i].Message = update.message
+				break
+			}
+			cur = entries[i].ParentID
+		}
+	}
 }
 
 // PathToLeaf walks the ParentID chain from the entry identified by leafID back
@@ -523,6 +639,213 @@ func (s *Store) atomicWrite(id string, write func(w io.Writer) error) error {
 	return nil
 }
 
+func encodeRecordLine(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// lastCompleteLineEnd locates the delimiter before an interrupted final write.
+func lastCompleteLineEnd(f *os.File, size int64) (int64, error) {
+	var buf [4096]byte
+	for end := size; end > 0; {
+		start := max(int64(0), end-int64(len(buf)))
+		n, err := f.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
+}
+
+const transactionPrefix = `{"type":"transaction"`
+
+func isTransactionTail(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	prefix := []byte(transactionPrefix)
+	return bytes.HasPrefix(raw, prefix) || bytes.HasPrefix(prefix, raw)
+}
+
+// recoverTransactionTail removes only a recognizable interrupted transaction.
+// It must run under the session writer's existing exclusive ownership.
+func (s *Store) recoverTransactionTail(id string) error {
+	f, err := os.OpenFile(s.path(id), os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	end, err := lastCompleteLineEnd(f, info.Size())
+	if err != nil {
+		return fmt.Errorf("session: cannot recover incomplete tail: %w", err)
+	}
+	if end == 0 {
+		return errors.New("session: incomplete tail has no complete header")
+	}
+	probe := make([]byte, min(int64(len(transactionPrefix)), info.Size()-end))
+	if _, err := f.ReadAt(probe, end); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if !isTransactionTail(probe) {
+		return fmt.Errorf("session: incomplete trailing record is not a transaction")
+	}
+	return f.Truncate(end)
+}
+
+// appendRecordLines is the v5 physical append primitive. All new lines are
+// encoded before the file is opened, written with O_APPEND, and rolled back to
+// the original size if the write fails mid-record.
+func (s *Store) appendRecordLines(id string, lines ...[]byte) error {
+	path := s.path(id)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("session: open %s for append: %w", id, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return fmt.Errorf("session: stat %s: %w", id, err)
+	}
+	start := info.Size()
+	var buf bytes.Buffer
+	if start > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], start-1); err != nil {
+			f.Close()
+			return fmt.Errorf("session: inspect %s: %w", id, err)
+		}
+		if last[0] != '\n' {
+			f.Close()
+			return fmt.Errorf("session: incomplete trailing record in %s; refusing append", id)
+		}
+	}
+	for _, line := range lines {
+		buf.Write(line)
+	}
+	data := buf.Bytes()
+	for len(data) > 0 {
+		n, err := f.Write(data)
+		if err == nil && n == 0 {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			_ = f.Truncate(start)
+			f.Close()
+			return fmt.Errorf("session: append %s: %w", id, err)
+		}
+		data = data[n:]
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("session: sync %s: %w", id, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("session: close %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) appendRecords(id string, records ...any) error {
+	items := make([]json.RawMessage, 0, len(records))
+	for _, record := range records {
+		line, err := json.Marshal(record)
+		if err != nil {
+			return fmt.Errorf("session: encode %s: %w", id, err)
+		}
+		items = append(items, line)
+	}
+	line, err := encodeRecordLine(transactionRecord{Type: recordTransaction, Records: items})
+	if err != nil {
+		return fmt.Errorf("session: encode transaction %s: %w", id, err)
+	}
+	if err := s.recoverTransactionTail(id); err != nil {
+		return fmt.Errorf("session: recover %s before append: %w", id, err)
+	}
+	if len(line) >= sessionScanBufMax {
+		// A transaction must remain readable under the per-line limit. For a
+		// larger checkpoint preserve atomicity by writing the original log plus
+		// ordinary records through the existing atomic replacement path.
+		return s.atomicWrite(id, func(w io.Writer) error {
+			f, err := os.Open(s.path(id))
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			if _, err := io.Copy(w, f); err != nil {
+				return err
+			}
+			for _, item := range items {
+				if _, err := w.Write(append(item, '\n')); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	return s.appendRecordLines(id, line)
+}
+
+func metaRecordFor(header SessionHeader) metaRecord {
+	header.Version = SchemaVersion
+	redactHeader(&header)
+	return metaRecord{Type: recordMeta, Header: header}
+}
+
+func (s *Store) appendEntriesAndMeta(id string, header SessionHeader, entries []Entry) error {
+	records := make([]any, 0, len(entries)+1)
+	for _, e := range entries {
+		records = append(records, e)
+	}
+	records = append(records, metaRecordFor(header))
+	return s.appendRecords(id, records...)
+}
+
+// ensureWritableSchema migrates a legacy v1-v4 session once so subsequent
+// operations can use the v5 append log. It returns the current header and
+// whether the file existed.
+func (s *Store) ensureWritableSchema(id string) (SessionHeader, bool, error) {
+	header, err := s.loadHeader(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return SessionHeader{}, false, nil
+	}
+	if err != nil {
+		return SessionHeader{}, false, err
+	}
+	if header.Version > SchemaVersion {
+		return SessionHeader{}, true, fmt.Errorf("session: file schema version %d newer than supported %d", header.Version, SchemaVersion)
+	}
+	if header.Version == SchemaVersion {
+		return header, true, nil
+	}
+	legacyHeader, entries, err := s.LoadEntries(id)
+	if err != nil {
+		return SessionHeader{}, true, err
+	}
+	if err := s.writeEntries(legacyHeader, entries); err != nil {
+		return SessionHeader{}, true, err
+	}
+	legacyHeader.Version = SchemaVersion
+	return legacyHeader, true, nil
+}
+
 // writeSession emits the header line followed by one entry line per message.
 // Each message is wrapped in an Entry: ids are generated fresh and ParentID is
 // chained to the previous entry so a linear session is persisted as a linear
@@ -695,6 +1018,7 @@ func readSession(r io.Reader) (SessionHeader, []Entry, error) {
 	// Session lines can be large (long tool results); grow the buffer well past
 	// the default 64KB token cap.
 	sc.Buffer(make([]byte, 0, sessionScanBufInit), sessionScanBufMax)
+	sc.Split(scanSessionLine)
 
 	if !sc.Scan() {
 		if err := sc.Err(); err != nil {
@@ -719,31 +1043,91 @@ func readSession(r io.Reader) (SessionHeader, []Entry, error) {
 	wrapped := header.Version >= 3
 
 	var entries []Entry
+	var updates []pendingEntryUpdate
 	parentID := ""
-	for line := 2; sc.Scan(); line++ {
-		raw := sc.Bytes()
-		if len(strings.TrimSpace(string(raw))) == 0 {
-			continue // tolerate blank lines
+	var applyRecord func([]byte, int) error
+	applyRecord = func(raw []byte, line int) error {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil
+		}
+		if kind := recordKind(raw); kind != "" {
+			switch kind {
+			case recordTransaction:
+				var rec transactionRecord
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					return fmt.Errorf("session: parse transaction line %d: %w", line, err)
+				}
+				for _, item := range rec.Records {
+					if recordKind(item) == recordTransaction {
+						return fmt.Errorf("session: nested transaction on line %d", line)
+					}
+					if err := applyRecord(item, line); err != nil {
+						return err
+					}
+				}
+			case recordMeta:
+				var rec metaRecord
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					return fmt.Errorf("session: parse meta line %d: %w", line, err)
+				}
+				if rec.Header.ID != "" && rec.Header.ID != header.ID {
+					return fmt.Errorf("session: meta line %d belongs to session %q", line, rec.Header.ID)
+				}
+				header = rec.Header
+			case recordEntryUpdate:
+				var rec entryUpdateRecord
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					return fmt.Errorf("session: parse entry update line %d: %w", line, err)
+				}
+				msg, err := decodeRecordMessage(rec.Message)
+				if err != nil {
+					return fmt.Errorf("session: line %d: %w", line, err)
+				}
+				updates = append(updates, pendingEntryUpdate{entryID: rec.EntryID, message: msg})
+			case recordAssistantUpdate:
+				var rec assistantUpdateRecord
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					return fmt.Errorf("session: parse assistant update line %d: %w", line, err)
+				}
+				msg, err := decodeRecordMessage(rec.Message)
+				if err != nil {
+					return fmt.Errorf("session: line %d: %w", line, err)
+				}
+				updates = append(updates, pendingEntryUpdate{leafID: rec.LeafID, message: msg})
+			}
+			return nil
 		}
 		var e Entry
 		if wrapped {
 			if err := json.Unmarshal(raw, &e); err != nil {
-				return SessionHeader{}, nil, fmt.Errorf("session: parse entry line %d: %w", line, err)
+				return fmt.Errorf("session: parse entry line %d: %w", line, err)
 			}
 		} else {
 			// Migrate a bare v1/v2 message line: reuse MessageList's discriminated
 			// decoding, then synthesize the tree metadata (id + parentId chain).
 			var one agentcore.MessageList
 			if err := json.Unmarshal([]byte("["+string(raw)+"]"), &one); err != nil {
-				return SessionHeader{}, nil, fmt.Errorf("session: parse message line %d: %w", line, err)
+				return fmt.Errorf("session: parse message line %d: %w", line, err)
 			}
 			if len(one) != 1 {
-				return SessionHeader{}, nil, fmt.Errorf("session: message line %d decoded to %d messages, want 1", line, len(one))
+				return fmt.Errorf("session: message line %d decoded to %d messages, want 1", line, len(one))
 			}
 			e = Entry{ID: legacyEntryID(line), ParentID: parentID, Timestamp: header.UpdatedAt, Message: one[0]}
 		}
 		entries = append(entries, e)
 		parentID = e.ID
+		return nil
+	}
+	for line := 2; sc.Scan(); line++ {
+		raw := sc.Bytes()
+		if header.Version >= 5 && len(raw) > 0 && raw[len(raw)-1] != '\n' && isTransactionTail(raw) {
+			// A torn final transaction is not committed; the preceding prefix is
+			// still readable. A later append refuses this tail rather than hiding it.
+			break
+		}
+		if err := applyRecord(raw, line); err != nil {
+			return SessionHeader{}, nil, err
+		}
 	}
 	if err := sc.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
@@ -751,7 +1135,20 @@ func readSession(r io.Reader) (SessionHeader, []Entry, error) {
 		}
 		return SessionHeader{}, nil, fmt.Errorf("session: scan: %w", err)
 	}
+	applyEntryUpdates(entries, updates)
 	return header, entries, nil
+}
+
+// scanSessionLine retains the delimiter so readSession can distinguish a torn
+// EOF record from corruption in a complete newline-terminated record.
+func scanSessionLine(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i+1], nil
+	}
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // List returns the headers of all sessions in the store, sorted by UpdatedAt
@@ -781,13 +1178,16 @@ func (s *Store) List() ([]SessionHeader, error) {
 	return headers, nil
 }
 
-// loadHeader reads only the header line of a session file (cheap for listing).
+// loadHeader reads the first header line plus, for v5 files, the small meta
+// record at the tail when present. The tail read is O(1) and keeps List cheap
+// while reflecting UpdatedAt/DisplayName/ArchivedAt appended without rewrite.
 func (s *Store) loadHeader(id string) (SessionHeader, error) {
 	f, err := os.Open(s.path(id))
 	if err != nil {
 		return SessionHeader{}, err
 	}
 	defer f.Close()
+	fi, statErr := f.Stat()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, sessionScanBufInit), sessionScanBufMax)
 	if !sc.Scan() {
@@ -800,7 +1200,73 @@ func (s *Store) loadHeader(id string) (SessionHeader, error) {
 	if header.Version == 0 {
 		return SessionHeader{}, fmt.Errorf("session: missing version")
 	}
+	if statErr == nil && header.Version >= 5 {
+		if rec, ok := readLastMetaRecord(f, fi.Size()); ok &&
+			(rec.Header.ID == "" || rec.Header.ID == header.ID) {
+			header = rec.Header
+		}
+	}
 	return header, nil
+}
+
+func readLastMetaRecord(f *os.File, size int64) (metaRecord, bool) {
+	const initialTail = 256 << 10
+	if size <= 0 {
+		return metaRecord{}, false
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], size-1); err != nil {
+		return metaRecord{}, false
+	}
+	if last[0] != '\n' {
+		end, err := lastCompleteLineEnd(f, size)
+		if err != nil || end == 0 {
+			return metaRecord{}, false
+		}
+		size = end
+	}
+	for n := min(int64(initialTail), size); ; n = min(n*2, min(size, int64(sessionScanBufMax))) {
+		buf := make([]byte, n)
+		if _, err := f.ReadAt(buf, size-n); err != nil && !errors.Is(err, io.EOF) {
+			return metaRecord{}, false
+		}
+		end := len(bytes.TrimRight(buf, "\n\r \t"))
+		if end == 0 {
+			return metaRecord{}, false
+		}
+		start := bytes.LastIndexByte(buf[:end], '\n') + 1
+		line := buf[start:end]
+		// Do not interpret an arbitrary nested object in an entry as session
+		// metadata. When the tail window starts mid-line, inspect the real line
+		// prefix before trusting the metadata marker in the suffix.
+		if start == 0 && n < size {
+			lineStart, err := lastCompleteLineEnd(f, size-1)
+			if err != nil {
+				return metaRecord{}, false
+			}
+			var prefix [32]byte
+			count, err := f.ReadAt(prefix[:], lineStart)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return metaRecord{}, false
+			}
+			if !bytes.HasPrefix(prefix[:count], []byte(transactionPrefix)) &&
+				!bytes.HasPrefix(prefix[:count], []byte(`{"type":"meta"`)) {
+				return metaRecord{}, false
+			}
+		} else if kind := recordKind(line); kind != recordTransaction && kind != recordMeta {
+			return metaRecord{}, false
+		}
+		const marker = `{"type":"meta","header":`
+		if i := bytes.LastIndex(line, []byte(marker)); i >= 0 {
+			var rec metaRecord
+			if err := json.NewDecoder(bytes.NewReader(line[i:])).Decode(&rec); err == nil {
+				return rec, true
+			}
+		}
+		if start > 0 || n == size || n >= sessionScanBufMax {
+			return metaRecord{}, false
+		}
+	}
 }
 
 // Append adds messages to an existing session file and bumps its UpdatedAt to
@@ -809,18 +1275,22 @@ func (s *Store) loadHeader(id string) (SessionHeader, error) {
 // than rewriting the whole file itself. If the session does not exist it is an
 // error — use Save to create one first.
 //
-// Because the header lives on the first line and JSONL is otherwise
-// append-only, updating UpdatedAt requires rewriting the file; Append does a
-// load-modify-save under the hood, which is simple and correct for the session
-// sizes golder produces.
+// v5 appends only the new entries and a small meta record. Updating UpdatedAt
+// no longer rewrites the previous transcript.
 func (s *Store) Append(id string, updatedAt time.Time, messages agentcore.MessageList) error {
 	header, entries, err := s.LoadEntries(id)
 	if err != nil {
 		return err
 	}
 	header.UpdatedAt = updatedAt
-	entries, _ = extendEntries(entries, LatestLeaf(entries), messages)
-	return s.writeEntries(header, entries)
+	newEntries, _ := extendEntries(nil, LatestLeaf(entries), messages)
+	if header.Version != SchemaVersion {
+		combined := make([]Entry, 0, len(entries)+len(newEntries))
+		combined = append(combined, entries...)
+		combined = append(combined, newEntries...)
+		return s.writeEntries(header, combined)
+	}
+	return s.appendEntriesAndMeta(id, header, newEntries)
 }
 
 // AppendBranch appends messages as a chain descending from parentLeafID,
@@ -830,22 +1300,32 @@ func (s *Store) Append(id string, updatedAt time.Time, messages agentcore.Messag
 //
 // Each message becomes a fresh entry (new id, ParentID chained to the previous
 // one, first chained to parentLeafID). An empty parentLeafID roots the new chain.
-// header (Version forced to SchemaVersion, UpdatedAt as the caller set it) is
-// rewritten as line 1. It returns the id of the new leaf — the last appended
-// entry — so the caller can track the active branch. If the session file does not
-// yet exist it is created (the fresh-session first-turn case).
+// On an existing v5 file only the new entries and a meta record are physically
+// appended; legacy files are migrated once. It returns the id of the new leaf —
+// the last appended entry — so the caller can track the active branch. If the
+// session file does not yet exist it is created (the fresh-session first-turn
+// case).
 func (s *Store) AppendBranch(header SessionHeader, parentLeafID string, messages agentcore.MessageList) (string, error) {
 	if header.ID == "" {
 		return "", fmt.Errorf("session: header ID must not be empty")
 	}
-	var entries []Entry
-	if _, existing, err := s.LoadEntries(header.ID); err == nil {
-		entries = existing
-	} else if !errors.Is(err, os.ErrNotExist) {
+	header.Version = SchemaVersion
+	newEntries, leaf := extendEntries(nil, parentLeafID, messages)
+	current, existed, err := s.ensureWritableSchema(header.ID)
+	if err != nil {
 		return "", err
 	}
-	entries, leaf := extendEntries(entries, parentLeafID, messages)
-	if err := s.writeEntries(header, entries); err != nil {
+	if !existed {
+		if err := s.writeEntries(header, newEntries); err != nil {
+			return "", err
+		}
+		return leaf, nil
+	}
+	// The caller's long-lived header may predate a rename or archive operation.
+	// Those fields are owned by the metadata operations, not by a checkpoint.
+	header.DisplayName = current.DisplayName
+	header.ArchivedAt = current.ArchivedAt
+	if err := s.appendEntriesAndMeta(header.ID, header, newEntries); err != nil {
 		return "", err
 	}
 	return leaf, nil
@@ -868,9 +1348,20 @@ func (s *Store) UpdateEntryMessage(id, entryID string, message agentcore.Message
 		if _, ok := entries[i].Message.(agentcore.AssistantMessage); !ok {
 			return fmt.Errorf("session: entry %s is not an assistant message", entryID)
 		}
-		entries[i].Message = redactMessage(redact.SeamSession, message)
+		clean := redactMessage(redact.SeamSession, message)
 		header.UpdatedAt = time.Now().UTC()
-		return s.writeEntries(header, entries)
+		if header.Version != SchemaVersion {
+			entries[i].Message = clean
+			return s.writeEntries(header, entries)
+		}
+		raw, err := json.Marshal(clean)
+		if err != nil {
+			return fmt.Errorf("session: encode updated message: %w", err)
+		}
+		return s.appendRecords(id,
+			entryUpdateRecord{Type: recordEntryUpdate, EntryID: entryID, Message: raw},
+			metaRecordFor(header),
+		)
 	}
 	return fmt.Errorf("session: entry %s not found", entryID)
 }
@@ -883,27 +1374,22 @@ func (s *Store) UpdateLastAssistant(id, leafID string, message agentcore.Message
 	if leafID == "" {
 		return fmt.Errorf("session: empty leaf id")
 	}
-	header, entries, err := s.LoadEntries(id)
+	header, existed, err := s.ensureWritableSchema(id)
 	if err != nil {
 		return err
 	}
-	index := make(map[string]int, len(entries))
-	for i := range entries {
-		index[entries[i].ID] = i
+	if !existed {
+		return fmt.Errorf("session: open %s: %w", id, os.ErrNotExist)
 	}
-	for cur := leafID; cur != ""; {
-		i, ok := index[cur]
-		if !ok {
-			break
-		}
-		if _, ok := entries[i].Message.(agentcore.AssistantMessage); ok {
-			entries[i].Message = redactMessage(redact.SeamSession, message)
-			header.UpdatedAt = time.Now().UTC()
-			return s.writeEntries(header, entries)
-		}
-		cur = entries[i].ParentID
+	raw, err := json.Marshal(redactMessage(redact.SeamSession, message))
+	if err != nil {
+		return fmt.Errorf("session: encode updated assistant message: %w", err)
 	}
-	return fmt.Errorf("session: no assistant entry on branch ending at %s", leafID)
+	header.UpdatedAt = time.Now().UTC()
+	return s.appendRecords(id,
+		assistantUpdateRecord{Type: recordAssistantUpdate, LeafID: leafID, Message: raw},
+		metaRecordFor(header),
+	)
 }
 
 func extendEntries(entries []Entry, parent string, messages agentcore.MessageList) ([]Entry, string) {

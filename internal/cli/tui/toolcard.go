@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 
@@ -56,11 +57,17 @@ type toolCard struct {
 	// askUser is the parsed question/options/answer for an ask_user card. It
 	// holds only that small structure, never the raw result or other tools'
 	// metadata, which can be large.
-	askUser  *askUserCardData
-	response []respNode
-	diff     string
-	state    cardState
-	expanded bool
+	askUser *askUserCardData
+	// rawResponse is the finished result text. Parsing it into response nodes
+	// (and pretty-printing JSON) is deferred until the card is expanded or a
+	// consumer asks for the parsed tree, so collapsed and historical cards do
+	// not pay full-result parsing cost.
+	rawResponse   string
+	response      []respNode
+	responseReady bool
+	diff          string
+	state         cardState
+	expanded      bool
 
 	// sessionLabel is the command of the shell session this call interacts with
 	// (write_stdin). The input's bash_id is the handle the MODEL uses to address
@@ -83,6 +90,31 @@ type toolCard struct {
 	// costs one word (see envelopeMarker).
 	envelope  string
 	skillName string
+
+	// revision invalidates the per-card render cache after any visible
+	// mutation. state and expanded are also part of the cache key because
+	// tests and a few direct callers set them without going through a method.
+	revision uint64
+	cache    cardRenderCache
+}
+
+// cardRenderCache keeps the last rendered card body for the common reflow case:
+// unchanged completed cards in the live tail are reused verbatim instead of
+// re-wrapping their output on every frame.
+type cardRenderCache struct {
+	valid    bool
+	width    int
+	expanded bool
+	dark     bool
+	ssh      bool
+	state    cardState
+	revision uint64
+	text     string
+}
+
+func (c *toolCard) touch() {
+	c.revision++
+	c.cache = cardRenderCache{}
 }
 
 func loadedSkillCard(name string) *toolCard {
@@ -96,26 +128,28 @@ func (c *toolCard) setInput(input map[string]any) {
 		return
 	}
 	c.input = input
+	c.touch()
 }
 
 // toggleExpanded flips the card between its collapsed summary and full detail.
 func (c *toolCard) toggleExpanded() {
 	c.expanded = !c.expanded
+	c.touch()
 }
 
 // renderForced draws the card as if its expand flag were expanded, without
 // mutating it. The explore group uses this to render every member in full when
 // the group is expanded while each card keeps its own (collapsed) state for a
 // later group collapse.
-func (c toolCard) renderForced(theme Theme, width int, expanded bool) string {
-	c.expanded = expanded
-	return c.render(theme, width)
+func (c *toolCard) renderForced(theme Theme, width int, expanded bool) string {
+	return c.renderWith(theme, width, expanded)
 }
 
 // addNote attaches a permission-gate verdict to the card. The appended slice
 // is ordered by arrival; in practice a call receives one verdict.
 func (c *toolCard) addNote(n judge.Note) {
 	c.notes = append(c.notes, n)
+	c.touch()
 }
 
 // abort closes a card that never received its end event (the run was
@@ -125,6 +159,7 @@ func (c *toolCard) addNote(n judge.Note) {
 func (c *toolCard) abort() {
 	if c.state == cardRunning {
 		c.state = cardWarn
+		c.touch()
 	}
 }
 
@@ -280,7 +315,32 @@ func envelopeFromDetails(details any) string {
 // submitted, so every row renders in both states and the tool's echo response
 // (the same list re-rendered under a "Todos:" header) is skipped as pure
 // duplication. The user reads the actual task list, not just "N tasks".
-func (c toolCard) render(theme Theme, width int) string {
+func (c *toolCard) render(theme Theme, width int) string {
+	return c.renderWith(theme, width, c.expanded)
+}
+
+func (c *toolCard) renderWith(theme Theme, width int, expanded bool) string {
+	dark := syntaxDark()
+	ssh := isSSHSession()
+	if c.cache.valid && c.cache.width == width && c.cache.expanded == expanded &&
+		c.cache.dark == dark && c.cache.ssh == ssh && c.cache.state == c.state && c.cache.revision == c.revision {
+		return c.cache.text
+	}
+	out := c.renderUncached(theme, width, expanded)
+	c.cache = cardRenderCache{
+		valid:    true,
+		width:    width,
+		expanded: expanded,
+		dark:     dark,
+		ssh:      ssh,
+		state:    c.state,
+		revision: c.revision,
+		text:     out,
+	}
+	return out
+}
+
+func (c *toolCard) renderUncached(theme Theme, width int, expanded bool) string {
 	out := c.renderHeadline(theme, width)
 	if notes := c.renderNotes(theme, width); notes != "" {
 		out += "\n" + notes
@@ -308,7 +368,7 @@ func (c toolCard) render(theme Theme, width int) string {
 	if c.skillName != "" && c.name == "" {
 		return out // Manual invocation has no underlying tool result.
 	}
-	if c.expanded {
+	if expanded {
 		return out + c.renderDetail(theme, width)
 	}
 	if c.skillName != "" && c.state == cardSuccess {
@@ -322,7 +382,7 @@ func (c toolCard) render(theme Theme, width int) string {
 		}
 		return out
 	}
-	preview, hidden := c.preview(theme, width, collapsedPreviewLines)
+	preview, hidden, truncated := c.preview(theme, width, collapsedPreviewLines)
 	out += preview
 	if hidden > 0 {
 		// The tally is the body's own count, so it sits in the body's text
@@ -331,6 +391,8 @@ func (c toolCard) render(theme Theme, width int) string {
 		// wrap it), so the body has one left edge in every shape.
 		tally := fmt.Sprintf("… +%d lines (%s or click to expand)", hidden, expandHint)
 		out += "\n" + theme.System.Render(wrapBodyLine(bodyIndent, tally, max(1, width-2)))
+	} else if truncated {
+		out += "\n" + theme.System.Render(wrapBodyLine(bodyIndent, "… (ctrl+t or click to expand)", max(1, width-2)))
 	}
 	return out
 }
@@ -537,59 +599,127 @@ func (c toolCard) renderUserShellHeadline(theme Theme, width int, verb, cmd stri
 	return b.String()
 }
 
-// preview renders the first n response lines of a collapsed card, the first
-// carrying the `└ ` output gutter, and reports how many body lines remain
-// hidden (further response lines plus any diff the card carries).
-func (c toolCard) preview(theme Theme, width, n int) (string, int) {
+// preview renders up to maxRows physical terminal rows of a collapsed card's
+// output, using the raw response when the parsed tree has not been materialized.
+// It returns the rendered rows, the count of hidden logical lines, and whether
+// any line/row was truncated.
+func (c *toolCard) preview(theme Theme, width, maxRows int) (string, int, bool) {
 	if c.diff != "" {
 		// A diff card's body is the diff: collapsed, it previews nothing and
 		// reports the whole thing as hidden, so the hint's count matches what
 		// expanding reveals. (Patch cards open expanded by default.)
-		return "", c.totalBodyLines()
+		return "", c.totalBodyLines(), false
 	}
 	inner := max(1, width-2)
 	var b strings.Builder
-	shown := 0
-	for i, node := range c.response {
-		if shown >= n {
+	rowsShown := 0
+	shownLogical := 0
+	truncated := false
+	lines, total := c.previewLogicalLines(maxRows)
+	for i, line := range lines {
+		if rowsShown >= maxRows {
+			truncated = true
 			break
 		}
-		indent := strings.Repeat("  ", node.depth)
-		text := indent + node.text
-		if i == 0 {
-			b.WriteString("\n" + theme.ToolBody.Render(wrapBodyLine("  └ ", text, inner)))
-		} else {
-			b.WriteString("\n" + theme.ToolBody.Render(wrapBodyLine(bodyIndent, text, inner)))
-		}
-		shown++
-	}
-	return b.String(), c.totalBodyLines() - shown
-}
-
-// Browser and desktop results can contain a huge JSON line. Limit physical
-// terminal rows, not logical response nodes, without changing the stored result.
-func (c toolCard) boundedPreview(theme Theme, width int) (string, bool) {
-	var b strings.Builder
-	shown := 0
-	for i, node := range c.response {
-		text := strings.Repeat("  ", min(node.depth, 64)) + clipRenderLine(node.text)
+		indent := strings.Repeat("  ", min(line.depth, max(1, width)))
+		text := indent + line.text
 		gutter := bodyIndent
 		if i == 0 {
 			gutter = "  └ "
 		}
-		rows := strings.Split(wrapBodyLine(gutter, text, max(1, width-2)), "\n")
+		remainingRows := maxRows - rowsShown
+		maxCols := max(1, inner*remainingRows)
+		if clippedText, clipped := clipPreviewColumns(text, maxCols); clipped {
+			truncated = true
+			text = clippedText
+		}
+		rows := strings.Split(wrapBodyLine(gutter, text, inner), "\n")
+		if len(rows) > remainingRows {
+			rows = rows[:remainingRows]
+			truncated = true
+		}
 		for _, row := range rows {
-			if shown == collapsedPreviewLines {
-				return b.String(), true
-			}
 			b.WriteString("\n" + theme.ToolBody.Render(row))
-			shown++
+			rowsShown++
 		}
-		if len(node.text) > renderMaxLineBytes || node.depth > 64 {
-			return b.String(), true
+		if len(rows) == remainingRows && truncated {
+			break
 		}
+		shownLogical++
 	}
-	return b.String(), false
+	hidden := total - shownLogical
+	if hidden < 0 {
+		hidden = 0
+	}
+	return b.String(), hidden, truncated
+}
+
+// Browser and desktop results can contain a huge JSON line. Limit physical
+// terminal rows, not logical response nodes, without changing the stored result.
+func (c *toolCard) boundedPreview(theme Theme, width int) (string, bool) {
+	preview, hidden, truncated := c.preview(theme, width, collapsedPreviewLines)
+	return preview, hidden > 0 || truncated
+}
+
+type previewLine struct {
+	text  string
+	depth int
+}
+
+// previewLogicalLines retains at most limit lines while counting the rest.
+// The count is needed for the hint, but hidden lines need no parsing or copies.
+func (c *toolCard) previewLogicalLines(limit int) ([]previewLine, int) {
+	if c.rawResponse != "" {
+		return splitRawPreviewLines(c.rawResponse, limit)
+	}
+	if len(c.response) == 0 {
+		return nil, 0
+	}
+	out := make([]previewLine, min(len(c.response), limit))
+	for i, node := range c.response[:len(out)] {
+		out[i] = previewLine{text: node.text, depth: node.depth}
+	}
+	return out, len(c.response)
+}
+
+// splitRawPreviewLines counts all non-trailing logical lines but normalizes
+// only the bounded prefix that can actually be displayed.
+func splitRawPreviewLines(raw string, limit int) ([]previewLine, int) {
+	trimmed := strings.TrimRightFunc(raw, unicode.IsSpace)
+	if trimmed == "" {
+		return nil, 0
+	}
+	total := strings.Count(trimmed, "\n") + 1
+	out := make([]previewLine, 0, min(total, limit))
+	for rest := raw; len(out) < limit && len(out) < total; {
+		line, next, _ := strings.Cut(rest, "\n")
+		line = normalizeCR(strings.TrimSuffix(line, "\r"))
+		leading := len(line) - len(strings.TrimLeft(line, " "))
+		out = append(out, previewLine{text: line[leading:], depth: leading / 2})
+		rest = next
+	}
+	return out, total
+}
+
+// clipPreviewColumns bounds one preview line before wrapping so a multi-
+// megabyte single line cannot allocate hundreds of wrapped rows just to keep
+// three of them. It cuts on a rune boundary and appends an ellipsis when the
+// original line exceeded the budget.
+func clipPreviewColumns(s string, maxCols int) (string, bool) {
+	if maxCols <= 0 {
+		return "", s != ""
+	}
+	var out strings.Builder
+	width := 0
+	for _, r := range s {
+		rw := ui.Width(string(r))
+		if width+rw > maxCols {
+			return out.String() + "…", true
+		}
+		out.WriteRune(r)
+		width += rw
+	}
+	return s, false
 }
 
 // Expanded results are commonly a single JSON line. Split it into bounded
@@ -645,9 +775,9 @@ func (c toolCard) headline() string {
 // ---/+++ header pair into one counts line, so count that instead of two.
 // A card with a diff suppresses its response: the tool's text summary said the
 // same thing the headline and the diff headers say.
-func (c toolCard) totalBodyLines() int {
+func (c *toolCard) totalBodyLines() int {
 	if c.diff == "" {
-		return len(c.response)
+		return len(c.ensureResponse())
 	}
 	sections := parseUnifiedDiff(c.diff)
 	n := 0
@@ -695,11 +825,38 @@ func (c *toolCard) complete(ok bool, result string, details any) {
 			result = strings.Clone(stripped)
 		}
 	}
-	formatted := displaytext.PrettyJSON(result)
+	c.rawResponse = result
+	c.response = nil
+	c.responseReady = false
+	c.touch()
+}
+
+// setRawResponse replaces the streaming result preview without parsing it.
+func (c *toolCard) setRawResponse(result string) {
+	c.rawResponse = result
+	c.response = nil
+	c.responseReady = false
+	c.touch()
+}
+
+// ensureResponse materializes the parsed response tree on demand. A card that
+// already carries a directly-built response (tests, synthetic cards) is left
+// untouched.
+func (c *toolCard) ensureResponse() []respNode {
+	if c.responseReady {
+		return c.response
+	}
+	if c.rawResponse == "" {
+		c.responseReady = true
+		return c.response
+	}
+	formatted := displaytext.PrettyJSON(c.rawResponse)
 	if strings.EqualFold(c.name, "read") {
-		formatted = displaytext.PrettyJSONRead(result)
+		formatted = displaytext.PrettyJSONRead(c.rawResponse)
 	}
 	c.response = parseToolResult(formatted)
+	c.responseReady = true
+	return c.response
 }
 
 // defaultCardExpanded reports whether a tool's cards start expanded. Patch and
@@ -720,7 +877,7 @@ func defaultCardExpanded(name string) bool {
 // line as `  └ ...` and the rest as `    ...`, diff lines with the same
 // output gutter plus per-line diff colors. An empty result renders
 // `  └ (no output)` so a silent tool does not look truncated.
-func (c toolCard) renderDetail(theme Theme, width int) string {
+func (c *toolCard) renderDetail(theme Theme, width int) string {
 	if width < 4 {
 		width = 4
 	}
@@ -761,7 +918,7 @@ func (c toolCard) renderDetail(theme Theme, width int) string {
 		b.WriteString(renderDiff(theme, c.diff, width))
 		wroteOutput = true
 	} else {
-		response := c.response
+		response := c.ensureResponse()
 		if c.hasBoundedPreview() {
 			response = boundedDetailNodes(response)
 		}
@@ -1069,8 +1226,9 @@ func (c toolCard) todoItems() []todoInputItem {
 // still running (no response yet) and when the response is the todo tool's own
 // render of the same list, which always opens with the "Todos:" header. A
 // validation error or any other text is not an echo and still renders.
-func (c toolCard) todoResponseIsEcho() bool {
-	return len(c.response) == 0 || c.response[0].text == "Todos:"
+func (c *toolCard) todoResponseIsEcho() bool {
+	nodes := c.ensureResponse()
+	return len(nodes) == 0 || nodes[0].text == "Todos:"
 }
 
 // renderChecklist renders the checklist as checkbox rows with the `  │ `

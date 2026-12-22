@@ -10,7 +10,7 @@ import (
 func TestToolPreviewPrettyPrintsJSONAndWrapsLongValues(t *testing.T) {
 	card := toolCard{name: "browser", input: map[string]any{"action": "snapshot"}, expanded: true}
 	card.complete(true, `{"nodes":[{"text":"`+strings.Repeat("中文A", 80)+`"}],"count":9007199254740993}`, nil)
-	if len(card.response) < 5 {
+	if len(card.ensureResponse()) < 5 {
 		t.Fatal("JSON remained a single response line")
 	}
 	for _, width := range []int{32, 60, 100} {

@@ -25,6 +25,10 @@ type tool struct {
 func (t *tool) ManagedExtension() {}
 func (t *tool) Name() string      { return t.name }
 
+// DeferSchema keeps large extension/MCP schemas out of every model request
+// until the model actually needs one via load_tools.
+func (t *tool) DeferSchema() bool { return true }
+
 // approvalFor reads one immutable source definition. Lark's known writes and
 // all configured confirmation tools use host policy; other sources retain
 // their existing human-only confirmation contract.

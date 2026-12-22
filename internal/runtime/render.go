@@ -43,12 +43,29 @@ func DrainStream(ctx context.Context, stream *LoopEventStream, h StreamHandler) 
 	printed := 0
 	var lastTurn *agentcore.AssistantMessage
 
-	emitText := func(text string) {
-		if len(text) > printed {
-			if h.OnText != nil {
-				h.OnText(text[printed:])
+	// emitContent walks the accumulated text blocks directly instead of
+	// flattening the whole message with ContentToText on every partial. Typical
+	// providers keep one growing TextContent, so each update is just a substring
+	// slice of the new suffix — no full-message allocation per token.
+	emitContent := func(content agentcore.ContentList) {
+		pos := 0
+		for _, block := range content {
+			tc, ok := block.(agentcore.TextContent)
+			if !ok {
+				continue
 			}
-			printed = len(text)
+			end := pos + len(tc.Text)
+			if end > printed {
+				start := printed - pos
+				if start < 0 {
+					start = 0
+				}
+				if h.OnText != nil {
+					h.OnText(tc.Text[start:])
+				}
+				printed = end
+			}
+			pos = end
 		}
 	}
 
@@ -59,13 +76,13 @@ func DrainStream(ctx context.Context, stream *LoopEventStream, h StreamHandler) 
 		switch e := ev.(type) {
 		case agentcore.MessageUpdateEvent:
 			if a, ok := e.Message.(agentcore.AssistantMessage); ok {
-				emitText(agentcore.ContentToText(a.Content))
+				emitContent(a.Content)
 			}
 		case agentcore.TurnEndEvent:
 			// Flush any tail the streaming updates did not cover (covers providers
 			// that only deliver the complete message at turn end), then reset for
 			// the next turn and hand the turn to the consumer.
-			emitText(agentcore.ContentToText(e.Message.Content))
+			emitContent(e.Message.Content)
 			printed = 0
 			m := e.Message
 			lastTurn = &m

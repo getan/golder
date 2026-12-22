@@ -26,6 +26,38 @@ func writeSessionLines(t *testing.T, dir, id string, lines ...[]byte) string {
 	return path
 }
 
+func TestRepairPreservesTransactionsAndFooter(t *testing.T) {
+	store := newStore(t)
+	h := SessionHeader{ID: "repair-transaction", UpdatedAt: time.Now()}
+	assistant := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewTextContent("answer")}}
+	leaf, err := store.AppendBranch(h, "", agentcore.MessageList{assistant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err = store.AppendBranch(h, leaf, agentcore.MessageList{agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("next")})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant.TurnDurationMS = 42
+	if err := store.UpdateLastAssistant(h.ID, leaf, assistant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Rename(h.ID, "title"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RepairOversized(h.ID); err != nil {
+		t.Fatal(err)
+	}
+	header, entries, err := store.LoadEntries(h.ID)
+	if err != nil || header.DisplayName != "title" || len(entries) != 2 {
+		t.Fatalf("repair lost transaction data: header=%+v entries=%d err=%v", header, len(entries), err)
+	}
+	got, ok := entries[0].Message.(agentcore.AssistantMessage)
+	if !ok || got.TurnDurationMS != 42 {
+		t.Fatalf("repair lost footer: %+v", entries[0].Message)
+	}
+}
+
 func TestRepairOversizedLine(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {

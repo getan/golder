@@ -15,7 +15,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/getan/golder/internal/cli"
-	"github.com/getan/golder/internal/cli/run"
 )
 
 // userShellPollInterval bounds how often a streaming passthrough command
@@ -83,7 +82,7 @@ func trimUserShellCommand(line string) string {
 // An unavailable session manager (the shell tool is disabled) fails closed
 // with a system note instead of a card that could never settle.
 func (m *Model) startUserShell(command string) tea.Cmd {
-	runnable, err := cli.StartUserShell(run.ExecSessionsFromTools(m.opts.Tools), m.cwd, command)
+	runnable, err := cli.StartUserShell(m.shellManager(), m.cwd, command)
 	if err != nil {
 		m.transcript.addSystem("shell: " + err.Error())
 		m.relayout()
@@ -109,6 +108,7 @@ func (m *Model) startUserShell(command string) tea.Cmd {
 	})
 	m.lastToolCard = card
 	m.transcript.addToolCard(card)
+	m.refreshBackground(true)
 	return tea.Batch(m.tickUserShell(gen), waitUserShell(ctx, runnable, gen))
 }
 
@@ -160,7 +160,7 @@ func (m Model) refreshUserShell(gen int) (tea.Model, tea.Cmd) {
 	out := cli.UserShellDisplayOutput(st.run.Output())
 	if out != st.last {
 		st.last = out
-		st.card.response = parseToolResult(out)
+		st.card.setRawResponse(out)
 		m.transcript.reflow()
 	}
 	return m, m.tickUserShell(gen)

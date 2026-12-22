@@ -70,10 +70,11 @@ func TestToolCardStrippedDiffDoesNotRetainResult(t *testing.T) {
 	result := "Edited large.txt\n" + diff
 	card := &toolCard{name: "edit"}
 	card.complete(true, result, map[string]any{"diff": diff})
-	if card.diff != diff || len(card.response) != 1 || card.response[0].text != "Edited large.txt" {
+	nodes := card.ensureResponse()
+	if card.diff != diff || len(nodes) != 1 || nodes[0].text != "Edited large.txt" {
 		t.Fatal("card did not preserve the summary and separate diff")
 	}
-	if unsafe.StringData(card.response[0].text) == unsafe.StringData(result) {
+	if unsafe.StringData(nodes[0].text) == unsafe.StringData(result) {
 		t.Fatal("summary retains the original result and its discarded diff")
 	}
 }

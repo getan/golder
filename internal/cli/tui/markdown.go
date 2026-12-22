@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"sort"
 	"strings"
 	"sync"
 
@@ -8,6 +9,11 @@ import (
 	gansi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
 
 	"github.com/getan/golder/internal/cli/ui"
 )
@@ -40,7 +46,22 @@ var (
 	// terminal answers the background-color query — and a stale render would
 	// then keep the old colors until that block happened to change again.
 	mdEpoch int
+	// mdBlockParser is used only to find top-level block boundaries; chroma
+	// highlighting and styling stay in the cached glamour renderer.
+	mdBlockParser = goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+	)
+	mdBlockParseMu sync.Mutex
 )
+
+// markdownBlockRender caches one completed top-level Markdown block. The source
+// is the exact key; the rendered value is independent of neighboring blocks
+// after trimming outer blank lines.
+type markdownBlockRender struct {
+	source   string
+	rendered string
+}
 
 // markdownEpoch is the current palette generation, for the block-render cache.
 func markdownEpoch() int {
@@ -195,6 +216,267 @@ func renderStyledMarkdown(src string, width int) string {
 	// Link against the URLs still intact in src: glamour and Hardwrap may have
 	// split one URL across lines, and a fragment alone is a truncated target.
 	return linkifyOSC8FromSource(trimmed, src)
+}
+
+// renderMarkdownIncremental renders only the changed tail of a streaming
+// Markdown answer. Top-level blocks are found with goldmark (cheap compared to
+// glamour/chroma), every block except the last is reused when its exact source
+// matches, and the last block is always rendered because it is still growing.
+// A document using cross-block reference definitions falls back to the whole
+// renderer so resolution semantics stay intact.
+func renderMarkdownIncremental(src string, width int, cached []markdownBlockRender) (string, []markdownBlockRender, bool) {
+	if !ui.Enabled() {
+		return "", nil, false
+	}
+	return renderMarkdownIncrementalWith(src, width, cached, renderStyledMarkdown)
+}
+
+// renderMarkdownIncrementalWith shares the block-cache logic with tests; the
+// production wrapper gates the styled renderer on an interactive terminal.
+func renderMarkdownIncrementalWith(src string, width int, cached []markdownBlockRender, renderBlock func(string, int) string) (string, []markdownBlockRender, bool) {
+	src = clipRenderText(src)
+	if strings.TrimSpace(src) == "" {
+		return "", nil, false
+	}
+	if len(src) < 96 && len(cached) == 0 {
+		return "", nil, false
+	}
+	if markdownHasCrossBlockReferences(src) {
+		return "", nil, false
+	}
+	blocks, ok := markdownSourceBlocks(src)
+	if !ok || len(blocks) < 2 {
+		return "", nil, false
+	}
+	next := make([]markdownBlockRender, len(blocks))
+	parts := make([]string, 0, len(blocks))
+	for i, block := range blocks {
+		if i < len(blocks)-1 && i < len(cached) &&
+			cached[i].source == block && cached[i].rendered != "" {
+			next[i] = cached[i]
+		} else {
+			rendered := trimRenderedMarkdownBlankLines(renderBlock(block, width))
+			next[i] = markdownBlockRender{source: block, rendered: rendered}
+		}
+		if next[i].rendered != "" {
+			parts = append(parts, next[i].rendered)
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil, false
+	}
+	return strings.Join(parts, "\n\n"), next, true
+}
+
+func trimRenderedMarkdownBlankLines(s string) string {
+	lines := strings.Split(s, "\n")
+	start, end := 0, len(lines)
+	for start < end && strings.TrimSpace(ansi.Strip(lines[start])) == "" {
+		start++
+	}
+	for end > start && strings.TrimSpace(ansi.Strip(lines[end-1])) == "" {
+		end--
+	}
+	return strings.Join(lines[start:end], "\n")
+}
+
+// markdownHasCrossBlockReferences disables block splitting for link/footnote
+// definitions, whose targets can be referenced by an earlier standalone block.
+func markdownHasCrossBlockReferences(src string) bool {
+	for _, line := range strings.Split(src, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.Contains(line, "]:") {
+			return true
+		}
+	}
+	return false
+}
+
+func markdownLineStarts(src string) []int {
+	starts := []int{0}
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+func markdownLineEnd(starts []int, line, srcLen int) int {
+	if line+1 < len(starts) {
+		return starts[line+1]
+	}
+	return srcLen
+}
+
+func markdownLineOf(starts []int, offset int) int {
+	if offset <= 0 {
+		return 0
+	}
+	line := sort.Search(len(starts), func(i int) bool { return starts[i] > offset }) - 1
+	if line < 0 {
+		return 0
+	}
+	return line
+}
+
+func markdownNodeBlockOffsets(n ast.Node) (int, int, bool) {
+	minOff, maxOff := -1, -1
+	record := func(lines *text.Segments) {
+		if lines == nil || lines.Len() == 0 {
+			return
+		}
+		start := lines.At(0).Start
+		stop := lines.At(lines.Len() - 1).Stop
+		if minOff < 0 || start < minOff {
+			minOff = start
+		}
+		if stop > maxOff {
+			maxOff = stop
+		}
+	}
+	if n.Type() == ast.TypeBlock {
+		record(n.Lines())
+	}
+	_ = ast.Walk(n, func(x ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || x == n || x.Type() != ast.TypeBlock {
+			return ast.WalkContinue, nil
+		}
+		record(x.Lines())
+		return ast.WalkContinue, nil
+	})
+	if minOff < 0 || maxOff <= minOff {
+		return 0, 0, false
+	}
+	return minOff, maxOff, true
+}
+
+func markdownFenceLine(line string) bool {
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
+}
+
+func markdownSetextUnderline(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	ch := line[0]
+	if ch != '=' && ch != '-' {
+		return false
+	}
+	for i := 1; i < len(line); i++ {
+		if line[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+// markdownSourceBlocks returns the exact source slice of every rendered
+// top-level block. Container nodes (lists, tables) have no lines of their own,
+// so their block descendant offsets are used; a leaf with no lines (a thematic
+// break) is assigned the next nonblank line in its gap.
+func markdownSourceBlocks(src string) ([]string, bool) {
+	if strings.TrimSpace(src) == "" {
+		return nil, true
+	}
+	starts := markdownLineStarts(src)
+	mdBlockParseMu.Lock()
+	root := mdBlockParser.Parser().Parse(text.NewReader([]byte(src)))
+	mdBlockParseMu.Unlock()
+	type nodeSpan struct {
+		start, end int
+		ok         bool
+	}
+	var spans []nodeSpan
+	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
+		var span nodeSpan
+		if start, stop, ok := markdownNodeBlockOffsets(n); ok {
+			first := markdownLineOf(starts, start)
+			lastOffset := stop - 1
+			if lastOffset < start {
+				lastOffset = start
+			}
+			last := markdownLineOf(starts, lastOffset)
+			if n.Kind() == ast.KindFencedCodeBlock {
+				if first > 0 && markdownFenceLine(src[starts[first-1]:markdownLineEnd(starts, first-1, len(src))]) {
+					first--
+				}
+				if last+1 < len(starts) && markdownFenceLine(src[starts[last+1]:markdownLineEnd(starts, last+1, len(src))]) {
+					last++
+				}
+			}
+			if n.Kind() == ast.KindHeading && last+1 < len(starts) &&
+				markdownSetextUnderline(src[starts[last+1]:markdownLineEnd(starts, last+1, len(src))]) {
+				last++
+			}
+			span = nodeSpan{start: first, end: last, ok: true}
+		}
+		spans = append(spans, span)
+	}
+	if len(spans) == 0 {
+		return nil, false
+	}
+	for i := 0; i < len(spans); {
+		if spans[i].ok {
+			i++
+			continue
+		}
+		j := i
+		for j < len(spans) && !spans[j].ok {
+			j++
+		}
+		prevEnd := -1
+		for k := i - 1; k >= 0; k-- {
+			if spans[k].ok {
+				prevEnd = spans[k].end
+				break
+			}
+		}
+		nextStart := len(starts)
+		for k := j; k < len(spans); k++ {
+			if spans[k].ok {
+				nextStart = spans[k].start
+				break
+			}
+		}
+		var candidates []int
+		for line := prevEnd + 1; line < nextStart && line < len(starts); line++ {
+			text := strings.TrimSuffix(src[starts[line]:markdownLineEnd(starts, line, len(src))], "\n")
+			if strings.TrimSpace(text) != "" {
+				candidates = append(candidates, line)
+			}
+		}
+		if len(candidates) < j-i {
+			return nil, false
+		}
+		for k := i; k < j; k++ {
+			line := candidates[k-i]
+			spans[k] = nodeSpan{start: line, end: line, ok: true}
+		}
+		i = j
+	}
+	blocks := make([]string, 0, len(spans))
+	lastEnd := -1
+	for _, span := range spans {
+		if !span.ok || span.start <= lastEnd || span.end < span.start || span.end >= len(starts) {
+			return nil, false
+		}
+		for line := lastEnd + 1; line < span.start; line++ {
+			if strings.TrimSpace(src[starts[line]:markdownLineEnd(starts, line, len(src))]) != "" {
+				return nil, false // a marker/source line was not attributed safely
+			}
+		}
+		blocks = append(blocks, src[starts[span.start]:markdownLineEnd(starts, span.end, len(src))])
+		lastEnd = span.end
+	}
+	for line := lastEnd + 1; line < len(starts); line++ {
+		if strings.TrimSpace(src[starts[line]:markdownLineEnd(starts, line, len(src))]) != "" {
+			return nil, false
+		}
+	}
+	return blocks, true
 }
 
 // sealANSILines makes every line of an ANSI-styled string self-contained: the

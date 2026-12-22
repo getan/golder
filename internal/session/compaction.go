@@ -88,7 +88,7 @@ func (s *Store) AppendCompaction(header SessionHeader, leaf string, persisted in
 	if err := ValidateID(header.ID); err != nil {
 		return "", err
 	}
-	_, entries, err := s.LoadEntries(header.ID)
+	storedHeader, entries, err := s.LoadEntries(header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -113,7 +113,18 @@ func (s *Store) AppendCompaction(header SessionHeader, leaf string, persisted in
 		ID: newEntryID(), ParentID: parent, Timestamp: time.Now().UTC(),
 		Message: redactMessage(redact.SeamSession, summary), FirstKeptEntryID: firstKept,
 	}
-	if err := s.writeEntries(header, append(entries, marker)); err != nil {
+	if storedHeader.Version != SchemaVersion {
+		if err := s.writeEntries(header, append(entries, marker)); err != nil {
+			return "", err
+		}
+		return marker.ID, nil
+	}
+	header.DisplayName = storedHeader.DisplayName
+	header.ArchivedAt = storedHeader.ArchivedAt
+	newEntries := make([]Entry, 0, len(entries)-firstNew+1)
+	newEntries = append(newEntries, entries[firstNew:]...)
+	newEntries = append(newEntries, marker)
+	if err := s.appendEntriesAndMeta(header.ID, header, newEntries); err != nil {
 		return "", err
 	}
 	return marker.ID, nil

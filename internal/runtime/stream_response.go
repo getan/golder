@@ -126,7 +126,7 @@ func streamAssistantResponse(ctx context.Context, agentCtx *agentcore.AgentConte
 		SystemPromptStatic:  staticPrompt,
 		SystemPromptDynamic: dynamicPrompt,
 		Messages:            msgs,
-		Tools:               agentCtx.Tools,
+		Tools:               requestTools(agentCtx),
 	}
 	if trace != nil {
 		trace.Prompt(llm)

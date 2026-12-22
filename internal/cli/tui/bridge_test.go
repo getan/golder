@@ -45,12 +45,12 @@ func TestStreamHandlerConversion(t *testing.T) {
 	h.OnText("world")
 	h.OnEvent(agentcore.ToolExecutionStartEvent{
 		ToolCallID: "call-1",
-		ToolName:   "read_file",
+		ToolName:   "task",
 		Args:       map[string]any{"path": "/tmp/x"},
 	})
 	h.OnEvent(agentcore.ToolExecutionUpdateEvent{
 		ToolCallID:    "call-1",
-		ToolName:      "read_file",
+		ToolName:      "task",
 		PartialResult: agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent("partial")}},
 	})
 	h.OnEvent(agentcore.ToolExecutionEndEvent{
@@ -83,7 +83,7 @@ func TestStreamHandlerConversion(t *testing.T) {
 	if m, ok := got[1].(textDeltaMsg); !ok || m.delta != "world" {
 		t.Errorf("msg[1] = %#v, want textDeltaMsg{delta:%q}", got[1], "world")
 	}
-	if m, ok := got[2].(toolStartMsg); !ok || m.id != "call-1" || m.name != "read_file" || m.input["path"] != "/tmp/x" {
+	if m, ok := got[2].(toolStartMsg); !ok || m.id != "call-1" || m.name != "task" || m.input["path"] != "/tmp/x" {
 		t.Errorf("msg[2] = %#v, want toolStartMsg for call-1", got[2])
 	}
 	if m, ok := got[3].(toolUpdateMsg); !ok || m.id != "call-1" || m.partial != "partial" {

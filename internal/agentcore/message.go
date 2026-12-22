@@ -107,6 +107,28 @@ type AssistantMessage struct {
 	TurnDurationMS  int64 `json:"turnDurationMs,omitempty"`
 	TurnHadWork     bool  `json:"turnHadWork,omitempty"`
 	TurnCompletedAt int64 `json:"turnCompletedAt,omitempty"`
+	// TurnStats is the completed run's normalized token, cache, throughput and
+	// cost accounting. It lets a resumed transcript restore the end-of-run
+	// summary footer; nil marks an older session or an incomplete run.
+	TurnStats *TurnStats `json:"turnStats,omitempty"`
+}
+
+// TurnStats is the completed-run accounting attached to the final assistant
+// message. Token counts are normalized across provider cache conventions:
+// InputTokens includes cache reads and writes, with cached components broken out
+// separately. GenerationMS is the summed model-response time (not tool time)
+// used to derive tokens per second.
+type TurnStats struct {
+	DurationMS          int64   `json:"durationMs,omitempty"`
+	GenerationMS        int64   `json:"generationMs,omitempty"`
+	InputTokens         int     `json:"inputTokens,omitempty"`
+	UncachedInputTokens int     `json:"uncachedInputTokens,omitempty"`
+	OutputTokens        int     `json:"outputTokens,omitempty"`
+	CacheReadTokens     int     `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens    int     `json:"cacheWriteTokens,omitempty"`
+	CacheReported       bool    `json:"cacheReported,omitempty"`
+	CostUSD             float64 `json:"costUsd,omitempty"`
+	CostKnown           bool    `json:"costKnown,omitempty"`
 }
 
 func (AssistantMessage) isMessage()     {}

@@ -12,6 +12,7 @@ var readOnlyBeforeTodo = map[string]bool{
 	"workers_list": true, "workers_status": true, "tasks_report": true,
 	"tasks_status": true, "approvals_list": true, "paths_list": true,
 	"project_context": true, "get_context_remaining": true,
+	"load_tools": true,
 }
 
 // onlyReadOnlyCalls reports whether every local call is a read-only lookup. A

@@ -40,6 +40,22 @@ type backgroundItem struct {
 	shell    execsess.Snapshot
 }
 
+// backgroundSnapshot caches the manager/scheduler scan for the UI loop. The
+// scan is refreshed on shell/schedule events and at most once per TTL; View and
+// Update read this snapshot instead of locking and copying every tracked shell
+// on every keystroke or token.
+const backgroundSnapshotTTL = time.Second
+
+type backgroundSnapshot struct {
+	valid           bool
+	session         *runSession
+	schedule        *agenttool.Schedule
+	manager         *execsess.Manager
+	managerRevision uint64
+	scannedAt       time.Time
+	items           []backgroundItem
+}
+
 func (m Model) backgroundReminders() []agenttool.ScheduleReminder {
 	if m.session == nil || m.session.schedule == nil {
 		return nil
@@ -48,12 +64,14 @@ func (m Model) backgroundReminders() []agenttool.ScheduleReminder {
 }
 
 func (m Model) backgroundShellManager() *execsess.Manager {
-	if m.session != nil && m.session.agentCtx != nil {
-		if mgr := run.ExecSessionsFromTools(m.session.agentCtx.Tools); mgr != nil {
-			return mgr
-		}
+	if m.session != nil && m.session.shells != nil {
+		return m.session.shells
 	}
 	return run.ExecSessionsFromTools(m.opts.Tools)
+}
+
+func (m Model) shellManager() *execsess.Manager {
+	return m.backgroundShellManager()
 }
 
 func (m Model) backgroundShells() []execsess.Snapshot {
@@ -68,8 +86,20 @@ func (m Model) backgroundShells() []execsess.Snapshot {
 // exited shell history. Keys keep the selection on the same item when live
 // status changes reorder the list.
 func (m Model) backgroundItems() []backgroundItem {
-	shells := m.backgroundShells()
-	reminders := m.backgroundReminders()
+	mgr := m.backgroundShellManager()
+	var sched *agenttool.Schedule
+	if m.session != nil {
+		sched = m.session.schedule
+	}
+	if cache := m.backgroundCache; cache.valid && cache.session == m.session &&
+		cache.schedule == sched && cache.manager == mgr &&
+		(mgr == nil || cache.managerRevision == mgr.Revision()) {
+		return cache.items
+	}
+	return buildBackgroundItems(m.backgroundShells(), m.backgroundReminders())
+}
+
+func buildBackgroundItems(shells []execsess.Snapshot, reminders []agenttool.ScheduleReminder) []backgroundItem {
 	items := make([]backgroundItem, 0, len(shells)+len(reminders))
 	exited := make([]execsess.Snapshot, 0, len(shells))
 	for _, snap := range shells {
@@ -86,6 +116,94 @@ func (m Model) backgroundItems() []backgroundItem {
 		items = append(items, backgroundItem{kind: backgroundShell, key: "shell:" + snap.ID, shell: snap})
 	}
 	return items
+}
+
+// refreshBackground rebuilds the cached manager/scheduler snapshot. It returns
+// true when a scan ran, so Update can reconcile the reserved rows only after a
+// real refresh rather than on every message.
+func (m *Model) refreshBackground(force bool) bool {
+	mgr := m.backgroundShellManager()
+	var mgrRevision uint64
+	if mgr != nil {
+		mgrRevision = mgr.Revision()
+	}
+	var sched *agenttool.Schedule
+	if m.session != nil {
+		sched = m.session.schedule
+	}
+	if !force {
+		cache := m.backgroundCache
+		if cache.valid && cache.session == m.session && cache.schedule == sched &&
+			cache.manager == mgr && cache.managerRevision == mgrRevision &&
+			time.Since(cache.scannedAt) < backgroundSnapshotTTL {
+			return false
+		}
+	}
+	var shells []execsess.Snapshot
+	if mgr != nil {
+		shells = mgr.List()
+	}
+	m.backgroundCache = backgroundSnapshot{
+		valid:           true,
+		session:         m.session,
+		schedule:        sched,
+		manager:         mgr,
+		managerRevision: mgrRevision,
+		scannedAt:       time.Now(),
+		items:           buildBackgroundItems(shells, m.backgroundReminders()),
+	}
+	return true
+}
+
+// backgroundEventAffects reports messages that can change what the background
+// panel summary shows. Other messages rely on the once-per-TTL scan.
+func backgroundEventAffects(msg tea.Msg) bool {
+	switch msg := msg.(type) {
+	case toolStartMsg:
+		return msg.name == "bash" || msg.name == "write_stdin"
+	case toolEndMsg:
+		switch msg.name {
+		case "bash", "write_stdin", "schedule_create", "schedule_delete":
+			return true
+		}
+	case userShellDoneMsg, scheduleWakeMsg:
+		return true
+	}
+	return false
+}
+
+// backgroundSummaryVisible reports whether the collapsed summary row has
+// content, without styling or allocating the rendered line.
+func (m Model) backgroundSummaryVisible() bool {
+	for _, it := range m.backgroundItems() {
+		switch it.kind {
+		case backgroundShell:
+			if it.shell.Status == execsess.StatusRunning {
+				return true
+			}
+		case backgroundSchedule:
+			if !it.reminder.NextFire().IsZero() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// backgroundReservedRows is the row budget the background area currently
+// occupies. When the panel is closed it avoids rendering a styled line merely
+// to measure one row.
+func (m Model) backgroundReservedRows() int {
+	if m.height > 0 && m.height < 8 || m.approval.active {
+		return 0
+	}
+	if !m.background.open {
+		if m.backgroundSummaryVisible() {
+			return 1
+		}
+		return 0
+	}
+	return len(m.backgroundLines(m.width))
 }
 
 func (p backgroundPanel) selectedIndex(items []backgroundItem) int {
@@ -300,6 +418,9 @@ func (m Model) backgroundLines(width int) []string {
 }
 
 func (m Model) backgroundKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// Selection and detail actions are deliberate user interactions: reconcile
+	// against a fresh snapshot before deciding which item Enter or arrow targets.
+	m.refreshBackground(true)
 	items := m.backgroundItems()
 	idx := m.background.selectedIndex(items)
 	switch msg.String() {

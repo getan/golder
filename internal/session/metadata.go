@@ -15,15 +15,18 @@ func (s *Store) Rename(id, title string) (SessionHeader, error) {
 	if err := ValidateID(id); err != nil {
 		return SessionHeader{}, err
 	}
-	header, entries, err := s.LoadEntries(id)
+	header, existed, err := s.ensureWritableSchema(id)
 	if err != nil {
 		return SessionHeader{}, err
+	}
+	if !existed {
+		return SessionHeader{}, fmt.Errorf("session: open %s: %w", id, os.ErrNotExist)
 	}
 	header.DisplayName = strings.TrimSpace(title)
 	if r := []rune(header.DisplayName); len(r) > 120 {
 		header.DisplayName = string(r[:120])
 	}
-	if err := s.writeEntries(header, entries); err != nil {
+	if err := s.appendRecords(id, metaRecordFor(header)); err != nil {
 		return SessionHeader{}, err
 	}
 	return header, nil
@@ -35,9 +38,12 @@ func (s *Store) SetArchived(id string, archived bool) (SessionHeader, error) {
 	if err := ValidateID(id); err != nil {
 		return SessionHeader{}, err
 	}
-	header, entries, err := s.LoadEntries(id)
+	header, existed, err := s.ensureWritableSchema(id)
 	if err != nil {
 		return SessionHeader{}, err
+	}
+	if !existed {
+		return SessionHeader{}, fmt.Errorf("session: open %s: %w", id, os.ErrNotExist)
 	}
 	if archived {
 		now := time.Now().UTC()
@@ -45,7 +51,7 @@ func (s *Store) SetArchived(id string, archived bool) (SessionHeader, error) {
 	} else {
 		header.ArchivedAt = nil
 	}
-	if err := s.writeEntries(header, entries); err != nil {
+	if err := s.appendRecords(id, metaRecordFor(header)); err != nil {
 		return SessionHeader{}, err
 	}
 	return header, nil

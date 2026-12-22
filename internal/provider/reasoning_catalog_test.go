@@ -120,7 +120,9 @@ func TestEnsureReasoningCatalogExtractsCachesAndRefreshes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"opencode-go": {"models": {
-				"glm-5.3": {"reasoning": true, "limit": {"context": 200000}, "reasoning_options": [
+				"glm-5.3": {"reasoning": true, "limit": {"context": 200000},
+					"cost": {"input": 1.2, "output": 4.8, "cache_read": 0.12, "cache_write": 1.5},
+					"reasoning_options": [
 					{"type": "effort", "values": ["low", "none", "max", "high"]},
 					{"type": "toggle"}
 				]},
@@ -159,6 +161,12 @@ func TestEnsureReasoningCatalogExtractsCachesAndRefreshes(t *testing.T) {
 	}
 	if got := ContextWindowFor("opencode-go", "plain-1"); got != 0 {
 		t.Errorf("model without limit.context = %d, want 0", got)
+	}
+	if got, ok := ModelCostFor("opencode-go", "glm-5.3"); !ok || got.Input != 1.2 || got.Output != 4.8 || got.CacheRead != 0.12 || got.CacheWrite != 1.5 {
+		t.Errorf("glm-5.3 cost = %+v ok=%t, want input=1.2 output=4.8 cache_read=0.12 cache_write=1.5", got, ok)
+	}
+	if _, ok := ModelCostFor("opencode-go", "plain-1"); ok {
+		t.Error("model without cost metadata reported a price")
 	}
 	// Non-registry providers are not decoded into the cache.
 	if _, ok := catalogEntry("unlisted-provider", "m"); ok {
@@ -453,6 +461,39 @@ func TestContextWindowFor(t *testing.T) {
 	}
 	if got := ContextWindowFor("", "m"); got != 0 {
 		t.Errorf("empty provider = %d, want 0", got)
+	}
+}
+
+func TestModelCostFor(t *testing.T) {
+	setReasoningCatalogForTest(t, map[string]map[string]reasoningEntry{
+		"anthropic": {
+			"claude-sonnet-4-5": {Cost: &ModelCost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}},
+			"free-model":        {Cost: &ModelCost{}},
+			"no-cost":           {Reasoning: true},
+		},
+		"minimax": {
+			"MiniMax-M2.5": {Cost: &ModelCost{Input: 0.5, Output: 2}},
+		},
+	})
+	if got, ok := ModelCostFor("anthropic", "claude-sonnet-4-5"); !ok || got.Input != 3 || got.Output != 15 || got.CacheRead != 0.3 || got.CacheWrite != 3.75 {
+		t.Errorf("known cost = %+v ok=%t", got, ok)
+	}
+	if got, ok := ModelCostFor("anthropic", "free-model"); !ok || got.Input != 0 || got.Output != 0 {
+		t.Errorf("explicit zero cost = %+v ok=%t, want known zero", got, ok)
+	}
+	if got, ok := ModelCostFor("minimax", "minimax-m2.5"); !ok || got.Input != 0.5 || got.Output != 2 {
+		t.Errorf("case-folded cost = %+v ok=%t", got, ok)
+	}
+	for _, tc := range []struct{ provider, model string }{
+		{"anthropic", "no-cost"},
+		{"anthropic", "unknown"},
+		{"unknown-provider", "m"},
+		{"", "m"},
+		{"anthropic", ""},
+	} {
+		if got, ok := ModelCostFor(tc.provider, tc.model); ok {
+			t.Errorf("ModelCostFor(%q, %q) = %+v, want unknown", tc.provider, tc.model, got)
+		}
 	}
 }
 

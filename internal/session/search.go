@@ -99,7 +99,8 @@ func SearchHistory(ctx context.Context, dir, id, query string, opts HistorySearc
 	parent := ""
 	matches := 0
 	hits := make([]HistoryHit, limit)
-	for line := 2; opts.BeforeLine == 0 || line < opts.BeforeLine; line++ {
+	line := 1
+	for {
 		if err := ctx.Err(); err != nil {
 			return HistorySearchResult{}, err
 		}
@@ -111,25 +112,53 @@ func SearchHistory(ctx context.Context, dir, id, query string, opts HistorySearc
 			return HistorySearchResult{}, err
 		}
 		if oversized {
+			line++
 			out.SkippedLines++
 			continue
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
+			line++
 			continue
 		}
-		e, err := historyEntry(raw, header.Version, line, parent, header.UpdatedAt)
-		if err != nil {
-			out.SkippedLines++
-			continue
+		if header.Version >= 5 && raw[len(raw)-1] != '\n' && isTransactionTail(raw) {
+			break
 		}
-		parent = e.ID
-		if e.FirstKeptEntryID != "" && e.Message.Role() == agentcore.RoleCompaction {
-			continue // don't duplicate original messages with the generated summary
+		trimmed := bytes.TrimSpace(raw)
+		items := []json.RawMessage{trimmed}
+		if recordKind(trimmed) == recordTransaction {
+			var tx transactionRecord
+			if err := json.Unmarshal(trimmed, &tx); err != nil {
+				line++
+				out.SkippedLines++
+				continue
+			}
+			items = tx.Records
 		}
-		text := RedactText(historyText(redactMessage(redact.SeamSession, e.Message)))
-		if excerpt := historyExcerpt(text, query); excerpt != "" {
-			hits[matches%limit] = HistoryHit{e.ID, e.ParentID, line, e.Message.Role(), excerpt}
-			matches++
+		for _, item := range items {
+			line++
+			if opts.BeforeLine > 0 && line >= opts.BeforeLine {
+				break
+			}
+			if kind := recordKind(item); kind != "" {
+				continue
+			}
+			e, err := historyEntry(item, header.Version, line, parent, header.UpdatedAt)
+			if err != nil {
+				out.SkippedLines++
+				continue
+			}
+			parent = e.ID
+			if e.FirstKeptEntryID != "" && e.Message.Role() == agentcore.RoleCompaction {
+				continue
+			}
+			text := RedactText(historyText(redactMessage(redact.SeamSession, e.Message)))
+			if excerpt := historyExcerpt(text, query); excerpt != "" {
+				hits[matches%limit] = HistoryHit{e.ID, e.ParentID, line, e.Message.Role(), excerpt}
+				matches++
+			}
+		}
+		if opts.BeforeLine > 0 && line >= opts.BeforeLine {
+			break
 		}
 	}
 	for i := 0; i < min(matches, limit); i++ {

@@ -11,6 +11,12 @@ type AgentContext struct {
 	SystemPrompt string      `json:"systemPrompt"`
 	Messages     MessageList `json:"messages"`
 	Tools        []AgentTool `json:"-"`
+	// ActivatedTools records deferred tool schemas the model loaded with
+	// load_tools. Runtime owns mutations on the loop goroutine.
+	ActivatedTools map[string]bool `json:"-"`
+	// DeferredToolsSeeded reports that runtime scanned history once for deferred
+	// tool calls from an earlier run or resumed session.
+	DeferredToolsSeeded bool `json:"-"`
 }
 
 // ToolExecutionMode selects how a tool is executed relative to others in a batch.

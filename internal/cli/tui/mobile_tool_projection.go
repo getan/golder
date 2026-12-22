@@ -40,7 +40,7 @@ type mobileToolCache struct {
 }
 
 type mobileToolCacheEntry struct {
-	name, diff               string
+	name, diff, rawResponse  string
 	state                    cardState
 	response                 []respNode
 	redactor                 *redact.Redactor
@@ -76,7 +76,7 @@ func (c *mobileToolCache) project(card *toolCard, budget *mobileToolBudget) stri
 	revision := budget.redactor.Revision()
 	entry, ok := c.entries[card]
 	sameResponse := len(entry.response) == len(card.response) && (len(card.response) == 0 || &entry.response[0] == &card.response[0])
-	if ok && entry.name == card.name && entry.diff == card.diff && entry.state == card.state && sameResponse &&
+	if ok && entry.name == card.name && entry.diff == card.diff && entry.rawResponse == card.rawResponse && entry.state == card.state && sameResponse &&
 		entry.redactor == budget.redactor && entry.revision == revision && entry.outputBefore == budget.output && entry.scanBefore == budget.scan {
 		entry.seen = c.seq
 		c.entries[card] = entry
@@ -92,7 +92,7 @@ func (c *mobileToolCache) project(card *toolCard, budget *mobileToolBudget) stri
 		return "[Tool output temporarily unavailable: redaction policy changed.]"
 	}
 	c.entries[card] = mobileToolCacheEntry{
-		name: card.name, diff: card.diff, state: card.state, response: card.response,
+		name: card.name, diff: card.diff, rawResponse: card.rawResponse, state: card.state, response: card.response,
 		redactor: budget.redactor, revision: revision, seen: c.seq,
 		outputBefore: outputBefore, scanBefore: scanBefore, outputAfter: budget.output, scanAfter: budget.scan, text: text,
 	}
@@ -121,12 +121,19 @@ func (b *mobileToolBudget) mobileToolText(card *toolCard) string {
 		text.WriteString("\n[Local shell output remains on the Mac.]")
 		return text.String()
 	}
-	if len(card.response) > 0 {
+	hasResponse := strings.TrimSpace(card.rawResponse) != "" || len(card.response) > 0
+	if hasResponse {
 		text.WriteString("\n\nResult:\n")
 		if b.scan <= 0 || b.output <= 0 {
 			text.WriteString("[Result omitted: mobile snapshot limit.]")
 		} else {
-			raw, truncated := mobileResponseText(card.response, min(mobileToolScanBytes, b.scan))
+			var raw string
+			var truncated bool
+			if card.rawResponse != "" {
+				raw, truncated = mobilePrefix(card.rawResponse, min(mobileToolScanBytes, b.scan))
+			} else {
+				raw, truncated = mobileResponseText(card.response, min(mobileToolScanBytes, b.scan))
+			}
 			text.WriteString(b.section(card.name, "Result", raw, truncated))
 		}
 	}
@@ -139,7 +146,7 @@ func (b *mobileToolBudget) mobileToolText(card *toolCard) string {
 			text.WriteString(b.section(card.name, "Diff", raw, truncated))
 		}
 	}
-	if len(card.response) == 0 && card.diff == "" && card.state != cardRunning {
+	if !hasResponse && card.diff == "" && card.state != cardRunning {
 		text.WriteString("\n(no output)")
 	}
 	return text.String()

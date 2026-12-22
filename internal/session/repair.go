@@ -97,6 +97,19 @@ func (s *Store) RepairOversized(id string) (RepairReport, error) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
+		if header.Version >= 5 && !cut && raw[len(raw)-1] != '\n' && isTransactionTail(raw) {
+			break // do not turn an interrupted transaction into a committed record
+		}
+		if !cut {
+			trimmed := bytes.TrimSpace(raw)
+			if kind := recordKind(trimmed); kind != "" {
+				if err := writeRepairedControlRecord(enc, kind, trimmed); err != nil {
+					cleanup()
+					return RepairReport{}, fmt.Errorf("session repair: encode control line %d: %w", line, err)
+				}
+				continue
+			}
+		}
 		if cut {
 			id, parentID, ts := oversizedMeta(raw)
 			if id == "" {
@@ -154,6 +167,80 @@ func (s *Store) RepairOversized(id string) (RepairReport, error) {
 		return RepairReport{}, fmt.Errorf("session repair: replace %s: %w", id, err)
 	}
 	return report, nil
+}
+
+func writeRepairedControlRecord(enc *json.Encoder, kind string, raw []byte) error {
+	switch kind {
+	case recordTransaction:
+		var tx transactionRecord
+		if err := json.Unmarshal(raw, &tx); err != nil {
+			return err
+		}
+		var cleaned bytes.Buffer
+		inner := json.NewEncoder(&cleaned)
+		for _, item := range tx.Records {
+			if nested := recordKind(item); nested != "" {
+				if nested == recordTransaction {
+					return errors.New("nested session transaction")
+				}
+				if err := writeRepairedControlRecord(inner, nested, item); err != nil {
+					return err
+				}
+			} else {
+				var entry Entry
+				if err := json.Unmarshal(item, &entry); err != nil {
+					return err
+				}
+				entry.Message = redactMessage(redact.SeamSession, entry.Message)
+				if err := inner.Encode(entry); err != nil {
+					return err
+				}
+			}
+		}
+		tx.Records = nil
+		for _, line := range bytes.Split(bytes.TrimSpace(cleaned.Bytes()), []byte{'\n'}) {
+			if len(line) > 0 {
+				tx.Records = append(tx.Records, append(json.RawMessage(nil), line...))
+			}
+		}
+		return enc.Encode(tx)
+	case recordMeta:
+		var rec metaRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		redactHeader(&rec.Header)
+		return enc.Encode(rec)
+	case recordEntryUpdate:
+		var rec entryUpdateRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		msg, err := decodeRecordMessage(rec.Message)
+		if err != nil {
+			return err
+		}
+		rec.Message, err = json.Marshal(redactMessage(redact.SeamSession, msg))
+		if err != nil {
+			return err
+		}
+		return enc.Encode(rec)
+	case recordAssistantUpdate:
+		var rec assistantUpdateRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		msg, err := decodeRecordMessage(rec.Message)
+		if err != nil {
+			return err
+		}
+		rec.Message, err = json.Marshal(redactMessage(redact.SeamSession, msg))
+		if err != nil {
+			return err
+		}
+		return enc.Encode(rec)
+	}
+	return nil
 }
 
 // readBoundedLine reads one line, keeping at most limit bytes and discarding

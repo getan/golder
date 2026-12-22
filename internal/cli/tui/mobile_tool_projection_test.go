@@ -133,6 +133,27 @@ func TestMobileToolProjectionBoundsAndLocalShell(t *testing.T) {
 	}
 }
 
+func TestMobileProjectionDoesNotMaterializeLazyResponse(t *testing.T) {
+	r, err := redact.New(redact.Config{Mode: redact.Redact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "known-sensitive-fixture-12345"
+	r.AddKnown(secret)
+	card := &toolCard{name: "bash"}
+	card.complete(true, "result "+secret, nil)
+	cache := &mobileToolCache{}
+	cache.begin()
+	budget := &mobileToolBudget{output: mobileToolOutputBytes, scan: mobileToolTotalScan, redactor: r}
+	text := cache.project(card, budget)
+	if strings.Contains(text, secret) || !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("lazy projection did not redact: %q", text)
+	}
+	if card.responseReady || card.response != nil {
+		t.Fatal("mobile projection materialized the full response")
+	}
+}
+
 func TestMobileTUIToolBudgetPrefersRecentCards(t *testing.T) {
 	m, _ := testMobileModel(t)
 	for i := range 10 {

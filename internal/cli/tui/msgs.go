@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"time"
+
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/judge"
 )
@@ -51,8 +53,9 @@ type statusRevealMsg struct{}
 // turnEndMsg fires once per completed turn with the final assistant message and
 // the tool results produced during it.
 type turnEndMsg struct {
-	msg     agentcore.AssistantMessage
-	results []agentcore.ToolResultMessage
+	msg        agentcore.AssistantMessage
+	results    []agentcore.ToolResultMessage
+	generation time.Duration
 }
 
 // toolAnnounceMsg is emitted when a tool call first appears in a streaming

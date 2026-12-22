@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -44,6 +48,140 @@ func newEventChan() chan tea.Msg {
 // out of pump so the callback→msg conversion can be unit-tested without a real
 // provider run (see bridge_test.go).
 func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime.StreamHandler {
+	return newStreamHandlerWithEmitter(ch, extra, nil)
+}
+
+// streamDeltaBatchInterval is the bridge coalescing window for high-frequency
+// text/token updates. Non-stream events and turn end flush immediately, so
+// ordering and first-response/tool transitions never wait on the timer.
+var streamDeltaBatchInterval = 33 * time.Millisecond
+
+type streamEmitter struct {
+	mu           sync.Mutex
+	ch           chan tea.Msg
+	interval     time.Duration
+	pendingText  strings.Builder
+	pendingChars int
+	timer        *time.Timer
+	timerGen     uint64
+	closed       bool
+}
+
+func newStreamEmitter(ch chan tea.Msg, interval time.Duration) *streamEmitter {
+	if interval <= 0 {
+		interval = streamDeltaBatchInterval
+	}
+	return &streamEmitter{ch: ch, interval: interval}
+}
+
+func (e *streamEmitter) scheduleLocked() {
+	if e.timer != nil || e.closed {
+		return
+	}
+	e.timerGen++
+	gen := e.timerGen
+	e.timer = time.AfterFunc(e.interval, func() { e.flushTimer(gen) })
+}
+
+func (e *streamEmitter) text(delta string) {
+	if delta == "" {
+		return
+	}
+	e.mu.Lock()
+	if !e.closed {
+		e.pendingText.WriteString(delta)
+		e.scheduleLocked()
+	}
+	e.mu.Unlock()
+}
+
+func (e *streamEmitter) chars(n int) {
+	if n <= 0 {
+		return
+	}
+	e.mu.Lock()
+	if !e.closed {
+		e.pendingChars += n
+		e.scheduleLocked()
+	}
+	e.mu.Unlock()
+}
+
+func (e *streamEmitter) flushTimer(gen uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || gen != e.timerGen {
+		return
+	}
+	e.timer = nil
+	e.flushLocked()
+}
+
+func (e *streamEmitter) flushLocked() {
+	if e.pendingText.Len() > 0 {
+		delta := e.pendingText.String()
+		e.pendingText.Reset()
+		e.ch <- textDeltaMsg{delta: delta}
+	}
+	if e.pendingChars > 0 {
+		n := e.pendingChars
+		e.pendingChars = 0
+		e.ch <- tokenDeltaMsg{chars: n}
+	}
+}
+
+func (e *streamEmitter) emit(msg tea.Msg) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.timerGen++
+	if e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+	e.flushLocked()
+	e.ch <- msg
+}
+
+func (e *streamEmitter) close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.timerGen++
+	if e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+	e.flushLocked()
+	e.closed = true
+}
+
+func newStreamHandlerWithEmitter(ch chan tea.Msg, extra func(agentcore.AgentEvent), emitter *streamEmitter) runtime.StreamHandler {
+	send := func(msg tea.Msg) {
+		if emitter != nil {
+			emitter.emit(msg)
+			return
+		}
+		ch <- msg
+	}
+	sendText := func(delta string) {
+		if emitter != nil {
+			emitter.text(delta)
+			return
+		}
+		ch <- textDeltaMsg{delta: delta}
+	}
+	sendChars := func(n int) {
+		if emitter != nil {
+			emitter.chars(n)
+			return
+		}
+		ch <- tokenDeltaMsg{chars: n}
+	}
 	// announced tracks tool-call ids already surfaced as live cards this run,
 	// so every streaming partial re-listing them stays a no-op. The handler is
 	// built per run, so the set never leaks across runs.
@@ -55,6 +193,11 @@ func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime
 	// starts, so a provider reusing tool-call ids across turns counts cleanly.
 	lastThink := 0
 	argsSeen := map[string]int{}
+	// turnStarted/turnGeneration time the provider's message stream, from the
+	// first stream event to the terminal message end. Tool execution time is
+	// excluded so the end footer's tokens/sec reflects model throughput.
+	var turnStarted time.Time
+	var turnGeneration time.Duration
 	// accountOutput feeds those channels to the spinner as tokenDeltaMsg. It
 	// also runs at turn end so a provider that delivers the whole message in
 	// one shot still lands its estimate (mirrors DrainStream's text flush).
@@ -62,30 +205,32 @@ func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime
 		think := 0
 		for _, c := range am.Content {
 			if tc, ok := c.(agentcore.ThinkingContent); ok {
-				think += len([]rune(tc.Thinking))
+				think += utf8.RuneCountInString(tc.Thinking)
 			}
 		}
 		if think > lastThink {
-			ch <- tokenDeltaMsg{chars: think - lastThink}
+			sendChars(think - lastThink)
 			lastThink = think
 		}
 		for _, c := range am.ToolCalls() {
 			if c.ID == "" {
 				continue
 			}
-			if n := len([]rune(string(c.Arguments))); n > argsSeen[c.ID] {
-				ch <- tokenDeltaMsg{chars: n - argsSeen[c.ID]}
+			if n := utf8.RuneCount(c.Arguments); n > argsSeen[c.ID] {
+				sendChars(n - argsSeen[c.ID])
 				argsSeen[c.ID] = n
 			}
 		}
 	}
 	return runtime.StreamHandler{
 		OnText: func(delta string) {
-			ch <- textDeltaMsg{delta: delta}
+			sendText(delta)
 		},
 		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage) {
 			accountOutput(msg)
-			ch <- turnEndMsg{msg: msg, results: results}
+			gen := turnGeneration
+			turnGeneration = 0
+			send(turnEndMsg{msg: msg, results: results, generation: gen})
 		},
 		OnEvent: func(ev agentcore.AgentEvent) {
 			// Deliver SessionEnd/PreCompact hook events first, then translate into
@@ -99,9 +244,18 @@ func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime
 				// per-message high-water marks.
 				lastThink = 0
 				argsSeen = map[string]int{}
+				turnStarted = time.Now()
+			case agentcore.MessageEndEvent:
+				if !turnStarted.IsZero() {
+					turnGeneration = time.Since(turnStarted)
+					turnStarted = time.Time{}
+				}
 			case agentcore.MessageUpdateEvent:
 				if am, ok := e.Message.(agentcore.AssistantMessage); ok {
 					accountOutput(am)
+					if turnStarted.IsZero() {
+						turnStarted = time.Now()
+					}
 					// Live tool-call announcements (codex Running order): the
 					// first partial carrying a call opens its card via
 					// toolAnnounceMsg; the executor's later toolStartMsg for
@@ -113,34 +267,40 @@ func newStreamHandler(ch chan tea.Msg, extra func(agentcore.AgentEvent)) runtime
 							continue
 						}
 						announced[c.ID] = true
-						ch <- toolAnnounceMsg{id: c.ID, name: c.Name, input: argsToMap(c.Arguments)}
+						send(toolAnnounceMsg{id: c.ID, name: c.Name, input: argsToMap(c.Arguments)})
 					}
 				}
 			case agentcore.ToolExecutionStartEvent:
-				ch <- toolStartMsg{id: e.ToolCallID, name: e.ToolName, input: argsToMap(e.Args)}
+				send(toolStartMsg{id: e.ToolCallID, name: e.ToolName, input: argsToMap(e.Args)})
 			case agentcore.ToolExecutionUpdateEvent:
-				ch <- toolUpdateMsg{id: e.ToolCallID, partial: agentcore.ContentToText(e.PartialResult.Content)}
+				// Only the sub-agent panel consumes incremental tool output.
+				// Ordinary bash/file tool results arrive once at tool end; forwarding
+				// every stdout chunk to the UI loop would force an Update/View for
+				// text no widget renders.
+				if e.ToolName == "task" {
+					send(toolUpdateMsg{id: e.ToolCallID, partial: agentcore.ContentToText(e.PartialResult.Content)})
+				}
 			case agentcore.ToolExecutionEndEvent:
-				ch <- toolEndMsg{id: e.ToolCallID, name: e.ToolName, ok: !e.IsError, result: agentcore.ContentToText(e.Result.Content), details: e.Result.Details}
+				send(toolEndMsg{id: e.ToolCallID, name: e.ToolName, ok: !e.IsError, result: agentcore.ContentToText(e.Result.Content), details: e.Result.Details})
 			case agentcore.SubAgentProgressEvent:
-				ch <- subagentProgressMsg{id: e.ToolCallID, desc: e.Description, activity: e.Activity, tokens: e.Tokens}
+				send(subagentProgressMsg{id: e.ToolCallID, desc: e.Description, activity: e.Activity, tokens: e.Tokens})
 			case agentcore.ContextUsageEvent:
-				ch <- contextUsageMsg{tokens: e.Tokens, window: e.Window}
+				send(contextUsageMsg{tokens: e.Tokens, window: e.Window})
 			case agentcore.TelemetryEvent:
-				ch <- telemetryMsg{ev: e}
+				send(telemetryMsg{ev: e})
 			case agentcore.CompactionStartEvent:
-				ch <- compactionStartMsg{}
+				send(compactionStartMsg{})
 			case agentcore.ProviderNoticeEvent:
-				ch <- providerNoticeMsg{ev: e}
+				send(providerNoticeMsg{ev: e})
 			case agentcore.CompactionEvent:
-				ch <- compactionMsg{
+				send(compactionMsg{
 					err:          e.ErrorMessage,
 					reason:       e.Reason,
 					tokensBefore: e.TokensBefore,
 					tokensAfter:  e.TokensAfter,
 					summarized:   e.SummarizedCount,
 					kept:         e.KeptCount,
-				}
+				})
 			}
 		},
 	}
@@ -195,16 +355,19 @@ func pump(ctx context.Context, ch chan tea.Msg, agentCtx *agentcore.AgentContext
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream := runtime.StartRun(ctx, agentCtx, cfg)
+	emitter := newStreamEmitter(ch, streamDeltaBatchInterval)
 	defer func() {
 		if rec := recover(); rec != nil {
 			cancel()
 			// Drain to the loop's close so no writer outlives runEndMsg.
 			for range stream.Events() {
 			}
+			emitter.close()
 			ch <- runEndMsg{err: fmt.Errorf("run panic: %v\n%s", rec, debug.Stack())}
 		}
 	}()
-	_, err := runtime.DrainStream(ctx, stream, newStreamHandler(ch, onEvent))
+	_, err := runtime.DrainStream(ctx, stream, newStreamHandlerWithEmitter(ch, onEvent, emitter))
+	emitter.close()
 	ch <- runEndMsg{err: err}
 }
 

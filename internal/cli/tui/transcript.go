@@ -55,8 +55,8 @@ const (
 	// approving a call on the user's behalf. Being muted, it was the line users
 	// scrolled past and then wondered why the context had changed size.
 	roleNotice
-	// roleMeta is a plain completion line (time), rendered in the normal
-	// assistant color rather than a muted system/notice color.
+	// roleMeta is a plain completion line (run summary / time), rendered in the
+	// muted system gray so it stays informative without competing with the answer.
 	roleMeta
 )
 
@@ -68,7 +68,11 @@ const (
 type transcriptBlock struct {
 	role blockRole
 	text string
-	card *toolCard
+	// streamBuf accumulates live assistant deltas as bytes. Copying the whole
+	// text into a string on every token made long streamed answers quadratic;
+	// syncing once per coalesced layout keeps that cost linear in the answer.
+	streamBuf []byte
+	card      *toolCard
 	// group is set for roleTool blocks that hold a run of coalesced
 	// exploration calls (explore.go): card is nil then, and the group renders
 	// one `Explored` cell whose members are reachable by expanding it.
@@ -96,6 +100,22 @@ type transcriptBlock struct {
 	mdFor   string
 	mdWidth int
 	mdEpoch int
+	// mdBlocks is the streaming block cache. It is retained only while this
+	// block is the active assistant stream; finalization clears it after one
+	// reuse so history keeps only the compact mdOut.
+	mdBlocks      []markdownBlockRender
+	mdBlocksWidth int
+	mdBlocksEpoch int
+}
+
+func (b *transcriptBlock) syncStreamText() {
+	if b.streamBuf != nil {
+		b.text = string(b.streamBuf)
+	}
+}
+
+func (b *transcriptBlock) hasBodyText() bool {
+	return len(b.streamBuf) > 0 || b.text != ""
 }
 
 // transcript is the scrolling message log. It wraps a viewport.Model and keeps
@@ -472,7 +492,9 @@ func (b transcriptBlock) holds(c *toolCard) bool {
 // renders above the text it produces — the codex call/result order — instead
 // of all cards landing after the finished answer.
 func (t *transcript) announceToolCard(c *toolCard) {
-	if t.activeAssistant >= 0 && t.blocks[t.activeAssistant].text != "" {
+	if t.activeAssistant >= 0 && t.blocks[t.activeAssistant].hasBodyText() {
+		t.blocks[t.activeAssistant].syncStreamText()
+		t.blocks[t.activeAssistant].streamBuf = nil
 		t.sealedThisTurn = true
 		t.activeAssistant = -1
 	}
@@ -549,7 +571,15 @@ func (t *transcript) appendDeltaText(delta string) {
 		t.blocks = append(t.blocks, transcriptBlock{role: roleAssistant})
 		t.activeAssistant = len(t.blocks) - 1
 	}
-	t.blocks[t.activeAssistant].text += delta
+	blk := &t.blocks[t.activeAssistant]
+	if blk.streamBuf == nil {
+		if blk.text != "" {
+			blk.streamBuf = append(make([]byte, 0, len(blk.text)+len(delta)), blk.text...)
+		} else {
+			blk.streamBuf = make([]byte, 0, max(64, len(delta)))
+		}
+	}
+	blk.streamBuf = append(blk.streamBuf, delta...)
 }
 
 // appendDelta grows the current assistant block by delta and re-flows in the
@@ -567,11 +597,13 @@ func (t *transcript) appendDelta(delta string) {
 func (t *transcript) finalizeTurn(msg agentcore.AssistantMessage) {
 	text := agentcore.ContentToText(msg.Content)
 	if t.activeAssistant >= 0 {
+		t.blocks[t.activeAssistant].syncStreamText()
 		// A split turn keeps its streamed deltas: overwriting the post-card
 		// block with the full text would duplicate the sealed pre-card text.
 		if text != "" && !t.sealedThisTurn {
 			t.blocks[t.activeAssistant].text = text
 		}
+		t.blocks[t.activeAssistant].streamBuf = nil
 	} else if text != "" && !t.sealedThisTurn {
 		// No block is streaming and no deltas arrived for this turn: the text
 		// has not been rendered yet, so add it. A sealed turn is the
@@ -1022,6 +1054,7 @@ func (t *transcript) reflow() {
 	if t.fastStart && (t.totalWidth <= 0 || t.vp.Height() <= 0) {
 		return // never render a resumed history at a provisional width
 	}
+	t.syncActiveText()
 	defer diagtrace.Span("tui", "reflow")()
 	// Fold everything stable into the prefix first: the layout below then only
 	// re-renders the live tail on top of one reused string.
@@ -1047,6 +1080,12 @@ func (t *transcript) reflow() {
 
 	if t.follow {
 		t.vp.GotoBottom()
+	}
+}
+
+func (t *transcript) syncActiveText() {
+	if t.activeAssistant >= 0 && t.activeAssistant < len(t.blocks) {
+		t.blocks[t.activeAssistant].syncStreamText()
 	}
 }
 
@@ -1523,7 +1562,7 @@ func (t *transcript) renderBlock(i int) string {
 		// interrupt, which lands directly under the card it stopped.
 		return t.theme.System.Render(indentBlock(WrapToWidth(blk.text, contentWidth(t.width)), contentIndent))
 	case roleMeta:
-		return t.theme.Assistant.Render(indentBlock(WrapToWidth(blk.text, contentWidth(t.width)), contentIndent))
+		return t.theme.System.Render(indentBlock(WrapToWidth(blk.text, contentWidth(t.width)), contentIndent))
 	default:
 		return t.renderAssistant(i, blk)
 	}
@@ -1531,7 +1570,9 @@ func (t *transcript) renderBlock(i int) string {
 
 // renderAssistant renders an assistant block as Markdown, reusing the previous
 // render when the source text, the wrap width and the palette generation are all
-// unchanged.
+// unchanged. While the block is streaming, completed top-level Markdown blocks
+// are also reused individually, so a growing answer does not re-run glamour and
+// chroma over its already-finished paragraphs/code blocks.
 //
 // This is the expensive render in the transcript — glamour with syntax
 // highlighting costs a few milliseconds for a short answer and tens of
@@ -1542,14 +1583,38 @@ func (t *transcript) renderBlock(i int) string {
 // text key misses on purpose: the frame it produces is the point.
 func (t *transcript) renderAssistant(i int, blk transcriptBlock) string {
 	epoch := markdownEpoch()
-	if blk.mdOut != "" && blk.mdFor == blk.text && blk.mdWidth == t.width && blk.mdEpoch == epoch {
+	streaming := i == t.activeAssistant
+	if blk.mdOut != "" && blk.mdFor == blk.text && blk.mdWidth == t.width && blk.mdEpoch == epoch &&
+		(streaming || len(blk.mdBlocks) == 0) {
 		return blk.mdOut
 	}
-	out := renderMarkdown(blk.text, t.width)
+	var cached []markdownBlockRender
+	if blk.mdBlocksWidth == t.width && blk.mdBlocksEpoch == epoch {
+		cached = blk.mdBlocks
+	}
+	var out string
+	var blocks []markdownBlockRender
+	var ok bool
+	if streaming {
+		out, blocks, ok = renderMarkdownIncremental(blk.text, t.width, cached)
+	}
+	if !ok {
+		out = renderMarkdown(blk.text, t.width)
+		blocks = nil
+	}
 	t.blocks[i].mdOut = out
 	t.blocks[i].mdFor = blk.text
 	t.blocks[i].mdWidth = t.width
 	t.blocks[i].mdEpoch = epoch
+	if streaming {
+		t.blocks[i].mdBlocks = blocks
+		t.blocks[i].mdBlocksWidth = t.width
+		t.blocks[i].mdBlocksEpoch = epoch
+	} else {
+		t.blocks[i].mdBlocks = nil
+		t.blocks[i].mdBlocksWidth = 0
+		t.blocks[i].mdBlocksEpoch = 0
+	}
 	return out
 }
 

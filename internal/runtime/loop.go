@@ -629,7 +629,51 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			var toolResults []agentcore.ToolResultMessage
 			allTerminate := false
 			if len(calls) > 0 {
-				toolResults, allTerminate = agenttool.ExecuteToolCalls(toolCtx, cfg.Batch, calls, emitFrom)
+				// load_tools is a runtime control call, not a registered tool:
+				// it reveals schemas for the next request. Run those calls first,
+				// pass the remaining calls to the normal executor, and restore
+				// source order before publishing results.
+				ordered := make([]agentcore.ToolResultMessage, len(calls))
+				execCalls := make([]agentcore.AgentToolCall, 0, len(calls))
+				execOrig := make([]int, 0, len(calls))
+				for i, call := range calls {
+					if call.Name == loadToolsName {
+						ordered[i] = executeLoadToolsCall(toolCtx, agentCtx, call, emitFrom)
+						continue
+					}
+					execCalls = append(execCalls, call)
+					execOrig = append(execOrig, i)
+				}
+				if len(execCalls) > 0 {
+					execResults, term := agenttool.ExecuteToolCalls(toolCtx, cfg.Batch, execCalls, emitFrom)
+					for j, idx := range execOrig {
+						if j < len(execResults) {
+							ordered[idx] = execResults[j]
+						} else {
+							ordered[idx] = agentcore.ToolResultMessage{
+								RoleField:  agentcore.RoleToolResult,
+								ToolCallID: calls[idx].ID,
+								ToolName:   calls[idx].Name,
+								IsError:    true,
+								Content:    agentcore.ContentList{agentcore.NewTextContent("tool execution produced no result")},
+							}
+						}
+					}
+					allTerminate = term && len(execCalls) == len(calls)
+					if term && !allTerminate && cfg.Batch.Registry != nil {
+						// A successful computer request is a mandatory frontend
+						// handoff even when a load_tools call shares the batch.
+						for j, call := range execCalls {
+							if call.Name != "computer_request" || j >= len(execResults) || execResults[j].IsError {
+								continue
+							}
+							if tool, ok := cfg.Batch.Registry.Get(call.Name); ok {
+								_, allTerminate = tool.(*agenttool.ComputerRequestTool)
+							}
+						}
+					}
+				}
+				toolResults = ordered
 			}
 			if needFirstTodo && len(calls) == 1 && calls[0].Name == "todo" && len(toolResults) == 1 && !toolResults[0].IsError {
 				if tool, ok := cfg.Batch.Registry.Get("todo"); ok {

@@ -453,8 +453,8 @@ func TestModelToolCardFlow(t *testing.T) {
 	if mm.toolCards["t1"].state != cardSuccess {
 		t.Errorf("state after ok end = %v, want cardSuccess", mm.toolCards["t1"].state)
 	}
-	if len(mm.toolCards["t1"].response) != 2 {
-		t.Errorf("response nodes = %d, want 2", len(mm.toolCards["t1"].response))
+	if got := len(mm.toolCards["t1"].ensureResponse()); got != 2 {
+		t.Errorf("response nodes = %d, want 2", got)
 	}
 
 	// A failed tool flips the same card to warn.
@@ -608,8 +608,9 @@ func TestModelToolEndDiff(t *testing.T) {
 	if card.diff != diff {
 		t.Errorf("card.diff = %q, want the diff from Details", card.diff)
 	}
-	if len(card.response) != 1 || card.response[0].text != "Edited f.txt (1 replacement(s))" {
-		t.Errorf("card.response = %+v, want only the summary line", card.response)
+	nodes := card.ensureResponse()
+	if len(nodes) != 1 || nodes[0].text != "Edited f.txt (1 replacement(s))" {
+		t.Errorf("card.response = %+v, want only the summary line", nodes)
 	}
 
 	// Without Details the card renders as before: full text, no diff section.
@@ -621,10 +622,11 @@ func TestModelToolEndDiff(t *testing.T) {
 	if card2.diff != "" {
 		t.Errorf("card without Details should carry no diff, got %q", card2.diff)
 	}
-	if len(card2.response) == 1 && card2.response[0].text == "Edited g.txt (1 replacement(s))" {
+	nodes2 := card2.ensureResponse()
+	if len(nodes2) == 1 && nodes2[0].text == "Edited g.txt (1 replacement(s))" {
 		// The response keeps the embedded diff text when there is no Details to
 		// split on, so more than the summary should be present.
-		t.Errorf("response should keep the embedded diff when Details is absent: %+v", card2.response)
+		t.Errorf("response should keep the embedded diff when Details is absent: %+v", nodes2)
 	}
 }
 
