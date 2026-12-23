@@ -1582,7 +1582,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.resume.pending && msg.String() == "esc" {
 			return m.cancelResume(), nil
 		}
-		if !m.approval.active && !m.pendingTrust {
+		if !m.approval.active && !m.pendingTrust && !m.privateOperation() {
 			if handled, cmd := m.swarmKey(msg.String()); handled {
 				return m, cmd
 			}
@@ -2270,6 +2270,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if !m.approval.active && m.background.open {
 		return m.backgroundKey(msg)
+	}
+	if !m.approval.active && !m.pendingTrust && msg.String() == "f7" && m.session != nil && m.session.swarm != nil &&
+		!m.resume.pending && m.histSearch == nil && m.pasteEdit == nil && !m.menu.active && !m.fileMenu.active && !m.privateOperation() {
+		m.swarm.open = true
+		return m, nil
 	}
 	if !m.approval.active && msg.String() == "f8" && m.histSearch == nil && m.pasteEdit == nil && !m.privateOperation() && (m.height <= 0 || m.height >= 8) {
 		m.background.open = true

@@ -212,7 +212,7 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 			return Worker{}, err
 		}
 	} else {
-		created, err := b.createPane(ctx, statusOpts, req.Project, agentArgs)
+		created, err := b.createPane(ctx, statusOpts, req.Name, req.Project, agentArgs)
 		if err != nil {
 			return Worker{}, err
 		}
@@ -235,7 +235,7 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		return Worker{}, err
 	}
 	worker := Worker{
-		ID: workspace + "/" + paneID, Workspace: workspace, PaneID: paneID,
+		ID: workspace + "/" + paneID, Name: req.Name, Workspace: workspace, PaneID: paneID,
 		ConversationID: paneID, WorkerInstance: status.Instance + ":" + paneID,
 		SessionID: workspace, Project: req.Project, Provider: req.Provider,
 		Model: req.Model, Thinking: req.Thinking, PermissionMode: req.Launch.Permissions, Role: req.Role,
@@ -251,6 +251,14 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 			paneID = worker.PaneID
 		}
 		return Worker{}, err
+	}
+	if paneID == "" {
+		// A new workspace creates its first pane itself. Rename it only after
+		// the worker hello has verified the exact pane and workspace identity.
+		paneID = worker.PaneID
+		if err := b.renameBootstrapPane(ctx, statusOpts, worker); err != nil {
+			return Worker{}, err
+		}
 	}
 	worker.ID = workspace + "/" + worker.PaneID
 	b.mu.Lock()
@@ -310,8 +318,8 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		// The workspace is up but the pane is gone (a plain stop closes the
 		// pane). Recreate it with the worker's own GWP endpoint so the worker
 		// identity stays stable while its pane/instance metadata changes.
-		created, err := b.createPane(ctx, opts, worker.Project, workerAgentArgs(CreateWorkerRequest{
-			Name: worker.ID, Project: worker.Project, Provider: worker.Provider,
+		created, err := b.createPane(ctx, opts, worker.Name, worker.Project, workerAgentArgs(CreateWorkerRequest{
+			Name: worker.Name, Project: worker.Project, Provider: worker.Provider,
 			Model: worker.Model, Thinking: worker.Thinking, Capabilities: worker.Capabilities,
 		}, worker.GWPSocket, worker.GWPTokenFile))
 		if err != nil {
@@ -337,7 +345,7 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		return Worker{}, err
 	}
 	if err := b.startWorkspaceProcess(ctx, startOpts, workerAgentArgs(CreateWorkerRequest{
-		Name: worker.ID, Project: worker.Project, Provider: worker.Provider,
+		Name: worker.Name, Project: worker.Project, Provider: worker.Provider,
 		Model: worker.Model, Thinking: worker.Thinking, Capabilities: worker.Capabilities,
 	}, worker.GWPSocket, worker.GWPTokenFile)); err != nil {
 		return Worker{}, err
@@ -352,6 +360,9 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 	}
 	worker.PaneID = ""
 	started, err := b.bindWorker(ctx, worker, status, launch)
+	if err == nil {
+		err = b.renameBootstrapPane(ctx, statusOpts, started)
+	}
 	if err != nil && started.PaneID != "" {
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -751,7 +762,11 @@ func (b *WorkspaceBackend) status(ctx context.Context, opts workspacecmd.Options
 	return status, nil
 }
 
-func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Options, project string, agentArgs []string) (tuiosctl.NewWindowResult, error) {
+func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Options, name, project string, agentArgs []string) (tuiosctl.NewWindowResult, error) {
+	params, err := workerPaneParams(name, project, append([]string{b.executable()}, agentArgs...))
+	if err != nil {
+		return tuiosctl.NewWindowResult{}, err
+	}
 	target := tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-swarm"}
 	if opts.Host == hostcompat.MuxGolder {
 		pane := tuiosctl.FromEnv()
@@ -765,11 +780,6 @@ func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Opt
 		return tuiosctl.NewWindowResult{}, err
 	}
 	defer client.Close()
-	command := append([]string{b.executable()}, agentArgs...)
-	params := tuiosctl.NewWindowParams{
-		Name: "swarm-worker", Cwd: project, Command: command,
-		Focus: false, CloseOnExit: true,
-	}
 	if target.PaneID != "" {
 		// Bind the connection to the caller's real pane; this also preserves
 		// its daemon-side grants when identity had to be proved by token.
@@ -785,6 +795,40 @@ func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Opt
 		return client.NewWindowInCallerWorkspace(ctx, params)
 	}
 	return client.NewWindow(ctx, params)
+}
+
+func workerPaneParams(name, project string, command []string) (tuiosctl.NewWindowParams, error) {
+	if !safeName.MatchString(name) {
+		return tuiosctl.NewWindowParams{}, errors.New("swarm: invalid worker pane name")
+	}
+	return tuiosctl.NewWindowParams{Name: name, Cwd: project, Command: command, Focus: false, CloseOnExit: true}, nil
+}
+
+type paneRenamer interface {
+	RenameWindow(context.Context, string, string) (tuiosctl.RenameResult, error)
+}
+
+func renameWorkerPane(ctx context.Context, client paneRenamer, worker Worker) error {
+	if worker.PaneID == "" || !safeName.MatchString(worker.Name) {
+		return errors.New("swarm: cannot name a worker without its verified pane and name")
+	}
+	result, err := client.RenameWindow(ctx, worker.PaneID, worker.Name)
+	if err != nil {
+		return fmt.Errorf("swarm: name worker pane: %w", err)
+	}
+	if result.WindowID != worker.PaneID || result.DisplayName != worker.Name {
+		return errors.New("swarm: worker pane rename was not confirmed")
+	}
+	return nil
+}
+
+func (b *WorkspaceBackend) renameBootstrapPane(ctx context.Context, opts workspacecmd.Options, worker Worker) error {
+	client, err := tuiosctl.Dial(ctx, tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-swarm"})
+	if err != nil {
+		return fmt.Errorf("swarm: connect to name worker pane: %w", err)
+	}
+	defer client.Close()
+	return renameWorkerPane(ctx, client, worker)
 }
 
 func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts workspacecmd.Options, agentArgs []string) error {

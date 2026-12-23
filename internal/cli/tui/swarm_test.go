@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
@@ -209,6 +210,123 @@ func TestSwarmOwnerPolicyFailsClosedAfterSessionEnds(t *testing.T) {
 	}
 	if got := launch.ResolvePermissions(); got != "" {
 		t.Fatalf("closed session still grants owner policy %q", got)
+	}
+}
+
+func TestSwarmCommandEnablesBeforeOpeningThePanel(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	project := t.TempDir()
+	tool := &agenttool.SwarmTool{}
+	s := &runSession{header: session.SessionHeader{ID: "enable-first"}, cwd: project,
+		reg: run.ToolRegistry([]agentcore.AgentTool{tool}), agentCtx: &agentcore.AgentContext{Tools: []agentcore.AgentTool{tool}},
+		perms: permissions.New(permissions.Auto), live: &cli.LiveConfig{ProviderName: "dashscope", Model: "qwen-plus"}}
+	t.Cleanup(s.closeSwarm)
+	m := NewModel(Options{NewSwarmBackend: func(string) manager.Backend { return &swarmTestBackend{} }})
+	m.session, m.width, m.height = s, 80, 24
+	next, cmd := m.runSlash("/swarm")
+	if cmd == nil {
+		t.Fatal("first /swarm did not start enabling the mode")
+	}
+	m = next.(Model)
+	opened := cmd().(swarmOpenedMsg)
+	if opened.err != nil {
+		t.Fatal(opened.err)
+	}
+	next, _ = m.Update(opened)
+	m = next.(Model)
+	if s.swarm == nil || m.swarm.open || !s.agentCtx.ActivatedTools["swarm"] {
+		t.Fatal("first /swarm did not enable the mode on the main screen")
+	}
+	if strip := ansi.Strip(strings.Join(m.swarmLines(80), "\n")); !strings.Contains(strip, "Swarm") || !strings.Contains(strip, "F7") {
+		t.Fatalf("main-screen swarm strip lacks shortcut: %q", strip)
+	}
+	next, _ = m.runSlash("/swarm")
+	if !next.(Model).swarm.open {
+		t.Fatal("second /swarm did not open the worker tree")
+	}
+}
+
+func TestSwarmShortcutAndCloseKeysDoNotInterruptRuns(t *testing.T) {
+	c := newTestSwarm(t, &swarmTestBackend{})
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyEscape}, {Code: 'c', Mod: tea.ModCtrl}, {Code: tea.KeyF7}} {
+		t.Run(key.String(), func(t *testing.T) {
+			m := NewModel(Options{})
+			m.session, m.width, m.height = &runSession{swarm: c}, 80, 24
+			m.running = true
+			m.input.SetValue("keep my draft")
+			interrupted := false
+			m.interruptFn = func() { interrupted = true }
+			m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyF7})
+			if !m.swarm.open || m.input.Value() != "keep my draft" || !m.running {
+				t.Fatal("F7 did not open the tree while preserving the active run and draft")
+			}
+			m.quitArmedAt, m.quitArmedKey = time.Now(), key.String()
+			m = apply(t, m, key)
+			if m.swarm.open || !m.running || interrupted || m.quitting || !m.quitArmedAt.IsZero() || m.input.Value() != "keep my draft" {
+				t.Fatalf("%s affected the run or draft while closing the tree", key.String())
+			}
+		})
+	}
+}
+
+func TestSwarmShortcutRequiresEnabledModeAndRespectsApproval(t *testing.T) {
+	m := NewModel(Options{})
+	m.session = &runSession{}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyF7})
+	if m.swarm.open || m.swarm.opening {
+		t.Fatal("F7 enabled swarm without the /swarm command")
+	}
+	c := newTestSwarm(t, &swarmTestBackend{})
+	m.session.swarm = c
+	m.approval.active = true
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyF7})
+	if m.swarm.open || !m.approval.active {
+		t.Fatal("F7 displaced an active approval dialog")
+	}
+}
+
+func TestSwarmCtrlCClosesReviewConfirmationWithoutVerdict(t *testing.T) {
+	c := newTestSwarm(t, &swarmTestBackend{})
+	for _, reviewing := range []bool{false, true} {
+		m := NewModel(Options{})
+		m.session = &runSession{swarm: c}
+		m.running = true
+		m.swarm = swarmPanel{open: true, reviewing: reviewing, confirmation: &swarmReviewConfirmation{taskID: "task", attempt: 1}}
+		interrupted := false
+		m.interruptFn = func() { interrupted = true }
+		m = apply(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		if m.swarm.open || interrupted || !m.running || (m.swarm.confirmation != nil) != reviewing {
+			t.Fatalf("ctrl+c affected a review in flight (reviewing=%t)", reviewing)
+		}
+	}
+}
+
+func TestSwarmTaskGoalWrapsByDisplayWidthAndCapsAtFiveLines(t *testing.T) {
+	m := NewModel(Options{})
+	goal := strings.Repeat("测试功能", 28) + "结尾"
+	workers := []manager.Worker{{ID: "w", Name: "worker"}}
+	tasks := []manager.Task{{ID: "task", Assignee: "w", Goal: goal, Status: manager.TaskRunning}}
+	view := manager.ProjectView(workers, tasks, time.Now())
+	if got := view.Workers[0].Goal; got != goal {
+		t.Fatalf("task goal was shortened before rendering: %q", got)
+	}
+	lines := m.swarmTaskLines(view.Workers[0].Goal, 72)
+	if len(lines) < 2 || len(lines) > 5 || !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), "结尾") {
+		t.Fatalf("bounded goal did not wrap completely: %q", lines)
+	}
+	m.width, m.height = 72, 30
+	m.swarm = swarmPanel{selected: "w", view: view}
+	if rendered := ansi.Strip(m.swarmView()); !strings.Contains(rendered, "结尾") {
+		t.Fatalf("worker tree hid the end of a bounded goal: %q", rendered)
+	}
+	lines = m.swarmTaskLines(strings.Repeat("项目任务", 150), 35)
+	if len(lines) != 5 || !strings.HasSuffix(ansi.Strip(lines[4]), "…") {
+		t.Fatalf("long goal was not capped with an ellipsis: %q", lines)
+	}
+	for _, line := range lines {
+		if got := ansi.StringWidth(line); got > 35 {
+			t.Fatalf("wrapped line width=%d exceeds 35: %q", got, line)
+		}
 	}
 }
 

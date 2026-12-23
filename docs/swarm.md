@@ -1,6 +1,6 @@
 # Swarm
 
-Swarm is a terminal-UI feature of the current Golder conversation, not a separate manager process or a second chat. Run `golder`, enter `/swarm`, close the view with Esc, and ask the current agent to delegate independent work. `/swarm` reopens the tree; the compact strip remains visible in the conversation. Arrow keys select a worker, and `a` / `x` propose an approve / reject verdict that the person must confirm.
+Swarm is a terminal-UI feature of the current Golder conversation, not a separate manager process or a second chat. Run `golder` and enter `/swarm` to enable it; the compact strip stays visible in the conversation. Enter `/swarm` again or press F7 to open the worker tree, and close the view with Esc, Ctrl+C or F7 without interrupting the run. Arrow keys select a worker, and `a` / `x` propose an approve / reject verdict that the person must confirm.
 
 The coordinator can create, assign, wait for and message workers, answer worker questions, request revisions and record a review. When a previously unobserved task settles or needs attention, an idle coordinator receives a bounded event notification; progress alone does not start another model turn. A worker is created only on request, and a review verdict never approves a tool call, merge or other high-risk operation. Unattended workers cannot confirm an operator-only action: they report a blocker instead.
 

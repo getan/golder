@@ -11,6 +11,7 @@ import (
 
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissions"
+	"github.com/getan/golder/internal/tuiosctl"
 	"github.com/getan/golder/internal/workerproto"
 )
 
@@ -87,6 +88,55 @@ func TestWorkerArgumentsNeverContainProviderCredentials(t *testing.T) {
 	}
 	if !strings.Contains(args, "--home") || !strings.Contains(args, "--project") {
 		t.Fatalf("missing worker routing arguments: %s", args)
+	}
+}
+
+type recordingPaneRenamer struct {
+	window, name string
+	result       tuiosctl.RenameResult
+	err          error
+}
+
+func (r *recordingPaneRenamer) RenameWindow(_ context.Context, window, name string) (tuiosctl.RenameResult, error) {
+	r.window, r.name = window, name
+	return r.result, r.err
+}
+
+func TestWorkerPaneUsesLogicalName(t *testing.T) {
+	command := []string{"golder", "swarm-worker", "--project", "/project"}
+	params, err := workerPaneParams("auth-reviewer", "/project", command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params.Name != "auth-reviewer" || params.Cwd != "/project" || params.Focus || !params.CloseOnExit || len(params.Command) != len(command) {
+		t.Fatalf("worker pane parameters = %+v", params)
+	}
+	if _, err := workerPaneParams("bad/name", "/project", command); err == nil {
+		t.Fatal("invalid worker name was accepted for a pane")
+	}
+}
+
+func TestBootstrapPaneRenameUsesVerifiedWorkerIdentity(t *testing.T) {
+	worker := manager.Worker{Name: "auth-reviewer", PaneID: "full-pane-id"}
+	renamer := &recordingPaneRenamer{result: tuiosctl.RenameResult{WindowID: worker.PaneID, DisplayName: worker.Name}}
+	if err := renameWorkerPane(t.Context(), renamer, worker); err != nil {
+		t.Fatal(err)
+	}
+	if renamer.window != worker.PaneID || renamer.name != worker.Name {
+		t.Fatalf("renamed %q to %q, want exact worker pane and name", renamer.window, renamer.name)
+	}
+	renamer.result.WindowID = "other-pane"
+	if err := renameWorkerPane(t.Context(), renamer, worker); err == nil {
+		t.Fatal("accepted a rename response for another pane")
+	}
+	renamer.result = tuiosctl.RenameResult{WindowID: worker.PaneID, DisplayName: "swarm-worker"}
+	if err := renameWorkerPane(t.Context(), renamer, worker); err == nil {
+		t.Fatal("accepted a rename response with the wrong display name")
+	}
+	renamer.window = ""
+	worker.PaneID = ""
+	if err := renameWorkerPane(t.Context(), renamer, worker); err == nil || renamer.window != "" {
+		t.Fatal("attempted a rename without a verified pane")
 	}
 }
 

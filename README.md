@@ -148,7 +148,7 @@ More on extensions: [extension guide](docs/extensions-usage.md) and [first-party
 
 ## Swarm
 
-Start `golder`, enter `/swarm`, then ask the existing agent to delegate the independent parts of your task. Press Esc to return to the conversation; `/swarm` reopens the worker tree. Select a worker with the arrow keys, and explicitly confirm a completed task's review with `a` (approve) or `x` (reject).
+Start `golder` and enter `/swarm` to enable it, then ask the existing agent to delegate the independent parts of your task. Enter `/swarm` again or press F7 to open the worker tree; Esc, Ctrl+C or F7 returns to the conversation without interrupting the run. Select a worker with the arrow keys, and explicitly confirm a completed task's review with `a` (approve) or `x` (reject).
 
 Workers inherit the session's selected provider, model, endpoint and effective credential through a private control channel. They share the project tree, so assign non-overlapping file scopes and review their changes: concurrent writes are **not** conflict-free. A task verdict is not a runtime tool approval, and unattended workers stop when a person is required. Swarm is currently available in the terminal UI; closing its view does not stop its workers. See [the Swarm guide](docs/swarm.md) for lifecycle and security boundaries.
 

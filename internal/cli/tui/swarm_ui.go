@@ -113,8 +113,8 @@ func (m Model) finishSwarmOpen(msg swarmOpenedMsg) (tea.Model, tea.Cmd) {
 		m.transcript.addSystem("Swarm could not start: " + manager.Brief(err.Error(), 180))
 		return m, nil
 	}
-	m.swarm = swarmPanel{open: true}
-	m.transcript.addSystem("Swarm enabled for this conversation. Workers use this session's provider and security policy; closing the view does not stop them.")
+	m.swarm = swarmPanel{}
+	m.transcript.addSystem("Swarm enabled for this conversation. Use /swarm or F7 to inspect workers; closing the view does not stop them.")
 	m.relayout()
 	return m, refreshSwarm(msg.controller, true, false)
 }
@@ -233,6 +233,16 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	if !m.swarm.open || m.session == nil || m.session.swarm == nil {
 		return false, nil
 	}
+	if key == "ctrl+c" {
+		m.swarm.open = false
+		if !m.swarm.reviewing {
+			m.swarm.confirmation = nil
+		}
+		// Closing this view must neither interrupt a run nor arm a later quit.
+		m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
+		m.relayout()
+		return true, nil
+	}
 	if confirmation := m.swarm.confirmation; confirmation != nil {
 		switch key {
 		case "y":
@@ -255,8 +265,9 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		return true, nil
 	}
 	switch key {
-	case "esc", "q":
+	case "esc", "q", "f7":
 		m.swarm.open = false
+		m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
 		m.relayout()
 		return true, nil
 	case "up", "k", "down", "j":
@@ -287,8 +298,6 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		}
 		m.swarm.confirmation = &swarmReviewConfirmation{taskID: worker.TaskID, instance: worker.Instance, attempt: worker.Attempt, verdict: verdict}
 		return true, nil
-	case "ctrl+c":
-		return false, nil
 	default:
 		return true, nil
 	}
@@ -314,7 +323,7 @@ func (m Model) swarmLines(width int) []string {
 		return nil
 	}
 	workers := m.swarm.view.Workers
-	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers", len(workers))) + m.theme.System.Render("  /swarm to inspect")}
+	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers", len(workers))) + m.theme.System.Render("  F7 or /swarm to inspect")}
 	count := min(3, len(workers))
 	if m.height > 0 && m.height < 12 {
 		count = 0
@@ -356,7 +365,7 @@ func (m Model) swarmView() string {
 	}
 	lines := []string{
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
-		m.theme.System.Render("  Esc closes · ↑/↓ selects · a approves · x rejects"),
+		m.theme.System.Render("  Esc/Ctrl+C/F7 closes · ↑/↓ selects · a approves · x rejects"),
 		"",
 		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
@@ -379,11 +388,15 @@ func (m Model) swarmView() string {
 		lines = append(lines, "", m.theme.Accent.Render("  Worker · "+manager.Brief(worker.Name, 40)))
 		route := strings.Trim(strings.Join([]string{worker.Provider, worker.Model}, " / "), " / ")
 		for _, item := range []struct{ label, value string }{
-			{"Route", route}, {"Task", worker.Goal}, {"Activity", worker.Step}, {"Last tool", worker.LastTool},
+			{"Task", worker.Goal}, {"Route", route}, {"Activity", worker.Step}, {"Last tool", worker.LastTool},
 			{"Latest output", worker.OutputTail}, {"Blocked", worker.Reason},
 			{"Provider issue", worker.ProviderIssue}, {"Question", worker.Question},
 		} {
 			if item.value != "" {
+				if item.label == "Task" {
+					lines = append(lines, m.swarmTaskLines(item.value, width)...)
+					continue
+				}
 				lines = append(lines, m.theme.System.Render("  "+item.label+" · ")+manager.Brief(item.value, 300))
 			}
 		}
@@ -398,4 +411,26 @@ func (m Model) swarmView() string {
 		lines = lines[:m.height]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// swarmTaskLines keeps the complete bounded task goal available for display,
+// wrapping by terminal columns and showing an ellipsis only beyond five rows.
+func (m Model) swarmTaskLines(goal string, width int) []string {
+	const prefix = "  Task · "
+	const maxLines = 5
+	available := max(1, width-ansi.StringWidth(prefix))
+	wrapped := wrapToWidth(manager.Brief(goal, 4096), available)
+	if len(wrapped) > maxLines {
+		wrapped = wrapped[:maxLines]
+		wrapped[maxLines-1] = ansi.Truncate(wrapped[maxLines-1], max(0, available-1), "") + "…"
+	}
+	lines := make([]string, 0, len(wrapped))
+	for i, line := range wrapped {
+		if i == 0 {
+			lines = append(lines, m.theme.System.Render(prefix)+line)
+		} else {
+			lines = append(lines, strings.Repeat(" ", ansi.StringWidth(prefix))+line)
+		}
+	}
+	return lines
 }

@@ -89,7 +89,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		worker.Status = row.Status
 		row.Dispatchable = worker.Dispatchable()
 		if task, ok := byWorker[row.ID]; ok {
-			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 160), task.Status
+			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 4096), task.Status
 			row.Attempt = task.Attempt
 			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
 			row.OutputTail = Brief(task.Progress.OutputTail, 300)
