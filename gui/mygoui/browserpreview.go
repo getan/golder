@@ -134,14 +134,22 @@ func (a *App) closeBrowserSession() {
 		return
 	}
 	surface := state.surface
+	controller := a.ctrl
+	if controller == nil {
+		a.banner, a.bannerErr = "Browser session is unavailable.", true
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		err := surface.CloseBrowser(ctx)
+		err := controller.CloseBrowserSurface(ctx, surface, state.socket, state.browserID)
 		if a.win == nil {
 			return
 		}
 		a.win.Update(func() {
+			if a.browserState != state {
+				return // the person switched to another view while close was pending
+			}
 			if err != nil {
 				a.banner, a.bannerErr = err.Error(), true
 				return

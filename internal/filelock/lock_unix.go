@@ -17,6 +17,15 @@ import (
 // Acquire locks a separate file beside path. The lock is bounded and callers
 // must not continue a write if it cannot be acquired.
 func Acquire(path string) (func(), error) {
+	return acquire(path, 5*time.Second)
+}
+
+// TryAcquire takes the same cross-process lock without waiting.
+func TryAcquire(path string) (func(), error) {
+	return acquire(path, 0)
+}
+
+func acquire(path string, wait time.Duration) (func(), error) {
 	if path == "" {
 		return nil, errors.New("cannot lock an empty path")
 	}
@@ -33,7 +42,7 @@ func Acquire(path string) (func(), error) {
 		_ = f.Close()
 		return nil, errors.New("state lock is not a regular file")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
@@ -44,7 +53,7 @@ func Acquire(path string) (func(), error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("lock state: %w", err)
 		}
-		if time.Now().After(deadline) {
+		if wait <= 0 || time.Now().After(deadline) {
 			_ = f.Close()
 			return nil, errors.New("timed out waiting for state lock")
 		}

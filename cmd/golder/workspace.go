@@ -42,7 +42,7 @@ func runWorkspace(args []string, in, out *os.File, stderr io.Writer) int {
 }
 
 func runBrowse(args []string, in *os.File, stdout, stderr io.Writer) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), browseTerminationSignals()...)
 	defer stop()
 	reportPath := ""
 	if len(args) >= 2 && args[0] == "-golder-startup-report" {

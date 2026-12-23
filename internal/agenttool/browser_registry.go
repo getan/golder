@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/getan/golder/internal/filelock"
 )
 
 // browserPaneRecord is the identity of one pane golder started as a browser.
@@ -30,9 +32,17 @@ type browserPaneRecord struct {
 	// Program is the launch command's base name (golder's own binary, or
 	// kitty-browse). The daemon reports the foreground program by that name, so
 	// a versioned or renamed install is still recognized.
-	Program   string `json:"program,omitempty"`
-	BrowserID string `json:"browser_id,omitempty"`
-	Embedded  bool   `json:"embedded,omitempty"`
+	Program           string `json:"program,omitempty"`
+	BrowserID         string `json:"browser_id,omitempty"`
+	Embedded          bool   `json:"embedded,omitempty"`
+	ConversationID    string `json:"conversation_id,omitempty"`
+	Instance          string `json:"instance,omitempty"`
+	Profile           string `json:"profile,omitempty"`
+	PersistentProfile string `json:"persistent_profile,omitempty"`
+	OwnerID           string `json:"owner_id,omitempty"`
+	HubEpoch          string `json:"hub_epoch,omitempty"`
+	LeaseID           string `json:"lease_id,omitempty"`
+	TrustedLaunch     bool   `json:"-"`
 }
 
 var browserPaneRegistry = struct {
@@ -44,8 +54,15 @@ func rememberBrowserPane(record browserPaneRecord) {
 	if record.WindowID == "" {
 		return
 	}
+	record.TrustedLaunch = true
 	browserPaneRegistry.mu.Lock()
 	browserPaneRegistry.byWindow[record.WindowID] = record
+	browserPaneRegistry.mu.Unlock()
+}
+
+func forgetBrowserPaneMemory(windowID string) {
+	browserPaneRegistry.mu.Lock()
+	delete(browserPaneRegistry.byWindow, windowID)
 	browserPaneRegistry.mu.Unlock()
 }
 
@@ -85,7 +102,7 @@ func managedBrowserPane(cwd, windowID string) (browserPaneRecord, bool) {
 			continue
 		}
 		meta, err := readBrowserMetadata(filepath.Join(dir, name))
-		if err != nil || meta.WindowID != windowID {
+		if err != nil || name != meta.Name+".browser.json" || meta.WindowID != windowID {
 			continue
 		}
 		// The record is repository content: it has to name a browser, a socket and
@@ -96,6 +113,8 @@ func managedBrowserPane(cwd, windowID string) (browserPaneRecord, bool) {
 		return browserPaneRecord{
 			Root: cwd, Name: meta.Name, WindowID: meta.WindowID, Socket: meta.Socket,
 			Program: meta.Program, BrowserID: meta.BrowserID, Embedded: meta.Embedded,
+			ConversationID: meta.ConversationID, Instance: meta.Instance, Profile: meta.Profile, PersistentProfile: meta.PersistentProfile,
+			OwnerID: meta.OwnerID, HubEpoch: meta.HubEpoch, LeaseID: meta.LeaseID,
 		}, true
 	}
 	return browserPaneRecord{}, false
@@ -105,9 +124,9 @@ func managedBrowserPane(cwd, windowID string) (browserPaneRecord, bool) {
 // the metadata that made its socket discoverable — but only when that metadata
 // still describes this pane, so a newer browser with the same name keeps its
 // record.
-func forgetBrowserPane(cwd, windowID string) {
+func forgetBrowserPane(cwd, windowID string) bool {
 	if windowID == "" {
-		return
+		return false
 	}
 	browserPaneRegistry.mu.Lock()
 	record, inMemory := browserPaneRegistry.byWindow[windowID]
@@ -122,16 +141,25 @@ func forgetBrowserPane(cwd, windowID string) {
 		record, inMemory = managedBrowserPane(cwd, windowID)
 	}
 	if !inMemory || strings.TrimSpace(cwd) == "" || record.Name == "" {
-		return
+		return false
 	}
 	// The name came from this process or from a record a checkout could have
 	// written, and it becomes a file name below: a name that is not a plain file
 	// name must never reach a path this function removes.
 	if checkBrowserName(record.Name) != nil {
-		return
+		return false
 	}
 	path := browserMetadataPath(cwd, record.Name)
-	if meta, err := readBrowserMetadata(path); err == nil && meta.WindowID == windowID {
-		removeBrowserMetadata(cwd, record.Name)
+	unlock, err := filelock.TryAcquire(path)
+	if err != nil {
+		return false
 	}
+	defer unlock()
+	meta, err := readBrowserMetadata(path)
+	if err != nil || checkBrowserRecord(cwd, meta) != nil || meta.WindowID != windowID ||
+		canonicalBrowserSocket(meta.Socket) != canonicalBrowserSocket(record.Socket) || meta.BrowserID != record.BrowserID ||
+		meta.ConversationID != record.ConversationID || meta.Instance != record.Instance || meta.OwnerID != record.OwnerID || meta.HubEpoch != record.HubEpoch || meta.LeaseID != record.LeaseID {
+		return false
+	}
+	return os.Remove(path) == nil
 }

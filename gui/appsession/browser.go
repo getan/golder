@@ -6,6 +6,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/getan/kitty-browse/browserhost"
+
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/browserbinding"
 	"github.com/getan/golder/internal/browserctl"
@@ -87,6 +89,59 @@ func (c *Controller) SelectBrowser(ctx context.Context, binding *browserbinding.
 	return fmt.Errorf("browser is no longer available in this conversation")
 }
 
+// CloseBrowserSurface handles an explicit person-confirmed close. The target is
+// captured before dispatch and observed afterwards; a lost response or changed
+// hub is reported as unknown and never triggers a second quit.
+func (c *Controller) CloseBrowserSurface(ctx context.Context, surface *BrowserSurface, socket, browserID string) error {
+	if surface == nil || socket == "" || browserID == "" {
+		return fmt.Errorf("browser close target is incomplete")
+	}
+	c.mu.Lock()
+	if c.closed || c.readOnly {
+		c.mu.Unlock()
+		return fmt.Errorf("browser session is closed or read-only")
+	}
+	cwd, sessionID := c.cwd, c.header.ID
+	c.mu.Unlock()
+	surface.mu.Lock()
+	matches := !surface.closed && surface.target.BrowserID == browserID && surface.socket == browserOperatorSocket(socket)
+	surface.mu.Unlock()
+	if !matches {
+		return fmt.Errorf("browser surface generation changed")
+	}
+	observe, err := agenttool.SessionBrowserObserver(cwd, sessionID, socket, browserID)
+	if err != nil {
+		return err
+	}
+	return closeBrowserAndObserve(ctx, surface, observe)
+}
+
+func closeBrowserAndObserve(ctx context.Context, surface *BrowserSurface, observe func(context.Context) (string, error)) error {
+	if err := surface.CloseBrowser(ctx); err != nil {
+		return fmt.Errorf("browser close outcome is unknown; inspect before retrying: %w", err)
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		state, err := observe(ctx)
+		if err != nil {
+			return fmt.Errorf("browser close was sent but not confirmed: %w", err)
+		}
+		switch state {
+		case "absent":
+			return nil
+		case "live", "closing", "protected":
+		default:
+			return fmt.Errorf("browser close was sent but its generation is %s; inspect before retrying", state)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("browser close was sent but not confirmed: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
 // Browsers discovers Golder browser control sockets under the project. It is
 // independent of tuios workspace discovery: a native GUI browser talks to the
 // browser owner directly.
@@ -110,9 +165,9 @@ func (c *Controller) Browsers(ctx context.Context) []BrowserPreview {
 		if ierr != nil {
 			continue
 		}
-		if !readOnly && browserOperator(socket) == nil {
+		if !readOnly && !hasBrowserOperator(socket, info.BrowserID) {
 			if view, err := agenttool.ConnectSessionBrowser(ctx, cwd, sessionID, socket); err == nil && view.BrowserID == info.BrowserID {
-				RegisterSharedBrowser(view)
+				c.attachBorrowedBrowser(ctx, cwd, sessionID, view)
 			}
 		}
 		preview := BrowserPreview{Socket: socket, Browser: info.BrowserID}
@@ -123,4 +178,47 @@ func (c *Controller) Browsers(ctx context.Context) []BrowserPreview {
 		out = append(out, preview)
 	}
 	return out
+}
+
+type borrowedBrowser struct {
+	browserID string
+	detach    func()
+}
+
+// attachBorrowedBrowser rechecks the conversation after the network probe. A
+// delayed discovery from an old session must not register a new operator in a
+// replacement session or resurrect its view by starting a heartbeat.
+func (c *Controller) attachBorrowedBrowser(ctx context.Context, cwd, sessionID string, view *browserhost.RemoteView) {
+	if view == nil || view.BrowserID == "" || ctx.Err() != nil {
+		return
+	}
+	key := browserOperatorSocket(view.Socket)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.readOnly || c.cwd != cwd || c.header.ID != sessionID || ctx.Err() != nil {
+		return
+	}
+	if old, ok := c.borrowedBrowsers[key]; ok {
+		if old.browserID == view.BrowserID && hasBrowserOperator(view.Socket, view.BrowserID) {
+			return
+		}
+		old.detach()
+		delete(c.borrowedBrowsers, key)
+	}
+	detach, registered := registerBorrowedSharedBrowser(view)
+	if !registered {
+		return
+	}
+	if c.borrowedBrowsers == nil {
+		c.borrowedBrowsers = make(map[string]borrowedBrowser)
+	}
+	c.borrowedBrowsers[key] = borrowedBrowser{browserID: view.BrowserID, detach: detach}
+}
+
+// Called under c.mu before the controller changes its conversation or closes.
+func (c *Controller) detachBorrowedBrowsersLocked() {
+	for _, browser := range c.borrowedBrowsers {
+		browser.detach()
+	}
+	c.borrowedBrowsers = nil
 }

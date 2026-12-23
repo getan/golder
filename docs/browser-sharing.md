@@ -1,5 +1,8 @@
 # Human and agent browser sharing
 
+The owner-lease lifecycle described below requires **kitty-browse v0.2.22**
+or later; normal builds use the version pinned in `go.mod`.
+
 Named-profile sharing was introduced in **Golder v1.5.41** with
 **kitty-browse v0.2.7**. The project-shared default and bounded component-cache
 behavior below shipped in **Golder v1.5.42** with **kitty-browse v0.2.8**. A
@@ -59,14 +62,29 @@ tab or replaced browser identity fails closed instead of falling back to another
 conversation. Popup reconciliation adopts only descendants of the view's own
 live pages, never arbitrary restored or other-view pages.
 
-Closing a browser view or its TUI pane releases only that view. GUI application
-shutdown closes the shared views it launched, not another process's views. After
-the final view closes, the broker exits after a 30-second idle grace period and
-releases Chromium's persistent profile. Browser tabs are ephemeral; cookies and
-site storage survive a restart. No cookies are copied, exported or merged.
-Trusted GUI/TUI surfaces renew a private per-view lease. If a frontend crashes
-or its pane is force-killed, the broker expires only that view after two minutes
-without a heartbeat, then applies the normal final-view idle cleanup.
+Opening a view acquires a private **owner lease** for that frontend; reconnecting
+only attaches a surface and does not become an owner. Switching conversations or
+closing the GUI preview detaches the old surface without terminating its
+background browser. The explicit **Close browser** control closes the selected,
+identity-checked view. Session or application shutdown releases only the owners
+it created, not another session's owners or adopted browsers.
+
+Closing a shared TUI pane asks its own owner to leave without quitting a view
+still held by the GUI or another pane. The broker fences new mutations and
+takeovers during this short handoff and confirms the exact pane's exit before
+the reservation is acknowledged. If the final owner leaves an idle, unpaused
+view, the broker closes that view. After the final view closes, it exits after a
+30-second idle grace period and releases Chromium's persistent profile. Browser
+tabs are ephemeral; cookies and site storage survive a restart. No cookies are
+copied, exported or merged.
+
+Trusted owners renew their individual leases. A crashed owner expires after
+two minutes without a heartbeat, but a paused, operator-held, busy or ambiguous
+view is preserved for inspection instead of being automatically quit. A lost
+close response is reported as unknown and is not retried or force-closed.
+`browser list` performs bounded, identity-checked metadata reconciliation;
+its cleanup counters distinguish removed records from protected or unknown
+cases. Legacy or incomplete records do not grant authority to close a browser.
 
 Logins and site storage are deliberately shared: signing out, clearing website
 data, or changing an account in one view may affect the others. This is display

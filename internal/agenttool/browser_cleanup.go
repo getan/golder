@@ -16,6 +16,8 @@ package agenttool
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +57,7 @@ func (t *BrowserTool) cleanupEmptyBrowserPanes(ctx context.Context, d browserDis
 }
 
 func cleanupEmptyBrowserPanes(ctx context.Context, cwd string, d browserDiscovery, c browserPaneCleaner) browserDiscovery {
-	if len(d.Failures) == 0 {
+	if len(d.Failures) == 0 || d.Truncated {
 		return d
 	}
 	windows, err := c.ListWindows(ctx)
@@ -68,10 +70,19 @@ func cleanupEmptyBrowserPanes(ctx context.Context, cwd string, d browserDiscover
 	for _, win := range windows.Windows {
 		byID[win.WindowID] = win
 	}
-	records := browserMetadataRecords(cwd)
+	records, truncated := browserMetadataRecordsBounded(cwd)
+	if truncated {
+		d.CleanupUnknown++
+		return d
+	}
 	bySocket := make(map[string]browserMetadata, len(records))
+	ambiguous := make(map[string]bool)
 	for _, meta := range records {
-		bySocket[canonicalBrowserSocket(meta.Socket)] = meta
+		socket := canonicalBrowserSocket(meta.Socket)
+		if _, exists := bySocket[socket]; exists {
+			ambiguous[socket] = true
+		}
+		bySocket[socket] = meta
 	}
 
 	kept := make([]browserDiscoveryFailure, 0, len(d.Failures))
@@ -80,8 +91,9 @@ func cleanupEmptyBrowserPanes(ctx context.Context, cwd string, d browserDiscover
 			kept = append(kept, d.Failures[i:]...)
 			break
 		}
-		meta, ok := bySocket[canonicalBrowserSocket(failure.Socket)]
-		if !ok || meta.WindowID == "" || !browserEndpointDead(meta.Socket) {
+		socket := canonicalBrowserSocket(failure.Socket)
+		meta, ok := bySocket[socket]
+		if !ok || ambiguous[socket] || meta.WindowID == "" || !browserEndpointDead(meta.Socket) {
 			kept = append(kept, failure)
 			continue
 		}
@@ -94,7 +106,12 @@ func cleanupEmptyBrowserPanes(ctx context.Context, cwd string, d browserDiscover
 		if !present {
 			// The pane is gone; its metadata is just a stale record. Drop both
 			// the record and the failure so discovery stops probing it.
-			forgetBrowserPane(cwd, meta.WindowID)
+			if forgetBrowserPane(cwd, meta.WindowID) {
+				d.RecordsCleaned++
+			} else {
+				d.CleanupUnknown++
+				kept = append(kept, failure)
+			}
 			continue
 		}
 		if !browserPaneIsEmptyShell(win) {
@@ -105,8 +122,13 @@ func cleanupEmptyBrowserPanes(ctx context.Context, cwd string, d browserDiscover
 			kept = append(kept, failure)
 			continue
 		}
-		forgetBrowserPane(cwd, win.WindowID)
 		d.Cleaned++
+		if forgetBrowserPane(cwd, win.WindowID) {
+			d.RecordsCleaned++
+		} else {
+			d.CleanupUnknown++
+			kept = append(kept, failure)
+		}
 	}
 	d.Failures = kept
 	return d
@@ -147,37 +169,44 @@ func browserPaneIsEmptyShell(win tuiosctl.Window) bool {
 	return false
 }
 
-// browserMetadataRecords reads the same validated records discovery uses. The
-// state directory is resolved and bounded so repository content cannot point
-// cleanup at another workspace.
-func browserMetadataRecords(cwd string) []browserMetadata {
+// browserMetadataRecordsBounded reads validated records without allowing
+// repository content to redirect cleanup outside the workspace.
+func browserMetadataRecordsBounded(cwd string) ([]browserMetadata, bool) {
 	root, err := filepath.Abs(cwd)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
 	dir, err := filepath.EvalSymlinks(browserStateDir(root))
+	if os.IsNotExist(err) {
+		return nil, false
+	}
 	if err != nil || !insidePath(root, dir) {
-		return nil
+		return nil, true
 	}
 	f, err := os.Open(dir)
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	entries, _ := f.ReadDir(256)
+	const maxRecordsScanned = 2048
+	entries, readErr := f.ReadDir(maxRecordsScanned + 1)
 	_ = f.Close()
+	truncated := len(entries) > maxRecordsScanned || readErr != nil && !errors.Is(readErr, io.EOF)
+	if len(entries) > maxRecordsScanned {
+		entries = entries[:maxRecordsScanned]
+	}
 	var out []browserMetadata
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".browser.json") {
 			continue
 		}
 		meta, err := readBrowserMetadata(filepath.Join(dir, entry.Name()))
-		if err != nil || checkBrowserRecord(root, meta) != nil {
+		if err != nil || entry.Name() != meta.Name+".browser.json" || checkBrowserRecord(root, meta) != nil {
 			continue
 		}
 		out = append(out, meta)
 	}
-	return out
+	return out, truncated
 }

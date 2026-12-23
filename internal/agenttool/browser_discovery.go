@@ -32,7 +32,10 @@ type browserDiscovery struct {
 	Failures  []browserDiscoveryFailure `json:"unavailable,omitempty"`
 	Truncated bool                      `json:"truncated,omitempty"`
 	// Cleaned is the number of dead empty-shell browser panes this scan closed.
-	Cleaned int `json:"-"`
+	Cleaned          int `json:"-"`
+	RecordsCleaned   int `json:"-"`
+	CleanupUnknown   int `json:"-"`
+	CleanupProtected int `json:"-"`
 }
 
 func canonicalBrowserSocket(path string) string {
@@ -191,8 +194,8 @@ func discoverBrowserPaths(ctx context.Context, paths []string, truncated bool, s
 func (t *BrowserTool) socketPath() string {
 	if binding := t.Control.binding(); binding != nil {
 		if !t.allowControl && binding.Snapshot().Revision == 0 {
-			records := sessionBrowserRecords(t.cwd, t.Control.conversation())
-			if len(records) == 1 {
+			records, truncated := sessionBrowserRecordsBounded(t.cwd, t.Control.conversation())
+			if !truncated && len(records) == 1 {
 				binding.Restore(browserbinding.Endpoint{Socket: records[0].Socket, BrowserID: records[0].BrowserID})
 			}
 		}
@@ -294,6 +297,7 @@ func (t *BrowserTool) checkBinding(info browserctl.Info) error {
 
 func (t *BrowserTool) listInstances(ctx context.Context) agentcore.AgentToolResult {
 	d := t.discovery(ctx)
+	d = t.reconcileBrowserRecords(ctx, d)
 	d = t.cleanupEmptyBrowserPanes(ctx, d)
 	t.clearMissingSelection(d)
 	return t.listInstancesResult(d)
@@ -315,6 +319,15 @@ func (t *BrowserTool) listInstancesResult(d browserDiscovery) agentcore.AgentToo
 	if d.Cleaned > 0 {
 		out["cleaned"] = d.Cleaned
 	}
+	if d.RecordsCleaned > 0 {
+		out["records_cleaned"] = d.RecordsCleaned
+	}
+	if d.CleanupUnknown > 0 {
+		out["cleanup_unknown"] = d.CleanupUnknown
+	}
+	if d.CleanupProtected > 0 {
+		out["cleanup_protected"] = d.CleanupProtected
+	}
 	// Keep the original tab-list shape for an already selected live endpoint.
 	for _, instance := range d.Instances {
 		if instance.Selected {
@@ -327,6 +340,15 @@ func (t *BrowserTool) listInstancesResult(d browserDiscovery) agentcore.AgentToo
 	details := map[string]any{"instances": len(d.Instances)}
 	if d.Cleaned > 0 {
 		details["cleaned"] = d.Cleaned
+	}
+	if d.RecordsCleaned > 0 {
+		details["records_cleaned"] = d.RecordsCleaned
+	}
+	if d.CleanupUnknown > 0 {
+		details["cleanup_unknown"] = d.CleanupUnknown
+	}
+	if d.CleanupProtected > 0 {
+		details["cleanup_protected"] = d.CleanupProtected
 	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(tuiosJSON(out))},

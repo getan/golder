@@ -42,6 +42,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getan/golder/internal/filelock"
 	"github.com/getan/golder/internal/privatepath"
 )
 
@@ -127,6 +128,9 @@ type browserMetadata struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 	ConversationID    string    `json:"conversation_id,omitempty"`
 	Instance          string    `json:"instance,omitempty"`
+	OwnerID           string    `json:"owner_id,omitempty"`
+	HubEpoch          string    `json:"hub_epoch,omitempty"`
+	LeaseID           string    `json:"lease_id,omitempty"`
 }
 
 func readBrowserMetadata(path string) (browserMetadata, error) {
@@ -197,6 +201,11 @@ func writeBrowserMetadataRecord(path string, meta browserMetadata) error {
 	if err := ensureBrowserDir(filepath.Dir(path)); err != nil {
 		return err
 	}
+	unlock, err := filelock.Acquire(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".browser-metadata-*")
 	if err != nil {
 		return err

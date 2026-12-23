@@ -112,23 +112,24 @@ type Controller struct {
 	mu  sync.Mutex
 	opt Options
 
-	store    *session.Store
-	header   session.SessionHeader
-	browser  *browserbinding.Binding
-	agentCtx *agentcore.AgentContext
-	live     *cli.LiveConfig
-	reg      *agenttool.ToolRegistry
-	remind   *runtime.ReminderRegistry
-	schedule *agenttool.Schedule
-	snap     *agenttool.FileSnapshotRecorder
-	creds    *provider.CredentialStore
-	slash    *runtime.SlashRegistry
-	perms    *permissions.State
-	notes    *run.ReviewNotes
-	trust    *trust.Manager
-	budget   *contextbudget.State
-	memory   *memory.Store
-	factory  ProjectEnvironmentFactory
+	store            *session.Store
+	header           session.SessionHeader
+	browser          *browserbinding.Binding
+	borrowedBrowsers map[string]borrowedBrowser
+	agentCtx         *agentcore.AgentContext
+	live             *cli.LiveConfig
+	reg              *agenttool.ToolRegistry
+	remind           *runtime.ReminderRegistry
+	schedule         *agenttool.Schedule
+	snap             *agenttool.FileSnapshotRecorder
+	creds            *provider.CredentialStore
+	slash            *runtime.SlashRegistry
+	perms            *permissions.State
+	notes            *run.ReviewNotes
+	trust            *trust.Manager
+	budget           *contextbudget.State
+	memory           *memory.Store
+	factory          ProjectEnvironmentFactory
 
 	dispatcher *hooks.Dispatcher
 	hookDeps   run.HookDeps
@@ -493,12 +494,14 @@ func (c *Controller) Close() error {
 		c.scheduleWake = nil
 	}
 	c.browserWaitRun, c.browserReady = "", false
+	c.detachBorrowedBrowsersLocked()
 	continuations := agenttool.BrowserContinuations(c.opt.Tools)
 	cancel := c.cancel
 	pending := c.pending
 	lock := c.lock
 	computer := c.computerTool
-	cwd, conversation, readOnly := c.cwd, c.header.ID, c.readOnly
+	cwd, conversation := c.cwd, c.header.ID
+	tools := c.opt.Tools
 	c.lock = nil
 	c.pending = nil
 	c.mu.Unlock()
@@ -524,11 +527,7 @@ func (c *Controller) Close() error {
 	if computer != nil {
 		_ = computer.Session.Close()
 	}
-	if !readOnly {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		agenttool.CloseSessionBrowsers(ctx, cwd, conversation)
-		cancel()
-	}
+	c.releaseOwnedBrowserScope(cwd, conversation, tools)
 	lock.release()
 	agenttool.ClosePaneAgent(c.opt.Tools)
 	run.KillShellSessions(c.opt.Tools)

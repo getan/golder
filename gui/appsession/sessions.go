@@ -267,6 +267,8 @@ func (c *Controller) newSessionInCurrentProject(ctx context.Context, cwd string)
 		return err
 	}
 	c.mu.Lock()
+	oldConversation := c.header.ID
+	c.detachBorrowedBrowsersLocked()
 	c.header = header
 	c.browser = agenttool.ConfigureBrowserSession(tools, header.ID)
 	c.agentCtx = &agentcore.AgentContext{SystemPrompt: c.opt.SysPrompt, Tools: c.opt.Tools}
@@ -286,6 +288,9 @@ func (c *Controller) newSessionInCurrentProject(ctx context.Context, cwd string)
 	c.hookDeps = run.HookDeps{SessionID: header.ID, ProjectDir: cwd, WarnLog: c.warnWriter()}
 	c.dispatcher = nil
 	c.mu.Unlock()
+	if oldConversation != header.ID {
+		c.releaseOwnedBrowserScope(cwd, oldConversation, tools)
+	}
 	agenttool.ClosePaneAgent(tools)
 	if err := agenttool.ConfigurePaneAgent(ctx, tools, header.ID); err != nil {
 		c.warnf("pane control registration unavailable: %v", err)
@@ -350,6 +355,9 @@ func (c *Controller) adopt(h session.SessionHeader, entries []session.Entry) {
 	}
 	c.mu.Lock()
 	sysPrompt := cli.ResumeSystemPrompt(h, c.prompt)
+	oldCwd, oldConversation := c.cwd, c.header.ID
+	oldTools := c.opt.Tools
+	c.detachBorrowedBrowsersLocked()
 	c.header = h
 	c.browser = agenttool.ConfigureBrowserSession(c.opt.Tools, h.ID)
 	c.agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: c.opt.Tools}
@@ -372,6 +380,9 @@ func (c *Controller) adopt(h session.SessionHeader, entries []session.Entry) {
 	c.status.ContextUsed = estimateTokens(msgs)
 	c.status.ContextLimit = c.live.ContextWindow
 	c.mu.Unlock()
+	if oldConversation != h.ID {
+		c.releaseOwnedBrowserScope(oldCwd, oldConversation, oldTools)
+	}
 
 	c.seed(msgs)
 	c.mu.Lock()

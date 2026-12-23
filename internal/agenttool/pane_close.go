@@ -21,7 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getan/kitty-browse/browserhost"
+
 	"github.com/getan/golder/internal/browserctl"
+	"github.com/getan/golder/internal/browserpool"
 	"github.com/getan/golder/internal/tuiosctl"
 )
 
@@ -54,14 +57,22 @@ func paneCloseTimeout(ms int) time.Duration {
 // zero value means "golder did not start this pane", which limits close to
 // closing a plain pane.
 type browserPane struct {
-	Root      string
-	Name      string
-	Managed   bool
-	Embedded  bool
-	WindowID  string
-	Socket    string
-	Program   string
-	BrowserID string
+	Root              string
+	Name              string
+	Managed           bool
+	Embedded          bool
+	WindowID          string
+	Socket            string
+	Program           string
+	BrowserID         string
+	ConversationID    string
+	Instance          string
+	Profile           string
+	PersistentProfile string
+	OwnerID           string
+	HubEpoch          string
+	LeaseID           string
+	TrustedLaunch     bool
 }
 
 // paneIdentity resolves the recorded identity for one exact pane id.
@@ -71,14 +82,16 @@ func paneIdentity(cwd, windowID string) browserPane {
 		return browserPane{}
 	}
 	return browserPane{
-		Root: cwd, Name: record.Name, Managed: true, Embedded: record.Embedded,
+		Root: record.Root, Name: record.Name, Managed: true, Embedded: record.Embedded,
 		WindowID: record.WindowID, Socket: record.Socket, Program: record.Program,
-		BrowserID: record.BrowserID,
+		BrowserID:      record.BrowserID,
+		ConversationID: record.ConversationID, Instance: record.Instance, Profile: record.Profile, PersistentProfile: record.PersistentProfile,
+		OwnerID: record.OwnerID, HubEpoch: record.HubEpoch, LeaseID: record.LeaseID, TrustedLaunch: record.TrustedLaunch,
 	}
 }
 
 // closePane keeps normal browser teardown ahead of tuios' hard pane close.
-func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane browserPane, force bool, timeout time.Duration) (map[string]any, error) {
+func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane browserPane, force bool, timeout time.Duration, ownerIDs ...string) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -90,6 +103,9 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 	}
 	if pane.Managed && pane.WindowID != "" && pane.WindowID != win.WindowID {
 		return nil, fmt.Errorf("pane %s is not the browser pane %q golder started; nothing was closed", win.WindowID, pane.WindowID)
+	}
+	if pane.Managed && (win.Own || win.ControlOrigin == "operator-claimed") {
+		return nil, errors.New("refusing to close an operator-controlled browser pane")
 	}
 	// Some workspace daemons report an empty foreground command for a command
 	// pane. Treat that as "unknown", not as the path component ".".
@@ -159,8 +175,77 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 	grace, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	mode := "browser-quit"
+	var verifyShared func(context.Context) (bool, error)
+	type waitOutcome struct {
+		result tuiosctl.WaitResult
+		err    error
+	}
+	var pendingWait <-chan waitOutcome
 	var quitErr error
 	switch {
+	case pane.ConversationID != "":
+		ownerID := ""
+		if len(ownerIDs) > 0 {
+			ownerID = ownerIDs[0]
+		}
+		opts, identity, err := pane.sharedLease(ownerID)
+		if err != nil {
+			return nil, err
+		}
+		// Start the daemon exit wait before asking the pane to leave, so a
+		// close-on-exit pane is less likely to disappear before subscription.
+		wait := make(chan waitOutcome, 1)
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			result, err := c.WaitFor(grace, tuiosctl.WaitParams{Condition: "window-exit", Window: win.WindowID, Timeout: timeout})
+			wait <- waitOutcome{result: result, err: err}
+		}()
+		<-started
+		pendingWait = wait
+		state, err := browserhost.RequestSharedPaneStop(grace, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+		if err != nil {
+			return nil, fmt.Errorf("browser pane stop outcome is unknown; inspect before retrying: %w", err)
+		}
+		switch state {
+		case "requested", "closing":
+			mode = "owner-stop"
+			verifyShared = func(ctx context.Context) (bool, error) {
+				state, owner, err := browserhost.InspectSharedOwner(ctx, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+				if err != nil {
+					return false, fmt.Errorf("browser owner state is unknown: %w", err)
+				}
+				switch state {
+				case "absent":
+					return false, nil
+				case "closing":
+					result := browserpool.WaitForViewClosed(ctx, opts, identity)
+					if result.State != browserpool.ReleaseClosed {
+						return false, fmt.Errorf("browser view shutdown was not confirmed (%s): %v", result.State, result.Err)
+					}
+					return false, nil
+				case "live":
+					if owner != "absent" {
+						return false, errors.New("pane owner is still active; no further close was sent")
+					}
+					ack, err := browserhost.AckSharedPaneStop(ctx, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+					if err != nil || ack != "acknowledged" && ack != "absent" {
+						return false, fmt.Errorf("pane stop acknowledgment is %s: %v", ack, err)
+					}
+					return ack == "acknowledged", nil
+				case "protected":
+					return false, ErrTaskBrowserPaused
+				default:
+					return false, fmt.Errorf("browser view identity is %s; no further action was sent", state)
+				}
+			}
+		case "protected":
+			return nil, ErrTaskBrowserPaused
+		case "busy":
+			return nil, fmt.Errorf("browser view is %s; no pane or view was closed", state)
+		default:
+			return nil, fmt.Errorf("browser pane stop returned %s; inspect before retrying", state)
+		}
 	case info.HasCapability(browserctl.CapQuit):
 		quitErr = ctl.Quit(grace)
 	case !embedded:
@@ -180,9 +265,18 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 	}
 	var exited tuiosctl.WaitResult
 	if quitErr == nil {
-		exited, quitErr = c.WaitFor(grace, tuiosctl.WaitParams{
-			Condition: "window-exit", Window: win.WindowID, Timeout: timeout,
-		})
+		if pendingWait != nil {
+			select {
+			case outcome := <-pendingWait:
+				exited, quitErr = outcome.result, outcome.err
+			case <-grace.Done():
+				quitErr = grace.Err()
+			}
+		} else {
+			exited, quitErr = c.WaitFor(grace, tuiosctl.WaitParams{
+				Condition: "window-exit", Window: win.WindowID, Timeout: timeout,
+			})
+		}
 		if quitErr == nil && !exited.Matched {
 			quitErr = errors.New("browser exit was not confirmed")
 		}
@@ -191,9 +285,12 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 		return nil, ctx.Err() // cancellation is never permission to hard-kill
 	}
 	if quitErr != nil {
+		if verifyShared != nil {
+			return nil, fmt.Errorf("pane stop was sent but exit was not confirmed: %w; inspect before another action", quitErr)
+		}
 		// CloseOnExit may remove the pane before quit/wait-for resolves it.
 		var derr *tuiosctl.Error
-		if errors.As(quitErr, &derr) && derr.Code == "window_not_found" {
+		if verifyShared == nil && errors.As(quitErr, &derr) && derr.Code == "window_not_found" {
 			present, probeErr := paneStillPresent(ctx, c, win.WindowID)
 			if probeErr != nil {
 				return nil, probeErr
@@ -207,6 +304,13 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 			return nil, fmt.Errorf("%s exit was not confirmed (budget %s): %w; no hard close was sent; retry or explicitly use force:true", program, timeout, quitErr)
 		}
 		return hardClose(ctx, c, win, pane, quitErr.Error())
+	}
+	detached := false
+	if verifyShared != nil {
+		detached, err = verifyShared(grace)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// A successful window-exit wait observes process exit, not screen silence or
@@ -224,7 +328,14 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 			}
 		}
 	}
-	forgetBrowserPane(pane.Root, win.WindowID)
+	if detached {
+		// A co-owner still uses the view; keep its discovery record until normal
+		// metadata reconciliation can prove that generation is gone.
+		forgetBrowserPaneMemory(win.WindowID)
+		mode = "owner-detached"
+	} else {
+		forgetBrowserPane(pane.Root, win.WindowID)
+	}
 	out := map[string]any{"close_mode": mode, "browser_id": info.BrowserID}
 	if exited.ExitCode != nil {
 		out["exit_code"] = *exited.ExitCode

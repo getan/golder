@@ -1073,13 +1073,16 @@ func (t *TuiosTool) close(ctx context.Context, a tuiosArgs) (agentcore.AgentTool
 	if win.WindowID == tuiosctl.FromEnv().PaneID {
 		return tuiosError(errors.New("refusing to close the pane golder is running in")), nil
 	}
+	if _, taken := t.Control.browserTakeoverForWindow(win.WindowID); taken {
+		return tuiosError(errors.New("browser pane is under operator control")), nil
+	}
 	// A browser golder started is closed through the identity it recorded; any
 	// other pane is just a pane.
 	var out map[string]any
 	if t.Control.InspectOnly {
 		out, err = t.Control.closeManagedPane(ctx, c, win, a.Force, paneCloseTimeout(a.TimeoutMS))
 	} else {
-		out, err = closePane(ctx, c, win, paneIdentity(t.cwd, win.WindowID), a.Force, paneCloseTimeout(a.TimeoutMS))
+		out, err = closePane(ctx, c, win, paneIdentity(t.cwd, win.WindowID), a.Force, paneCloseTimeout(a.TimeoutMS), t.Control.id)
 	}
 	if err != nil {
 		return tuiosError(err), nil

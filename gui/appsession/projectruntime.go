@@ -131,6 +131,8 @@ func (c *Controller) installProjectSession(ctx context.Context, next projectRunt
 	oldExtensions := c.opt.Extensions
 	oldMemory := c.memory
 	oldLock := c.lock
+	oldCwd, oldConversation := c.cwd, c.header.ID
+	c.detachBorrowedBrowsersLocked()
 
 	c.opt.Model, c.opt.ProviderName, c.opt.Provider = next.live.Model, next.live.ProviderName, next.live.Provider
 	c.opt.BaseURL, c.opt.Protocol = next.live.BaseURL, next.live.Protocol
@@ -168,6 +170,7 @@ func (c *Controller) installProjectSession(ctx context.Context, next projectRunt
 	}
 	c.mu.Unlock()
 
+	c.releaseOwnedBrowserScope(oldCwd, oldConversation, oldTools)
 	c.installComputerRequest()
 	oldLock.release()
 	agenttool.ClosePaneAgent(oldTools)

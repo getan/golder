@@ -49,6 +49,7 @@ type BrowserTab struct {
 type BrowserSurface struct {
 	client   *browserctl.Client
 	operator BrowserOperator
+	socket   string
 
 	mu              sync.Mutex
 	target          browserctl.Target
@@ -94,7 +95,7 @@ func OpenBrowserSurface(ctx context.Context, preview BrowserPreview) (*BrowserSu
 	}
 	target := browserctl.Target{BrowserID: info.BrowserID, TabID: tab.ID, TargetID: tab.TargetID}
 	surface := &BrowserSurface{
-		client: client, operator: browserOperator(preview.Socket), target: target, title: tab.Title, url: tab.URL,
+		client: client, operator: browserOperatorFor(preview.Socket, info.BrowserID), socket: browserOperatorSocket(preview.Socket), target: target, title: tab.Title, url: tab.URL,
 		input: newBrowserInputQueue(128), done: make(chan struct{}),
 	}
 	go surface.runInputs()
@@ -281,12 +282,16 @@ func (s *BrowserSurface) CloseTab(ctx context.Context, id string) error {
 // undone by reopening the panel.
 func (s *BrowserSurface) CloseBrowser(ctx context.Context) error {
 	s.mu.Lock()
-	attached := !s.closed && s.target.BrowserID != ""
+	browserID := s.target.BrowserID
+	attached := !s.closed && browserID != ""
 	s.mu.Unlock()
 	if !attached {
 		return fmt.Errorf("browser is not attached")
 	}
-	return s.client.Quit(ctx)
+	// The typed action carries the exact browser generation. /v1/quit by itself
+	// cannot distinguish a replacement using the same stable socket.
+	_, _, err := s.surfaceAction(ctx, "quit", map[string]any{}, browserctl.Target{BrowserID: browserID}, 10*time.Second)
+	return err
 }
 
 func (s *BrowserSurface) simple(ctx context.Context, action string) error {
@@ -514,7 +519,7 @@ func (s *BrowserSurface) actionTarget(ctx context.Context, target browserctl.Tar
 func (s *BrowserSurface) surfaceAction(ctx context.Context, action string, params any, target browserctl.Target, timeout time.Duration) (json.RawMessage, browserctl.Meta, error) {
 	if operator, ok := s.operator.(BrowserChromeOperator); ok {
 		switch action {
-		case "navigate", "back", "forward", "reload", "tab.new", "tab.activate", "tab.close", "set.viewport", "interaction.resume", "interaction.pause":
+		case "navigate", "back", "forward", "reload", "tab.new", "tab.activate", "tab.close", "set.viewport", "quit", "interaction.resume", "interaction.pause":
 			return operator.ChromeAction(ctx, action, params, target, timeout)
 		}
 	}

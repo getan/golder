@@ -24,7 +24,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.10.0
-	github.com/getan/kitty-browse v0.2.21
+	github.com/getan/kitty-browse v0.2.22
 	github.com/getan/tuios-mini v0.10.58
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51

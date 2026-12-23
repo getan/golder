@@ -59,6 +59,7 @@ var (
 	embeddedBrowserErr    error
 	nativeBrowserMu       sync.RWMutex
 	nativeBrowserLauncher NativeBrowserLauncher
+	nativeBrowserAborter  NativeBrowserAborter
 )
 
 // NativeBrowserRequest is a validated GUI-hosted browser launch. Paths and the
@@ -66,6 +67,9 @@ var (
 type NativeBrowserRequest struct {
 	URL, Socket, ProfileDir, LoginProfile, ProxyServer string
 	ConversationID, Instance                           string
+	Project                                            string
+	OwnerID                                            string
+	LeaseID                                            string
 }
 
 // NativeBrowserLauncher starts a headless browser control host and returns once
@@ -73,11 +77,21 @@ type NativeBrowserRequest struct {
 // of the individual tool-call context.
 type NativeBrowserLauncher func(context.Context, NativeBrowserRequest) error
 
+// NativeBrowserAborter releases exactly one launch if a later readiness or
+// metadata step fails. It must not close an existing co-owner's view.
+type NativeBrowserAborter func(context.Context, NativeBrowserRequest) error
+
 // ConfigureNativeBrowserLauncher installs a process-wide launcher for hosts
 // such as the desktop GUI that render browser frames without a tuios pane.
 func ConfigureNativeBrowserLauncher(launch NativeBrowserLauncher) {
 	nativeBrowserMu.Lock()
 	nativeBrowserLauncher = launch
+	nativeBrowserMu.Unlock()
+}
+
+func ConfigureNativeBrowserAborter(abort NativeBrowserAborter) {
+	nativeBrowserMu.Lock()
+	nativeBrowserAborter = abort
 	nativeBrowserMu.Unlock()
 }
 
@@ -97,6 +111,16 @@ func launchNativeBrowser(ctx context.Context, req NativeBrowserRequest) error {
 		return errors.New("native browser host is unavailable")
 	}
 	return launch(ctx, req)
+}
+
+func abortNativeBrowser(ctx context.Context, req NativeBrowserRequest) error {
+	nativeBrowserMu.RLock()
+	abort := nativeBrowserAborter
+	nativeBrowserMu.RUnlock()
+	if abort == nil {
+		return errors.New("native browser launch cleanup is unavailable; inspect the view manually")
+	}
+	return abort(ctx, req)
 }
 
 // ConfigureEmbeddedBrowser tells the browser tool that this executable can
@@ -400,7 +424,7 @@ func startNativeBrowserWithProfile(ctx context.Context, cwd, name, url, profile 
 	req := NativeBrowserRequest{
 		URL: url, Socket: spec.Socket, ProfileDir: spec.Profile,
 		LoginProfile: browserLoginProfile(cwd, spec.PersistentProfile), ProxyServer: spec.ProxyServer,
-		ConversationID: spec.ConversationID, Instance: spec.Instance,
+		ConversationID: spec.ConversationID, Instance: spec.Instance, Project: cwd, OwnerID: g.id, LeaseID: spec.LeaseID,
 	}
 	startup, cancel := context.WithTimeout(ctx, browserNativeStartupWait)
 	err = launchNativeBrowser(startup, req)
@@ -411,31 +435,52 @@ func startNativeBrowserWithProfile(ctx context.Context, cwd, name, url, profile 
 		}
 		return "", fmt.Errorf("start native browser: %w", err)
 	}
+	rollback := func(cause error) (string, error) {
+		if req.ConversationID == "" {
+			return "", cause
+		}
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if cleanupErr := abortNativeBrowser(cleanup, req); cleanupErr != nil {
+			return "", errors.Join(cause, fmt.Errorf("browser launch cleanup: %w", cleanupErr))
+		}
+		return "", cause
+	}
 	if err := waitForBrowserSocket(ctx, spec.Socket, browserSocketWait); err != nil {
-		return "", err
+		return rollback(err)
 	}
 	client, err := browserctl.Dial(spec.Socket)
 	if err != nil {
-		return "", err
+		return rollback(err)
 	}
 	defer client.CloseIdleConnections()
 	probe, cancel := context.WithTimeout(ctx, browserProbeTimeout)
 	defer cancel()
 	info, err := client.Info(probe)
 	if err != nil {
-		return "", fmt.Errorf("native browser control endpoint is not ready: %w", err)
+		return rollback(fmt.Errorf("native browser control endpoint is not ready: %w", err))
 	}
 	if info.APIVersion != browserctl.APIVersion || info.BrowserID == "" {
-		return "", fmt.Errorf("native browser endpoint is not a compatible %s browser", browserctl.APIVersion)
+		return rollback(fmt.Errorf("native browser endpoint is not a compatible %s browser", browserctl.APIVersion))
+	}
+	recordName, hubEpoch := browserGenerationRecord(probe, cwd, spec, info.BrowserID, g.id)
+	if spec.ConversationID != "" && hubEpoch == "" {
+		return rollback(errors.New("native browser owner generation could not be verified"))
+	}
+	ownerID := ""
+	if hubEpoch != "" {
+		ownerID = g.id
+	}
+	if err := writeBrowserMetadata(browserMetadataPath(cwd, recordName), browserMetadata{
+		Name: recordName, Socket: spec.Socket, Profile: spec.Profile,
+		PersistentProfile: spec.PersistentProfile, Program: "native-browser-host", BrowserID: info.BrowserID,
+		ConversationID: spec.ConversationID, Instance: spec.Instance, OwnerID: ownerID, HubEpoch: hubEpoch, LeaseID: leaseIDForRecord(hubEpoch, spec.LeaseID),
+	}); err != nil {
+		return rollback(fmt.Errorf("record native browser owner: %w", err))
 	}
 	if g != nil {
 		g.rememberNativeBrowser(info.BrowserID, spec.Socket, spec.PersistentProfile, spec.ProxyMode)
 	}
-	_ = writeBrowserMetadata(browserMetadataPath(cwd, spec.RecordName), browserMetadata{
-		Name: spec.RecordName, Socket: spec.Socket, Profile: spec.Profile,
-		PersistentProfile: spec.PersistentProfile, Program: "native-browser-host", BrowserID: info.BrowserID,
-		ConversationID: spec.ConversationID, Instance: spec.Instance,
-	})
 	g.selectBrowser(spec.Socket)
 	return spec.Socket, nil
 }
@@ -527,13 +572,23 @@ func adoptBrowserPaneWithExit(ctx context.Context, cwd string, spec paneSpec, wi
 	if spec.RecordName != "" {
 		recordName = spec.RecordName
 	}
+	guard := controlGuardFrom(ctx)
+	ownerID, hubEpoch := "", ""
+	if guard != nil {
+		recordName, hubEpoch = browserGenerationRecord(probeCtx, cwd, spec, info.BrowserID, guard.id)
+		if hubEpoch != "" {
+			ownerID = guard.id
+		}
+	}
 	record := browserPaneRecord{
 		Root: cwd, Name: recordName, WindowID: windowID, Socket: spec.Socket,
 		Program: spec.baseName(), BrowserID: info.BrowserID, Embedded: spec.Embedded,
+		ConversationID: spec.ConversationID, Instance: spec.Instance, Profile: spec.Profile, PersistentProfile: spec.PersistentProfile,
+		OwnerID: ownerID, HubEpoch: hubEpoch, LeaseID: leaseIDForRecord(hubEpoch, spec.LeaseID),
 	}
 	rememberBrowserPane(record)
-	if g := controlGuardFrom(ctx); g != nil {
-		g.rememberBrowser(info.BrowserID, spec.Socket, windowID, spec.PersistentProfile, spec.ProxyMode)
+	if guard != nil {
+		guard.rememberBrowser(info.BrowserID, spec.Socket, windowID, spec.PersistentProfile, spec.ProxyMode)
 	}
 	// The metadata is what discovery and a later session read. Losing it is not
 	// fatal for this session, so it does not fail the pane.
@@ -541,7 +596,7 @@ func adoptBrowserPaneWithExit(ctx context.Context, cwd string, spec paneSpec, wi
 		Name: recordName, Socket: spec.Socket, Profile: spec.Profile,
 		PersistentProfile: spec.PersistentProfile,
 		WindowID:          windowID, Program: record.Program, BrowserID: info.BrowserID, Embedded: spec.Embedded,
-		ConversationID: spec.ConversationID, Instance: spec.Instance,
+		ConversationID: spec.ConversationID, Instance: spec.Instance, OwnerID: ownerID, HubEpoch: hubEpoch, LeaseID: leaseIDForRecord(hubEpoch, spec.LeaseID),
 	})
 	controlGuardFrom(ctx).selectBrowser(spec.Socket)
 	return record, nil

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/getan/kitty-browse/browserhost"
 
@@ -19,7 +20,6 @@ import (
 type nativeBrowserHosts struct {
 	mu       sync.Mutex
 	hosts    map[nativeBrowserHost]bool
-	remote   map[*browserhost.RemoteView]func()
 	starting map[context.Context]context.CancelFunc
 	closed   bool
 	start    func(context.Context, browserhost.Options) (nativeBrowserHost, error)
@@ -28,6 +28,10 @@ type nativeBrowserHosts struct {
 type nativeBrowserHost interface {
 	Wait() error
 	Close() error
+}
+
+type nativeBrowserSafeCloser interface {
+	CloseIfIdle(context.Context) (string, error)
 }
 
 type nativeBrowserInput interface {
@@ -66,25 +70,52 @@ func (h *nativeBrowserHosts) Start(ctx context.Context, req agenttool.NativeBrow
 		if err != nil {
 			return err
 		}
-		view, err := browserpool.Open(ctx, opts, req.ConversationID, req.Instance, req.URL)
+		startup, cancel := context.WithCancel(ctx)
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			cancel()
+			return fmt.Errorf("browser host is shutting down")
+		}
+		h.starting[startup] = cancel
+		h.mu.Unlock()
+		view, err := browserpool.Open(startup, opts, req.ConversationID, req.Instance, req.URL, req.LeaseID)
+		h.mu.Lock()
+		delete(h.starting, startup)
+		closed := h.closed
+		h.mu.Unlock()
+		cancel()
 		if err != nil {
 			return err
 		}
-		if view.Socket != req.Socket {
+		if view.Socket != req.Socket || closed || ctx.Err() != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = view.Release(cleanup)
+			stop()
+			if closed {
+				return fmt.Errorf("browser host is shutting down")
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return fmt.Errorf("shared browser returned another session's socket")
 		}
 		h.mu.Lock()
 		if h.closed {
 			h.mu.Unlock()
-			_ = view.Close()
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = view.Release(cleanup)
+			stop()
 			return fmt.Errorf("browser host is shutting down")
 		}
-		if h.remote == nil {
-			h.remote = make(map[*browserhost.RemoteView]func())
-		}
-		h.remote[view] = appsession.RegisterSharedBrowser(view)
+		err = appsession.RegisterOwnedSharedBrowser(req.Project, req.ConversationID, req.OwnerID, req.Instance, opts, view)
 		h.mu.Unlock()
-		return nil
+		if err != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = view.Release(cleanup)
+			stop()
+		}
+		return err
 	}
 	h.mu.Lock()
 	closed := h.closed
@@ -170,17 +201,37 @@ func (h *nativeBrowserHosts) Close() {
 	for host := range h.hosts {
 		hosts = append(hosts, host)
 	}
-	remotes := h.remote
-	h.remote = nil
 	h.mu.Unlock()
-	for view, unregister := range remotes {
-		_ = view.Close()
-		unregister()
-	}
 	for _, cancel := range pending {
 		cancel()
 	}
-	for _, host := range hosts {
-		_ = host.Close()
+	cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	for _, result := range appsession.ReleaseAllOwnedBrowsers(cleanup) {
+		if result.Err != nil || result.State == browserpool.ReleaseProtected || result.State == browserpool.ReleaseBusy {
+			fmt.Fprintf(os.Stderr, "golder-gui: browser owner cleanup: %s\n", result.State)
+		}
 	}
+	for _, host := range hosts {
+		closer, ok := host.(nativeBrowserSafeCloser)
+		if !ok {
+			fmt.Fprintln(os.Stderr, "golder-gui: browser owner cleanup: unknown")
+			continue
+		}
+		state, err := closer.CloseIfIdle(cleanup)
+		if err != nil || state != "closed" {
+			fmt.Fprintf(os.Stderr, "golder-gui: browser owner cleanup: %s\n", state)
+		}
+	}
+	stop()
+}
+
+func (h *nativeBrowserHosts) Abort(ctx context.Context, req agenttool.NativeBrowserRequest) error {
+	result, found := appsession.AbortOwnedBrowserLease(ctx, req.Project, req.ConversationID, req.OwnerID, req.LeaseID)
+	if !found || result.Err != nil {
+		return fmt.Errorf("owner cleanup outcome is %s: %v", result.State, result.Err)
+	}
+	if result.State != browserpool.ReleaseClosed && result.State != browserpool.ReleaseDetached {
+		return fmt.Errorf("owner cleanup left the view %s", result.State)
+	}
+	return nil
 }

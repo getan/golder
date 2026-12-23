@@ -145,6 +145,8 @@ func main() {
 	memoryEnabled := cfg.Memory.Resolve().Enabled
 	browserHosts := newNativeBrowserHosts()
 	agenttool.ConfigureNativeBrowserLauncher(browserHosts.Start)
+	agenttool.ConfigureNativeBrowserAborter(browserHosts.Abort)
+	defer agenttool.ConfigureNativeBrowserAborter(nil)
 	defer agenttool.ConfigureNativeBrowserLauncher(nil)
 	defer browserHosts.Close()
 

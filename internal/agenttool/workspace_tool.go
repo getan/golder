@@ -63,6 +63,7 @@ type paneSpec struct {
 	StartupReport     string
 	ConversationID    string
 	Instance          string
+	LeaseID           string
 	// Embedded marks a browser pane started by golder's own binary rather than
 	// an external kitty-browse; close needs it to know which teardown applies.
 	Embedded bool
@@ -458,11 +459,14 @@ func (t *WorkspaceTool) control(ctx context.Context, a workspaceArgs) (agentcore
 	if err != nil {
 		return workspaceError(err), nil
 	}
+	if _, taken := t.Control.browserTakeoverForWindow(win.WindowID); taken {
+		return workspaceError(errors.New("browser pane is under operator control")), nil
+	}
 	var out map[string]any
 	if t.Control.InspectOnly {
 		out, err = t.Control.closeManagedPane(ctx, c, win, a.Force, paneCloseTimeout(a.TimeoutMS))
 	} else {
-		out, err = closePane(ctx, c, win, t.paneBrowserIdentity(pane), a.Force, paneCloseTimeout(a.TimeoutMS))
+		out, err = closePane(ctx, c, win, t.paneBrowserIdentity(pane), a.Force, paneCloseTimeout(a.TimeoutMS), t.Control.id)
 	}
 	if err != nil {
 		return workspaceError(err), nil

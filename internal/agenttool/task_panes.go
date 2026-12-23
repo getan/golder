@@ -7,8 +7,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/getan/kitty-browse/browserhost"
+
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/browserctl"
+	"github.com/getan/golder/internal/browserpool"
 	"github.com/getan/golder/internal/tuiosctl"
 )
 
@@ -71,6 +74,16 @@ func (g *ControlGuard) closeTaskPanes(ctx context.Context, dial func() (paneClos
 	for _, id := range ids {
 		win, present := live[id]
 		if !present {
+			p, owned := g.pane(id)
+			if owned && p.browser {
+				step, cancel := context.WithTimeout(ctx, 2*time.Second)
+				err := g.releaseExitedBrowserPane(step, c, id)
+				cancel()
+				if err != nil {
+					failed = append(failed, fmt.Errorf("pane %s owner not reconciled: %w", id, err))
+					continue
+				}
+			}
 			g.release(id)
 			continue
 		}
@@ -84,6 +97,87 @@ func (g *ControlGuard) closeTaskPanes(ctx context.Context, dial func() (paneClos
 		g.release(id)
 	}
 	return errors.Join(failed...)
+}
+
+// releaseExitedBrowserPane observes the exact hub identity first. If the owner
+// was already released it sends no action; otherwise it requires the daemon's
+// exact exit event and a fresh complete list before touching that owner.
+func (g *ControlGuard) releaseExitedBrowserPane(ctx context.Context, c paneCloseClient, id string) error {
+	if _, taken := g.browserTakeoverForWindow(id); taken {
+		return errors.New("browser is under operator control")
+	}
+	pane := paneIdentity(g.Root, id)
+	bid, ownedBrowser, ok := g.browserRecordForWindow(id)
+	if !ok || pane.BrowserID != bid || canonicalBrowserSocket(pane.Socket) != ownedBrowser.socket {
+		return errors.New("browser pane does not match its in-process launch record")
+	}
+	opts, identity, err := pane.sharedLease(g.id)
+	if err != nil {
+		return err
+	}
+	inspect := func() (bool, error) {
+		state, owner, err := browserhost.InspectSharedOwner(ctx, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+		if err != nil {
+			return false, fmt.Errorf("browser owner state is unknown: %w", err)
+		}
+		switch state {
+		case "absent":
+			_, err = ForgetBrowserViewRecord(pane.Root, identity, g.id)
+			return true, err
+		case "closing":
+			result := browserpool.WaitForViewClosed(ctx, opts, identity)
+			if result.State != browserpool.ReleaseClosed {
+				return false, fmt.Errorf("browser view close not confirmed: %s", result.State)
+			}
+			_, err = ForgetBrowserViewRecord(pane.Root, identity, g.id)
+			return true, err
+		case "protected":
+			return false, ErrTaskBrowserPaused
+		case "live":
+			if owner == "absent" {
+				return true, nil // another owner retains the live view
+			}
+			if owner != "present" {
+				return false, errors.New("browser owner identity is ambiguous")
+			}
+			return false, nil
+		default:
+			return false, fmt.Errorf("browser identity is %s; no release sent", state)
+		}
+	}
+	if done, err := inspect(); done || err != nil {
+		return err
+	}
+	exited, err := c.WaitFor(ctx, tuiosctl.WaitParams{Condition: "window-exit", Window: id, Timeout: 2 * time.Second})
+	if err != nil || !exited.Matched {
+		return fmt.Errorf("browser pane exit not confirmed: %v", err)
+	}
+	present, err := paneStillPresent(ctx, c, id)
+	if err != nil || present {
+		return fmt.Errorf("browser pane absence not confirmed: %v", err)
+	}
+	if done, err := inspect(); done || err != nil {
+		return err
+	}
+	_, _, released, err := releaseSharedPaneOwner(ctx, pane, g.id, false)
+	if err != nil {
+		return err
+	}
+	switch released {
+	case "detached":
+		return nil
+	case "closing":
+		result := browserpool.WaitForViewClosed(ctx, opts, identity)
+		if result.State != browserpool.ReleaseClosed {
+			return fmt.Errorf("browser view close not confirmed: %s", result.State)
+		}
+		_, err = ForgetBrowserViewRecord(pane.Root, identity, g.id)
+		return err
+	case "protected":
+		return ErrTaskBrowserPaused
+	default:
+		return fmt.Errorf("browser owner left open: %s", released)
+	}
 }
 
 // ErrTaskBrowserPaused means cleanup deliberately left the view to the person.
@@ -138,7 +232,7 @@ func (g *ControlGuard) closeManagedPane(ctx context.Context, c paneCloseClient, 
 }
 
 func (g *ControlGuard) closeAndVerifyPane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane browserPane, force bool, timeout time.Duration) (map[string]any, error) {
-	out, err := closePane(ctx, c, win, pane, force, timeout)
+	out, err := closePane(ctx, c, win, pane, force, timeout, g.id)
 	if err == nil {
 		var present bool
 		present, err = paneStillPresent(ctx, c, win.WindowID)

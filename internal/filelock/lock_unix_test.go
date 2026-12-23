@@ -64,3 +64,20 @@ func TestLockRefusesSymlink(t *testing.T) {
 		t.Fatal("lock attempt changed the symlink target")
 	}
 }
+
+func TestTryAcquireReturnsImmediatelyWhenLocked(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	unlock, err := Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	started := time.Now()
+	if second, err := TryAcquire(path); err == nil {
+		second()
+		t.Fatal("second lock was acquired")
+	}
+	if time.Since(started) > time.Second {
+		t.Fatal("nonblocking lock waited")
+	}
+}

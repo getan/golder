@@ -11,12 +11,10 @@ import (
 	"github.com/getan/golder/internal/browserctl"
 )
 
-// RegisterSharedBrowser retains the operator capability only in trusted GUI
-// memory. Neither the automation socket nor transcript carries this authority.
-func RegisterSharedBrowser(view *browserhost.RemoteView) func() {
-	stop := view.KeepAlive(context.Background())
-	unregister := RegisterBrowserOperator(view.Socket, sharedBrowserOperator{view})
-	return func() { stop(); unregister() }
+// A discovered view is borrowed, not owned. Registering an operator lets the
+// person use its surface, but must never extend its lifetime with a heartbeat.
+func registerBorrowedSharedBrowser(view *browserhost.RemoteView) (func(), bool) {
+	return registerBrowserOperator(view.Socket, view.BrowserID, sharedBrowserOperator{view}, true)
 }
 
 type sharedBrowserOperator struct{ view *browserhost.RemoteView }

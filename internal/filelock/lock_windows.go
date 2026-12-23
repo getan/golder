@@ -14,6 +14,14 @@ import (
 )
 
 func Acquire(path string) (func(), error) {
+	return acquire(path, 5*time.Second)
+}
+
+func TryAcquire(path string) (func(), error) {
+	return acquire(path, 0)
+}
+
+func acquire(path string, wait time.Duration) (func(), error) {
 	if path == "" {
 		return nil, errors.New("cannot lock an empty path")
 	}
@@ -25,7 +33,7 @@ func Acquire(path string) (func(), error) {
 		return nil, err
 	}
 	overlap := new(windows.Overlapped)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, overlap)
 		if err == nil {
@@ -38,7 +46,7 @@ func Acquire(path string) (func(), error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("lock state: %w", err)
 		}
-		if time.Now().After(deadline) {
+		if wait <= 0 || time.Now().After(deadline) {
 			_ = f.Close()
 			return nil, errors.New("timed out waiting for state lock")
 		}

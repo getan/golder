@@ -90,6 +90,10 @@ func (f *fakeNativeHost) Close() error {
 	return nil
 }
 
+func (f *fakeNativeHost) CloseIfIdle(context.Context) (string, error) {
+	return "closed", f.Close()
+}
+
 func TestNativeBrowserSurvivesToolCallCancellation(t *testing.T) {
 	h := newNativeBrowserHosts()
 	fake := &fakeNativeHost{done: make(chan struct{})}

@@ -58,7 +58,7 @@ func Options(profile, login, proxy string) (browserhost.SharedOptions, error) {
 
 // Open starts the broker once when needed; concurrent helpers arbitrate using
 // its process lock. Requests are never automatically replayed after dispatch.
-func Open(ctx context.Context, opts browserhost.SharedOptions, conversation, instance, url string) (*browserhost.RemoteView, error) {
+func Open(ctx context.Context, opts browserhost.SharedOptions, conversation, instance, url string, leaseID ...string) (*browserhost.RemoteView, error) {
 	if conversation == "" {
 		return nil, errors.New("browser launch requires a conversation identity")
 	}
@@ -67,7 +67,7 @@ func Open(ctx context.Context, opts browserhost.SharedOptions, conversation, ins
 			return nil, err
 		}
 	}
-	return browserhost.OpenShared(ctx, opts, browserhost.ViewID(conversation, instance), url)
+	return browserhost.OpenSharedOwned(ctx, opts, browserhost.ViewID(conversation, instance), url, leaseID...)
 }
 
 func start(ctx context.Context, opts browserhost.SharedOptions) error {
