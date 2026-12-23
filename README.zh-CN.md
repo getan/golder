@@ -148,6 +148,14 @@ golder workspace
 
 ## Swarm 协作
 
+<video controls playsinline preload="metadata" poster="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo-poster.jpg" width="100%">
+  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4" type="video/mp4">
+  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.webm" type="video/webm">
+  你的浏览器不支持视频播放，请 <a href="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4">打开 Swarm 演示视频</a>。
+</video>
+
+<sub>短录屏：开启 `/swarm`、派发真实 `tester` worker、查看 worker 树并确认评审。<a href="https://golder-cli.pages.dev/#swarm">在站点观看</a> · <a href="docs/assets/swarm-demo.mp4">MP4</a>。</sub>
+
 启动 `golder`，输入 `/swarm` 开启协作，然后直接让当前 agent 派发可独立完成的工作。再次输入 `/swarm` 或按 F7 打开 worker 树；按 Esc、Ctrl+C 或 F7 返回对话，不会中断任务。方向键选择 worker，`a`（通过）或 `x`（拒绝）需再次确认才会记录评审结果。
 
 worker 通过私有控制通道继承当前会话的 Provider、模型、端点和有效凭据。多个 worker 共享项目目录，应明确划分文件范围并检查结果：并发写入**不保证无冲突**。任务评审不等于运行时工具审批；无人值守的 worker 遇到必须由人决定的操作会停止等待处理。Swarm 目前提供终端界面，关闭视图不会停止 worker；生命周期和安全边界详见 [Swarm 指南](docs/swarm.md)。
