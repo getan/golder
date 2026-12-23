@@ -99,7 +99,8 @@ type GatesOpts struct {
 // concurrent use: Install is called per run (possibly from concurrent
 // sub-agent goroutines), and it only reads shared state.
 type Gates struct {
-	opts GatesOpts
+	opts           GatesOpts
+	escalationMemo *judge.EscalationMemo
 }
 
 // NewGates assembles the session's gates. It never returns nil: a Gates with
@@ -107,7 +108,7 @@ type Gates struct {
 // is nil (an ungated run), which is what the callers previously expressed with
 // a nil BeforeToolCall.
 func NewGates(opts GatesOpts) *Gates {
-	return &Gates{opts: opts}
+	return &Gates{opts: opts, escalationMemo: judge.NewEscalationMemo()}
 }
 
 // Install wires the session's gates onto cfg: the interactive chain as the
@@ -274,6 +275,7 @@ func (g *Gates) consentOpts() judge.ConsentOpts {
 	return judge.ConsentOpts{
 		Mode:                  o.Perms,
 		Classifier:            g.classifier(),
+		Escalation:            g.escalationMemo,
 		Cwd:                   o.Cwd,
 		ExtraRoots:            o.ExtraRoots,
 		Sandboxed:             o.Sandboxed,

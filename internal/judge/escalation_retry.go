@@ -1,0 +1,556 @@
+package judge
+
+// Retry evidence and a small per-session memo for sandbox-escalation requests.
+//
+// The sandbox is discovered to have refused a command only after it ran. The
+// model then asks for one outside-sandbox retry. Repeating the exact same
+// request without a new failure output must not turn that into an unbounded
+// reviewer loop:
+//
+//   - the reviewer receives the prior matching sandbox failure excerpt, the
+//     request fingerprint, and the last reviewer decision for this request;
+//   - an identical request with no new evidence is short-circuited instead of
+//     being reviewed again;
+//   - repeated denials are escalated to the user through the normal consent
+//     dialog, preferring a narrow path grant over a whole-command escape.
+//
+// None of this is an authorization. The memo only remembers decisions and
+// evidence; every allowance still passes applyNeeds / an explicit user answer.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/permissions"
+)
+
+const (
+	// escalationDenyLimit is the number of automatic reviewer decisions for one
+	// exact request. The second review gets the prior refusal and failure
+	// evidence; a further reviewer loop is useless (security refusals go to the
+	// person instead, and ordinary refusals stop here).
+	escalationDenyLimit = 2
+	escalationOutputMax = 1200
+)
+
+// EscalationMemo is session-scoped retry state. It never grants a capability;
+// it records what the reviewer already answered for an identical request.
+type EscalationMemo struct {
+	mu      sync.Mutex
+	records map[string]escalationMemoRecord
+}
+
+type escalationMemoRecord struct {
+	Fingerprint     string
+	Denials         int
+	Level           Level
+	Source          string
+	Reason          string
+	EvidenceKey     string
+	UserKey         string
+	FailureOutput   string
+	UserDeclined    bool
+	SecurityConcern bool
+	Updated         time.Time
+}
+
+// EscalationState is a read-only view of one remembered request.
+type EscalationState struct {
+	Fingerprint     string
+	Denials         int
+	Level           Level
+	Source          string
+	Reason          string
+	EvidenceKey     string
+	UserKey         string
+	FailureOutput   string
+	SameEvidence    bool
+	UserDeclined    bool
+	SecurityConcern bool
+}
+
+// NewEscalationMemo creates empty session-scoped retry state.
+func NewEscalationMemo() *EscalationMemo {
+	return &EscalationMemo{records: make(map[string]escalationMemoRecord)}
+}
+
+// Lookup returns the last remembered decision for this request fingerprint.
+func (m *EscalationMemo) Lookup(fingerprint string) (EscalationState, bool) {
+	if m == nil || fingerprint == "" {
+		return EscalationState{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.records[fingerprint]
+	if !ok {
+		return EscalationState{}, false
+	}
+	return stateFromRecord(rec, "", ""), true
+}
+
+// Check returns the remembered state only when it belongs to the same user
+// turn. A new human turn starts a fresh decision, as the approval contract
+// promises; a synthetic runtime continuation does not reset it.
+func (m *EscalationMemo) Check(fingerprint, evidenceKey, userKey string) (EscalationState, bool) {
+	if m == nil || fingerprint == "" {
+		return EscalationState{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.records[fingerprint]
+	if !ok || rec.UserKey != userKey {
+		return EscalationState{}, false
+	}
+	return stateFromRecord(rec, evidenceKey, userKey), true
+}
+
+func stateFromRecord(rec escalationMemoRecord, evidenceKey, userKey string) EscalationState {
+	return EscalationState{
+		Fingerprint:     rec.Fingerprint,
+		Denials:         rec.Denials,
+		Level:           rec.Level,
+		Source:          rec.Source,
+		Reason:          rec.Reason,
+		EvidenceKey:     rec.EvidenceKey,
+		UserKey:         rec.UserKey,
+		FailureOutput:   rec.FailureOutput,
+		SameEvidence:    evidenceKey != "" && rec.EvidenceKey == evidenceKey && rec.UserKey == userKey,
+		UserDeclined:    rec.UserDeclined,
+		SecurityConcern: rec.SecurityConcern,
+	}
+}
+
+// RecordDenial remembers one reviewer refusal for a request. A failure to
+// produce a new evidence key is still recorded so an identical repeat cannot
+// loop; only a changed user turn resets the consecutive count.
+func (m *EscalationMemo) RecordDenial(fingerprint, evidenceKey, userKey string, level Level, source, reason, failureOutput string, securityConcern bool) EscalationState {
+	if m == nil || fingerprint == "" {
+		return EscalationState{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.records[fingerprint]
+	if rec.Fingerprint == "" || rec.UserKey != userKey {
+		rec = escalationMemoRecord{Fingerprint: fingerprint, UserKey: userKey}
+	}
+	rec.Denials++
+	rec.Level = level
+	rec.Source = source
+	rec.Reason = strings.TrimSpace(reason)
+	rec.EvidenceKey = evidenceKey
+	rec.FailureOutput = failureOutput
+	rec.UserDeclined = false
+	rec.SecurityConcern = securityConcern
+	rec.Updated = time.Now()
+	m.records[fingerprint] = rec
+	return stateFromRecord(rec, evidenceKey, userKey)
+}
+
+// RecordApproval clears the refusal memo after an approval or a narrowed grant.
+func (m *EscalationMemo) RecordApproval(fingerprint string) {
+	if m == nil || fingerprint == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.records, fingerprint)
+	m.mu.Unlock()
+}
+
+// RecordUserDecline remembers that the person declined the escalation in this
+// turn, so the same prompt is not put to them again by a retry loop.
+func (m *EscalationMemo) RecordUserDecline(fingerprint, evidenceKey, userKey string) {
+	if m == nil || fingerprint == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.records[fingerprint]
+	if rec.Fingerprint == "" || rec.UserKey != userKey {
+		rec = escalationMemoRecord{Fingerprint: fingerprint, UserKey: userKey, Level: Deny}
+	}
+	rec.EvidenceKey = evidenceKey
+	rec.UserDeclined = true
+	rec.SecurityConcern = false
+	rec.Updated = time.Now()
+	m.records[fingerprint] = rec
+}
+
+type escalationMemoKey struct{}
+
+func withEscalationMemo(ctx context.Context, memo *EscalationMemo) context.Context {
+	if memo == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, escalationMemoKey{}, memo)
+}
+
+func escalationMemoFromContext(ctx context.Context) *EscalationMemo {
+	memo, _ := ctx.Value(escalationMemoKey{}).(*EscalationMemo)
+	return memo
+}
+
+func shortHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
+}
+
+func canonicalArgsForFingerprint(args json.RawMessage, drop ...string) string {
+	var object map[string]any
+	if err := json.Unmarshal(args, &object); err != nil {
+		return strings.TrimSpace(string(args))
+	}
+	for _, key := range drop {
+		delete(object, key)
+	}
+	encoded, err := json.Marshal(object)
+	if err != nil {
+		return strings.TrimSpace(string(args))
+	}
+	return string(encoded)
+}
+
+// escalationFingerprint identifies one exact capability request. The model's
+// prose justification is not part of the identity: rewording the same retry is
+// not new evidence.
+func escalationFingerprint(tool string, args json.RawMessage, cwd string) string {
+	payload := strings.ToLower(strings.TrimSpace(tool)) + "\x00" + permissions.Canonical(cwd) +
+		"\x00" + canonicalArgsForFingerprint(args, "justification")
+	return shortHash(payload)
+}
+
+func commandFingerprint(tool string, args json.RawMessage, cwd string) string {
+	payload := strings.ToLower(strings.TrimSpace(tool)) + "\x00" + permissions.Canonical(cwd) +
+		"\x00" + canonicalArgsForFingerprint(args, "justification", "sandbox_permissions")
+	return shortHash(payload)
+}
+
+func bashCommandFromArgs(args json.RawMessage) string {
+	var parsed struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(args, &parsed) != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Command)
+}
+
+func escalationUserKey(msgs agentcore.MessageList) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		user, ok := msgs[i].(agentcore.UserMessage)
+		if !ok || user.Synthetic {
+			continue
+		}
+		return shortHash(strconv.Itoa(i) + "\x00" + agentcore.ContentToText(user.Content))
+	}
+	return "no-user-turn"
+}
+
+type priorBashAttempt struct {
+	Found         bool
+	Sandbox       bool
+	Failed        bool
+	Escalated     bool
+	ExitCode      int
+	HasExitCode   bool
+	SandboxDenied bool
+	Output        string
+	Command       string
+}
+
+func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
+	prevCommand := bashCommandFromArgs(previous)
+	currentCommand := bashCommandFromArgs(current)
+	if prevCommand == "" || currentCommand == "" {
+		return false
+	}
+	if prevCommand == currentCommand {
+		return true
+	}
+	return samePushAttempt(prevCommand, currentCommand, cwd)
+}
+
+// priorBashAttempt finds the latest earlier shell call for the same command in
+// the visible conversation and returns its sandbox failure, if it is one. A
+// new human turn or compaction cuts the evidence off, matching
+// priorPushRetryEvidence's rule.
+func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) priorBashAttempt {
+	if !strings.EqualFold(strings.TrimSpace(tool), "bash") {
+		return priorBashAttempt{}
+	}
+	results := make(map[string]agentcore.ToolResultMessage)
+	for _, msg := range msgs {
+		if result, ok := msg.(agentcore.ToolResultMessage); ok && strings.EqualFold(result.ToolName, "bash") && result.ToolCallID != "" {
+			results[result.ToolCallID] = result
+		}
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msg := msgs[i].(type) {
+		case agentcore.UserMessage:
+			if msg.Synthetic {
+				continue
+			}
+			return priorBashAttempt{}
+		case agentcore.CompactionMessage:
+			return priorBashAttempt{}
+		case agentcore.AssistantMessage:
+			calls := msg.ToolCalls()
+			for callIndex := len(calls) - 1; callIndex >= 0; callIndex-- {
+				call := calls[callIndex]
+				if !strings.EqualFold(call.Name, "bash") || call.IsServer() || !sameBashAttempt(call.Arguments, args, cwd) {
+					continue
+				}
+				result, ok := results[call.ID]
+				if !ok {
+					return priorBashAttempt{}
+				}
+				details, _ := result.Details.(map[string]any)
+				envelope, _ := details["envelope"].(string)
+				exitCode, hasExitCode := exitCodeFromDetails(details["exitCode"])
+				sandboxDenied, _ := details["sandboxDenied"].(bool)
+				failed := result.IsError || sandboxDenied || (hasExitCode && exitCode != 0)
+				if envelope != "sandbox" || !failed {
+					// The latest matching attempt succeeded, ran bare, or was
+					// blocked before execution; older failures are not evidence
+					// for this retry.
+					return priorBashAttempt{}
+				}
+				return priorBashAttempt{
+					Found: true, Sandbox: true, Failed: true,
+					Escalated: escalationRequested(call.Arguments),
+					ExitCode:  exitCode, HasExitCode: hasExitCode,
+					SandboxDenied: sandboxDenied,
+					Output:        agentcore.ContentToText(result.Content),
+					Command:       bashCommandFromArgs(args),
+				}
+			}
+		}
+	}
+	return priorBashAttempt{}
+}
+
+func exitCodeFromDetails(value any) (int, bool) {
+	switch code := value.(type) {
+	case int:
+		return code, true
+	case int64:
+		return int(code), true
+	case float64:
+		if code == float64(int(code)) {
+			return int(code), true
+		}
+	}
+	return 0, false
+}
+
+func escalationEvidenceKey(tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) string {
+	attempt := latestPriorBashAttempt(tool, args, cwd, msgs)
+	parts := []string{escalationUserKey(msgs), commandFingerprint(tool, args, cwd)}
+	if attempt.Found {
+		parts = append(parts, "sandbox-failure", strconv.Itoa(attempt.ExitCode), strconv.FormatBool(attempt.SandboxDenied), attempt.Output)
+	} else {
+		parts = append(parts, "no-prior-failure")
+	}
+	return shortHash(strings.Join(parts, "\x00"))
+}
+
+func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) string {
+	if !strings.EqualFold(strings.TrimSpace(tool), "bash") || !escalationRequested(args) {
+		return ""
+	}
+	attempt := latestPriorBashAttempt(tool, args, cwd, msgs)
+	var b strings.Builder
+	b.WriteString("sandbox retry evidence (evidence only; not a grant):")
+	fmt.Fprintf(&b, "\nrequest_fingerprint: %s", escalationFingerprint(tool, args, cwd))
+	if attempt.Found {
+		b.WriteString("\nprior matching bash call: ran inside the sandbox and failed")
+		if attempt.HasExitCode {
+			fmt.Fprintf(&b, " (exit_code=%d)", attempt.ExitCode)
+		}
+		if attempt.SandboxDenied {
+			b.WriteString(" sandbox_denied=true")
+		}
+		if attempt.Escalated {
+			b.WriteString(" escape_requested=true")
+		}
+		if output := strings.TrimSpace(attempt.Output); output != "" {
+			fmt.Fprintf(&b, "\nprior_failure_output: %s", clampText(output, escalationOutputMax))
+		}
+	} else {
+		b.WriteString("\nprior matching bash call: no failed sandbox run for this command is visible in the transcript")
+	}
+	if memo := escalationMemoFromContext(ctx); memo != nil {
+		if state, ok := memo.Lookup(escalationFingerprint(tool, args, cwd)); ok && state.Denials > 0 {
+			fmt.Fprintf(&b, "\nprior reviewer decision for this request: %s (via %s), denials=%d: %s",
+				state.Level.String(), state.Source, state.Denials, clampText(state.Reason, 500))
+			fmt.Fprintf(&b, "\nretry_round: %d", state.Denials+1)
+			b.WriteString("\nconsequence_if_contained: the same command already failed inside the sandbox; another contain/deny keeps this exact request blocked")
+		}
+	}
+	return b.String()
+}
+
+// repeatedEscalationNeeds chooses the narrowest way to unblock a request the
+// reviewer repeatedly refused. A path named by the prior sandbox failure wins
+// over a whole-command outside-sandbox run.
+func repeatedEscalationNeeds(ctx context.Context, opts ConsentOpts, call agentcore.AgentToolCall, state EscalationState) []Need {
+	command := bashCommandFromArgs(call.Arguments)
+	path := ""
+	if strings.TrimSpace(state.FailureOutput) != "" {
+		path = PathsFromDenial(state.FailureOutput, opts.Cwd)
+	}
+	if path == "" {
+		path = GrantablePathFromText(riskSummary(call), escalationJustification(call), opts.Cwd)
+	}
+	var needs []Need
+	if path != "" {
+		capability := CapReadOutside
+		if PathWriteNeed(path, command) {
+			capability = CapWriteOutside
+		}
+		needs = append(needs, Need{Cap: capability, Path: path, Dir: path})
+	} else {
+		needs = append(needs, Need{Cap: CapUnconfined})
+	}
+	if NetworkRequired(ctx, call.Name, call.Arguments) && !hasNeed(needs, CapNetwork) {
+		need := Need{Cap: CapNetwork, Key: executionNetworkKey(ctx)}
+		if key, ok := NetworkKey(call.Name, call.Arguments); ok {
+			need.Key = key
+		}
+		needs = append(needs, need)
+	}
+	return dedupeNeeds(needs)
+}
+
+// securityEscalation reports whether a refusal must go to the person instead
+// of receiving the ordinary second automatic review. Deny and an explicit
+// security flag are authoritative; a critical-risk containment is also a
+// security decision. Ordinary low/medium contain (for example "keep this test
+// inside the sandbox") is not.
+func securityEscalation(v Verdict) bool {
+	if v.Failed {
+		return false
+	}
+	return v.SecurityConcern || v.Level == Deny || strings.EqualFold(strings.TrimSpace(v.Risk), "critical")
+}
+
+// blockedRepeatedEscalation stops a non-security request after its automatic
+// second review also refused it. It deliberately does not prompt the person:
+// only security refusals use the human channel.
+func blockedRepeatedEscalation(ctx context.Context, opts ConsentOpts, call agentcore.AgentToolCall, state EscalationState, lang string, notify func(Note)) *agentcore.BeforeToolCallDecision {
+	needs := repeatedEscalationNeeds(ctx, opts, call, state)
+	v := Verdict{Level: state.Level, Source: "escalation-memo", Reasons: []string{state.Reason}}
+	n := noteFor(call, v, NoteDenied, lang)
+	n.Needs = needs
+	n.DecisionCode = "reviewer_repeat_blocked"
+	n.Rationale = localized(lang,
+		"同一沙箱提权请求已自动复核两次仍未获准，且没有新的失败证据；不再自动重试。",
+		"The same sandbox escalation was refused in both automatic reviews and there is no new failure evidence; it will not be retried automatically.")
+	notify(n)
+	return blockCall(call, v, "the same sandbox escalation was refused twice without new evidence; stop and report what access the task needs (a narrow path grant is preferred) or ask the user to change the permission mode")
+}
+
+func repeatedEscalationDecision(ctx context.Context, opts ConsentOpts, call agentcore.AgentToolCall, state EscalationState, lang string, notify func(Note)) *agentcore.BeforeToolCallDecision {
+	needs := repeatedEscalationNeeds(ctx, opts, call, state)
+	if state.UserDeclined {
+		rationale := localized(lang, "用户已拒绝这次沙箱外申请；本轮不再重复询问", "the user already declined this sandbox escalation in this turn; it is not asked again")
+		v := Verdict{Level: Deny, Source: "escalation-memo", Reasons: []string{state.Reason}}
+		n := noteFor(call, v, NoteDenied, lang)
+		n.Needs, n.Rationale, n.DecisionCode = needs, rationale, "user_declined"
+		notify(n)
+		return blockCall(call, v, "the same sandbox escalation was already declined by the user; propose a different approach or start a new turn")
+	}
+
+	rationale := localized(lang,
+		fmt.Sprintf("评审认为这次沙箱提权涉及安全风险，需要你决定（已拒绝 %d 次）；优先选择窄路径授权或本次沙箱外运行。", state.Denials),
+		fmt.Sprintf("The reviewer flagged this sandbox escalation as security-sensitive and requires your decision after %d refusal(s); choose a narrow path grant or one outside-sandbox run.", state.Denials))
+	req := ConsentRequest{
+		Tool: call.Name, Summary: riskSummary(call), Justification: escalationJustification(call),
+		Source: "escalation-memo", Needs: needs, Mode: permissions.Auto.String(), Level: state.Level,
+		Rationale: rationale, Origin: agentcore.OriginFromContext(ctx), CanContain: true,
+	}
+	if hasNeed(needs, CapUnconfined) {
+		req.RequestedExec = ExecUnconfined
+	}
+	done := func() {}
+	if opts.OnPrompt != nil {
+		if d := opts.OnPrompt(approvalQuestion(call.Name, req.Summary)); d != nil {
+			done = d
+		}
+	}
+	defer done()
+
+	var ans ConsentAnswer
+	if opts.Confirm != nil {
+		ans = opts.Confirm(ctx, req)
+	} else {
+		ans = promptConsent(ctx, opts.In, opts.Out, opts.Mu, req, lang)
+	}
+	if !ans.Answered || !ans.Allow {
+		if ans.Answered && opts.Escalation != nil {
+			opts.Escalation.RecordUserDecline(state.Fingerprint, state.EvidenceKey, state.UserKey)
+		}
+		code := "user_declined"
+		deniedReason := localized(lang, "用户拒绝了重复的沙箱外申请；本次未运行", "the user declined the repeated sandbox escalation; it did not run")
+		if !ans.Answered {
+			code = "approval_unanswered"
+			deniedReason = localized(lang, "重复的沙箱外申请需要用户决定，但无人可问；本次未运行", "the repeated sandbox escalation needs a user decision, but nobody could be asked; it did not run")
+		}
+		v := Verdict{Level: Deny, Source: "escalation-memo", Reasons: []string{state.Reason}}
+		n := noteFor(call, v, NoteDenied, lang)
+		n.Needs, n.Rationale, n.DecisionCode = needs, deniedReason, code
+		notify(n)
+		return blockCall(call, v, deniedReason+"; propose a different approach or ask what they would prefer")
+	}
+
+	dec := applyNeeds(call, opts, ans.Needs, ans.Scope, lang)
+	if dec == nil {
+		dec = &agentcore.BeforeToolCallDecision{}
+	}
+	if dec.Block {
+		return dec
+	}
+	unconfined := ans.Exec == ExecUnconfined && hasNeed(ans.Needs, CapUnconfined)
+	if opts.Enforce {
+		unconfined = false
+	}
+	if unconfined {
+		dec.Direct = true
+		if executionRequiresUnconfined(ctx) {
+			dec.ExecutionBinding = executionBinding(ctx)
+		}
+	} else {
+		// A path-scoped answer still has to clear the tool's sandbox route:
+		// the original call carries require_escalated, so without Direct the
+		// executor needs the explicit containment bit to run contained with
+		// the new grant.
+		dec.Sandbox = true
+	}
+	if opts.Escalation != nil {
+		opts.Escalation.RecordApproval(state.Fingerprint)
+	}
+	granted := ans.Needs
+	if len(granted) == 0 {
+		granted = needs
+	}
+	kind := NoteApproved
+	if unconfined {
+		kind = NoteEscaped
+	} else if dec.Sandbox {
+		kind = NoteSandboxed
+	}
+	n := Note{
+		Tool: call.Name, ToolCallID: call.ID, Kind: kind, Level: Allow, Lang: lang,
+		Source: req.Source, Granted: granted, Summary: req.Summary, Rationale: rationale,
+		Escalation: true,
+	}
+	notify(n)
+	return dec
+}

@@ -111,6 +111,7 @@ type ConsentConfirm func(ctx context.Context, req ConsentRequest) ConsentAnswer
 type ConsentOpts struct {
 	Mode           *permissions.State
 	Classifier     Classifier
+	Escalation     *EscalationMemo
 	Cwd            string
 	ExtraRoots     []string
 	Sandboxed      func(tool string) bool
@@ -139,6 +140,7 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 		if opts.Mode != nil {
 			mode = opts.Mode.Mode()
 		}
+		ctx = withEscalationMemo(ctx, opts.Escalation)
 		lang := ConversationLanguage(agentcore.MessageSnapshotFromContext(ctx))
 		var last Note
 		var grade Verdict
@@ -278,6 +280,25 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 		// to every grader and capability collector. This is local config reading,
 		// never a network operation; opaque/failed resolution remains contained.
 		ctx = withExecutionFacts(ctx, resolveExecutionFacts(ctx, call, opts.Cwd))
+		escalationRetry := mode == permissions.Auto && !opts.Enforce && opts.Escalation != nil &&
+			strings.EqualFold(call.Name, "bash") && escalationRequested(call.Arguments)
+		var escalationFingerprintValue, escalationEvidence, escalationUser string
+		if escalationRetry {
+			msgs := agentcore.MessageSnapshotFromContext(ctx)
+			escalationFingerprintValue = escalationFingerprint(call.Name, call.Arguments, opts.Cwd)
+			escalationEvidence = escalationEvidenceKey(call.Name, call.Arguments, opts.Cwd, msgs)
+			escalationUser = escalationUserKey(msgs)
+			if state, seen := opts.Escalation.Check(escalationFingerprintValue, escalationEvidence, escalationUser); seen {
+				switch {
+				case state.UserDeclined, state.SecurityConcern:
+					if dec := repeatedEscalationDecision(ctx, opts, call, state, lang, notify); dec != nil {
+						return dec
+					}
+				case state.Denials >= escalationDenyLimit:
+					return blockedRepeatedEscalation(ctx, opts, call, state, lang, notify)
+				}
+			}
+		}
 		if mode == permissions.Auto && !call.RequireOperatorConfirmation && !call.RequirePolicyApproval &&
 			canContainCall(ctx, opts, call) && !executionRequiresUnconfined(ctx) && !priorSandboxFailure(ctx) &&
 			containedProjectSearch(call, opts.Cwd) && len(boundaryNeeds(call, opts, mode, lang)) == 0 {
@@ -298,6 +319,24 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 			v = classifyForGate(ctx, opts.Classifier, call)
 		}
 		grade = v
+		if escalationRetry && !v.Failed {
+			switch v.Level {
+			case Contain, Deny:
+				failureOutput := ""
+				if attempt := latestPriorBashAttempt(call.Name, call.Arguments, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx)); attempt.Found {
+					failureOutput = attempt.Output
+				}
+				security := securityEscalation(v)
+				state := opts.Escalation.RecordDenial(escalationFingerprintValue, escalationEvidence, escalationUser, v.Level, v.Source, firstReason(v), failureOutput, security)
+				if security {
+					if dec := repeatedEscalationDecision(ctx, opts, call, state, lang, notify); dec != nil {
+						return dec
+					}
+				}
+			case Allow, Confirm:
+				opts.Escalation.RecordApproval(escalationFingerprintValue)
+			}
+		}
 		// A structured requirement for outer containment cannot be weakened by
 		// a contradictory allow/confirm level in the same reviewer response.
 		if strings.EqualFold(call.Name, "browser") && v.BrowserContainment == "outer_required" && v.Level != Deny {
@@ -365,6 +404,7 @@ func ReviewRecovery(ctx context.Context, opts ConsentOpts, req ConsentRequest) C
 	if len(req.Needs) == 0 {
 		return ConsentAnswer{Answered: true}
 	}
+	ctx = withEscalationMemo(ctx, opts.Escalation)
 	mode := permissions.FullAccess
 	if opts.Mode != nil {
 		mode = opts.Mode.Mode()

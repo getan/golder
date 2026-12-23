@@ -123,6 +123,20 @@ denial. It shares `consentOpts` with the live gate, so the after-the-fact path
 cannot drift from the before-the-call one. A refusal is announced as a note and
 the failure is returned to the model; the session keeps going.
 
+Repeated sandbox-escalation requests are different from a fresh capability
+question. The gate keeps a session-scoped refusal memo keyed by the exact
+request (ignoring prose `justification`): the reviewer receives the prior
+matching sandbox failure output, the request fingerprint, the last refusal
+reason, and the consequence of another refusal. The first review may decline;
+an identical retry gets one automatic second review with that evidence, so a
+bounded non-security request can be granted without interrupting the user. Only
+a security-flagged refusal (explicit `security_concern`, a `deny`, or critical
+risk) escalates to the normal consent dialog, which prefers a narrow path grant
+over a whole-command outside-sandbox run. A non-security request stops after its
+second refusal rather than looping; a new human turn, changed request shape, or
+new failure evidence starts a fresh review. The memo records decisions only and
+never grants an escape.
+
 ## Trust
 
 First-run directory trust is bootstrap consent, not a per-call capability. It

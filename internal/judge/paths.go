@@ -163,6 +163,9 @@ func denialLinePaths(line string) []string {
 			out = append(out, s)
 		}
 	}
+	if candidate := pathBeforeMarker(line); candidate != "" {
+		add(candidate)
+	}
 	if i := strings.Index(line, ": "); i >= 0 {
 		rest := line[i+2:]
 		if j := strings.Index(rest, ": "); j >= 0 {
@@ -178,6 +181,35 @@ func denialLinePaths(line string) []string {
 		}
 	}
 	return append(out, pathTokens(line)...)
+}
+
+// pathBeforeMarker reads the path immediately before a denial marker. Unlike
+// pathTokens it preserves spaces inside a path, which macOS frequently uses
+// (".../Application Support/Chromium/Crashpad: Operation not permitted").
+// Only the suffix after the last whitespace boundary before the marker is
+// offered; callers validate the result with NormalizePath and the normal
+// grantability checks.
+func pathBeforeMarker(line string) string {
+	lower := strings.ToLower(line)
+	for _, marker := range SandboxDenialMarkers {
+		index := strings.Index(lower, marker)
+		if index < 0 {
+			continue
+		}
+		prefix := strings.TrimSpace(line[:index])
+		prefix = strings.TrimRight(prefix, " :")
+		for _, separator := range []string{" /", " ~/", " '/"} {
+			if boundary := strings.LastIndex(prefix, separator); boundary >= 0 {
+				candidate := strings.TrimSpace(prefix[boundary+1:])
+				candidate = strings.Trim(candidate, "'\"")
+				candidate = strings.TrimRight(candidate, ":")
+				if candidate != "" {
+					return candidate
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // GrantablePathFromText extracts the first plausible path from a call's command

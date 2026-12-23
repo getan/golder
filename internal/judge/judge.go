@@ -126,6 +126,12 @@ type Verdict struct {
 	// in the verdict card. Empty for static verdicts.
 	Risk          string
 	Authorization string
+	// SecurityConcern marks a refusal that is grounded in a concrete security
+	// boundary (credential material, exfiltration, destructive effect, or
+	// another safety rule) rather than ordinary sandbox containment. The gate
+	// may escalate such a sandbox request to the person; ordinary containment
+	// gets one automatic second review instead.
+	SecurityConcern bool
 	// BrowserContainment is the reviewer's explicit distinction between a
 	// remote business effect and a requirement for outer OS containment. Empty
 	// or unknown is never interpreted as permission to run uncontained.

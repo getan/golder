@@ -392,8 +392,16 @@ const sandboxGuide = "Shell commands may run inside an OS sandbox that confines 
 	"call ran in — \"escape granted\" means it ran outside the sandbox, \"escape not granted\" means it " +
 	"stayed contained — and that line is the fact to reason from; your request is not the fact. When " +
 	"it says not granted, that answer applies to this call: a sandbox-escape refusal is one-shot and a " +
-	"later call is decided fresh. Re-submit when the person authorizes it in a new turn, when the " +
-	"permission mode changed to ask, or when the request shape changed (a narrower command or scope). " +
+	"later call is decided fresh, but an identical escalation repeated without new failure evidence is " +
+	"short-circuited rather than reviewed again. Re-submit only when the person authorizes it in a new " +
+	"turn, when the permission mode changed to ask, when the request shape changed (a narrower command " +
+	"or scope), or when there is new evidence such as a new failure output from the same command. Do " +
+	"not reword the same request and retry it; prose justification is not new evidence. After a denial, " +
+	"prefer asking the user for a path-scoped boundary grant (/boundary readable add <path> or " +
+	"/boundary writable add <dir>) over repeating the whole-command escape request; a second " +
+	"identical escalation with failure evidence gets one automatic review and may be granted without " +
+	"asking you, while only a security-flagged refusal escalates to the user to choose a path grant " +
+	"or one outside-sandbox run. " +
 	"Only a file-path refusal reported as \"refused earlier in this session\" is recorded; do not ask " +
 	"again for that exact path in this session. For one literal git push, including " +
 	"a different repository, use `git -C <repo> push ...`; do not use `cd <repo> && git push`, " +
@@ -416,8 +424,11 @@ const approvalGuide = "Approvals are capability answers for one call, not perman
 	"Only file-path grants can be recorded: when the result says the path was refused earlier in this " +
 	"session, do not ask again for that exact path in this session. Everything else — a sandbox escape, " +
 	"a network request, or a credential-carrying call turned down by the risk reviewer — is decided " +
-	"fresh on the next call and leaves no record. Re-submitting it is a new question, not a repeat. " +
-	"A changed shape includes: the person authorizes it in a new turn, the permission mode changed to " +
+	"fresh on a new call and leaves no standing record. A changed call is a new question. An identical " +
+	"sandbox-escalation request gets one automatic second review with its prior failure and refusal " +
+	"evidence; that review may auto-grant the bounded outside-sandbox retry, and only a security-flagged " +
+	"refusal escalates to the user (preferring a path-scoped boundary grant over a whole-command escape). " +
+	"After that second refusal the request stops without another review. A changed shape includes: the person authorizes it in a new turn, the permission mode changed to " +
 	"ask so the person answers instead of the reviewer, the caller established where a credential is " +
 	"meant to go, a narrower target or scope, or a different path. When the person explicitly asks you " +
 	"to run the same call again, submit it for their decision — do not refuse on the harness's or the " +

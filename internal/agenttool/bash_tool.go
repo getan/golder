@@ -405,20 +405,20 @@ const sandboxFalseNegativeNote = " Note: sandbox-denied file checks are false ne
 // denial. It tells the model exactly what the situation is and how to proceed,
 // mirroring codex's guidance to retry with escalation when the sandbox (not the
 // command) is the blocker.
-const sandboxEscalationHint = "\n[sandboxed: this failure looks like sandbox policy (writes are confined to the project and TMPDIR; the network is off). If the command is legitimate and needs access the sandbox denies, retry it once with sandbox_permissions=\"require_escalated\" and a short justification — that asks for a one-call escape, which the reviewer decides under auto and the user under ask. If it is not granted, the command runs sandboxed again.]" + sandboxFalseNegativeNote
+const sandboxEscalationHint = "\n[sandboxed: this failure looks like sandbox policy (writes are confined to the project and TMPDIR; the network is off). If the command is legitimate and needs access the sandbox denies, retry it once with sandbox_permissions=\"require_escalated\" and a short justification — that asks for a one-call escape, which the reviewer decides under auto and the user under ask. Prefer a path-scoped boundary grant when the denial names a path. Do not repeat the same escalation without new evidence; if it is not granted, the command runs sandboxed again.]" + sandboxFalseNegativeNote
 
 // sandboxEscalationDeniedHint is the loop-breaker: the command already carried
 // sandbox_permissions=require_escalated and still ran sandboxed, so the request
 // was not granted (the user denied it, nobody could approve it, or the reviewer
 // kept the call contained). Telling the model to retry again would loop
 // forever, so this hint names the dead end and points at the way out.
-const sandboxEscalationDeniedHint = "\n[sandboxed: sandbox_permissions=\"require_escalated\" was not granted (the reviewer declined it, the user declined it, or there was nobody to ask), so this command ran inside the sandbox again. Retrying the same escalation will fail the same way — stop and tell the user what access the task needs, or finish with a sandbox-compatible approach.]" + sandboxFalseNegativeNote
+const sandboxEscalationDeniedHint = "\n[sandboxed: sandbox_permissions=\"require_escalated\" was not granted (the reviewer declined it, the user declined it, or there was nobody to ask), so this command ran inside the sandbox again. The request stops after its automatic second review — stop and tell the user what access the task needs, prefer a path-scoped boundary grant, or finish with a sandbox-compatible approach.]" + sandboxFalseNegativeNote
 
 // sandboxEscalationAutoNote is appended to the denied hint when the run is in
 // auto mode. Review is the only decider there, so the model is pointed at the
 // one step that actually changes the answer instead of being left to retry an
 // escape no human will be shown.
-const sandboxEscalationAutoNote = " This run is in auto mode, where the reviewer alone answers escapes: retrying cannot change the answer, but two smaller fixes can — (1) if the blocked access is a read, ask the user to re-admit that path inside the sandbox (`/boundary readable add <path>`, or GOLDER_SANDBOX_READABLE for the next run); (2) to write a directory, ask them to switch /permissions to ask, where the dialog's w/s rows grant the path and keep the call contained."
+const sandboxEscalationAutoNote = " This run is in auto mode, where the reviewer alone answers escapes: an identical retry gets one automatic second review with the prior failure evidence, which may grant the one outside-sandbox retry; only a security-flagged refusal goes to the user to choose a path grant or one outside-sandbox run. Prefer the smaller fixes — (1) if the blocked access is a read, ask the user to re-admit that path inside the sandbox (`/boundary readable add <path>`, or GOLDER_SANDBOX_READABLE for the next run); (2) to write a directory, ask them to grant it with `/boundary writable add <dir>` or switch /permissions to ask, where the dialog's w/s rows grant the path and keep the call contained."
 
 // gitPushFailureHint is based only on the parsed command and exit status, never
 // on Git's localized/platform-specific stderr. One outside retry is requested

@@ -145,7 +145,7 @@ export GOLDER_SANDBOX_READABLE=/Volumes/External:$HOME/miniconda3
 
 - **审批对话框**（四条相关路径；路径授权只影响**那一个路径**，批准不是"无沙箱放行"——命令始终收容执行）：
   - **重准入**：命令被沙箱拒绝时，只要输出或理由点得出路径——`auto` 由评审自动决定是否补授（不弹窗），`ask` 弹窗把被拒路径拿给你选：`a` 只读/本会话、`s` 只读/记住；**只有命令本身需要写**时才额外给出 `w` 写/本会话（读写共用一个授权，标签写明"reading included"）。题面写明被拒的是读还是写（`denied writing` / `denied reading`），**需要写时写行在首行**；批准后命令**收容重跑**，同一路径每次运行只问一次。
-  - **请求本次不隔离运行**：模型在调用里声明 `sandbox_permissions: "require_escalated"` + `justification`。`ask` 把它作为 `run outside the sandbox` 一项能力放进同一次弹窗（与路径/网络一起由 `y`/`a`/`s` 批准）；`auto` 由档位决定——`allow`/`confirm` 即越界，`contain` 收容，`deny` 不跑；`enforce` 永远收容。它只在没有任何路径授权能解决问题时才是答案——例如 macOS 用 `Operation not permitted` 报出的 SIP 保护文件（`/private/var/…`），或静态底线拒绝交出的一类凭据文件（`~/.ssh/known_hosts`）——因为这些路径不会被登记为可授权项。该决定只对这一次生效（不登记、不记忆），并在转写里作为"沙箱外运行"播报。read-only 模式下不提供该选项。
+  - **请求本次不隔离运行**：模型在调用里声明 `sandbox_permissions: "require_escalated"` + `justification`。`ask` 把它作为 `run outside the sandbox` 一项能力放进同一次弹窗（与路径/网络一起由 `y`/`a`/`s` 批准）；`auto` 由档位决定——`allow`/`confirm` 即越界，`contain` 收容，`deny` 不跑；`enforce` 永远收容。它只在没有任何路径授权能解决问题时才是答案——例如 macOS 用 `Operation not permitted` 报出的 SIP 保护文件（`/private/var/…`），或静态底线拒绝交出的一类凭据文件（`~/.ssh/known_hosts`）——因为这些路径不会被登记为可授权项。该决定只对这一次生效（不登记、不记忆），并在转写里作为"沙箱外运行"播报。read-only 模式下不提供该选项。**重复的同一提权请求**会得到一次自动复核：审查器看到上次失败输出、请求指纹和上次拒绝理由；非安全问题通常可直接获准一次受限的沙箱外重试。只有安全标记的拒绝才升级为一次用户授权询问，优先给出窄路径授权而不是整条命令逃逸；非安全请求第二次拒绝后停止。新的用户轮次、改变的请求范围或新的失败证据才会重新判定。
   - **写确认**（`apply_patch` 写工作区外）：`y` 仅本次、`a` 写/本会话、`s` 写/记住。
   - **越界申请的写行**（ask 模式的 escalation 弹窗）：`w` 该路径可读写/本会话、`s` 记住。
 - **`/boundary writable add <path>`**：写入 `~/.golder/grants.json`（原子写），重启后仍生效；`rm` 撤销会话授权并删除持久化记录。`/boundary writable` 列出全部条目及来源（`grants.json` / 仅本会话），加 `warning:` 行报告读不出来的坏条目。TUI 里输入 `/boundary writable` 打开同一列表（↑↓ + Enter 删除，`Add path…` 把命令填回输入框）；`/permissions` 只负责审批模式，不再携带路径入口。
@@ -167,7 +167,7 @@ export GOLDER_SANDBOX_READABLE=/Volumes/External:$HOME/miniconda3
 - **auto**：`allow`/`confirm` 直接在沙箱外跑并播报；`contain` 收容；`deny` 不跑。没有单独的 `direct` 字段，所以不会出现"理由说可以、执行却收容"的矛盾。
 - **ask**：把整个越界交给你（TUI 弹审批对话框，REPL 走 stdin 提示），`run outside the sandbox` 与其他能力一起列出，选 `y`/`a`/`s` 即批准；`enforce` 永远收容。
 
-**命令被沙箱拒绝后的处理**：`auto` 由评审自动决定是否补授该路径（不弹窗）；`ask` 按上述重准入问答一次（`a` / `s` / `w` / Esc），批准后命令**在沙箱内重跑**。路径无法通过授权解决（SIP 保护、凭据材料）时，模型需要重新发一次带 `require_escalated` 的调用，由上面的档位规则决定；拒绝或无人可问时，命令的失败会带上明确说明，提示改用一次不隔离运行或换一个可读的副本。
+**命令被沙箱拒绝后的处理**：`auto` 由评审自动决定是否补授该路径（不弹窗）；`ask` 按上述重准入问答一次（`a` / `s` / `w` / Esc），批准后命令**在沙箱内重跑**。路径无法通过授权解决（SIP 保护、凭据材料）时，模型需要重新发一次带 `require_escalated` 的调用，由上面的档位规则决定；拒绝或无人可问时，命令的失败会带上明确说明，提示改用一次不隔离运行或换一个可读的副本。相同提权请求会获得一次带失败证据的自动复核；只有安全拒绝才升级到用户授权选择，非安全请求第二次拒绝后不再自动重试。
 
 评审判 **allow/confirm** 时才会真的在沙箱外跑（`contain` 只收容，`deny` 不跑），且无论批否都会播报。没有交互界面时按最安全的默认收容或失败关闭；bash 的结果里会给模型贴标签防死循环（auto 下还会点明"重试无用，要出沙箱得让用户切 `/permissions ask`"）。
 
