@@ -707,7 +707,7 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 			progress.Usage.Record(usage)
 		}
 		if redact.Default() != nil && strings.TrimSpace(text) != "" {
-			progress.OutputTail = workerText(text, 600)
+			progress.OutputTail = workerOutput(text, 2000)
 		}
 		if progress.OutputTail == "" && !assistant {
 			return

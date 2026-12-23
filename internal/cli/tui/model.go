@@ -1371,6 +1371,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseWheelMsg:
+		if m.swarmViewActive() {
+			return m, nil
+		}
 		// Mouse-wheel scrolling reaches the transcript viewport whether idle or
 		// running, so history stays scrollable with the wheel — not just PgUp/PgDn.
 		// The viewport (MouseWheelEnabled by default) turns the wheel event into a
@@ -1400,6 +1403,22 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// extends the live selection: the anchor stays where the previous press
 		// put it and the cursor jumps here, selecting everything in between —
 		// across pages, either direction — with no edge aiming.
+		if m.swarmViewActive() {
+			if msg.Button != tea.MouseLeft {
+				return m, nil
+			}
+			m.pendingCardClick, m.pendingGroupClick = nil, nil
+			click := clampSelectionPoint(msg.X, msg.Y)
+			if msg.Mod&tea.ModShift != 0 && m.sel.active && m.sel.below {
+				m.sel.cursor = click
+			} else {
+				m.sel = selection{active: true, anchor: click, cursor: click, below: true}
+			}
+			m.selDragging = true
+			m.selScrollDir = 0
+			m.selScrollGen++
+			return m, nil
+		}
 		if msg.Button == tea.MouseLeft {
 			// A left press on the status bar works the fold: it pins the segment
 			// under the pointer open, and a second press (or a press on the bar's
@@ -1450,6 +1469,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMotionMsg:
+		if m.swarmViewActive() {
+			if m.sel.active && m.selDragging {
+				m.sel.cursor = clampSelectionPoint(msg.X, msg.Y)
+			}
+			return m, nil
+		}
 		// While the thumb is grabbed, vertical motion drags it regardless of the
 		// cursor's column. Otherwise, motion after a left press extends the text
 		// selection to the current cell.
@@ -1471,6 +1496,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseReleaseMsg:
+		if m.swarmViewActive() {
+			m.draggingScrollbar = false
+			m.selDragging = false
+			m.selScrollDir = 0
+			m.selScrollGen++
+			if m.sel.active {
+				m.sel.cursor = clampSelectionPoint(msg.X, msg.Y)
+			}
+			return m, nil
+		}
 		m.draggingScrollbar = false
 		m.selDragging = false
 		// Release ends edge-autoscroll: the selection persists for Ctrl+C, but
@@ -2286,6 +2321,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if !m.approval.active && !m.pendingTrust && msg.String() == "f7" && m.session != nil && m.session.swarm != nil &&
 		!m.resume.pending && m.histSearch == nil && m.pasteEdit == nil && !m.menu.active && !m.fileMenu.active && !m.privateOperation() {
+		m.clearSelection()
 		m.swarm.open = true
 		return m, nil
 	}
@@ -2502,14 +2538,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// steering draft, and neither is a request to stop the run. Esc, or a
 		// second press, is the interrupt. Copying works even mid-run, so grabbing
 		// streamed output never interrupts the run.
-		if !m.sel.empty() {
-			text := m.selectedText()
-			m.sel = selection{}
+		if text, ok := m.copyMouseSelection(); ok {
 			if text != "" {
-				// Acknowledge the press: the copy goes out over OSC52, which the
-				// terminal may or may not honor, and a silent branch is what made
-				// Ctrl+C feel unresponsive.
-				m.transcript.addSystem(ui.SelectionCopiedNotice)
 				return m, tea.SetClipboard(text)
 			}
 			return m, nil
@@ -2533,9 +2563,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// Ctrl+C it never interrupts/quits — Cmd+C means "copy" on macOS. Most
 		// terminals intercept Cmd+C for their own native copy and never deliver it
 		// here; this branch serves terminals that forward the Super modifier.
-		if !m.sel.empty() {
-			text := m.selectedText()
-			m.sel = selection{}
+		if text, ok := m.copyMouseSelection(); ok {
 			if text != "" {
 				return m, tea.SetClipboard(text)
 			}
@@ -4640,6 +4668,10 @@ func (m Model) mouseMode() tea.MouseMode {
 	return tea.MouseModeCellMotion
 }
 
+func (m Model) swarmViewActive() bool {
+	return m.swarm.open && m.session != nil && m.session.swarm != nil && !m.approval.active && !m.pendingTrust
+}
+
 func (m Model) view() tea.View {
 	if m.quitting {
 		return tea.View{AltScreen: m.altScreen()}
@@ -4659,8 +4691,8 @@ func (m Model) view() tea.View {
 	if m.docxWizard != nil {
 		return tea.View{Content: m.docxWizard.view(), AltScreen: m.altScreen()}
 	}
-	if m.swarm.open && m.session != nil && m.session.swarm != nil && !m.approval.active && !m.pendingTrust {
-		return tea.View{Content: m.swarmView(), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
+	if m.swarmViewActive() {
+		return tea.View{Content: m.applySelection(m.swarmView()), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
 	}
 
 	content, inputRow := m.renderContent()
@@ -4973,7 +5005,12 @@ func (m Model) selectedText() string {
 		}
 		return sb.String()
 	}
-	content, _ := m.renderContent()
+	var content string
+	if m.swarmViewActive() {
+		content = m.swarmView()
+	} else {
+		content, _ = m.renderContent()
+	}
 	rows := strings.Split(content, "\n")
 	var b strings.Builder
 	wrote := false
@@ -4993,6 +5030,28 @@ func (m Model) selectedText() string {
 		wrote = true
 	}
 	return b.String()
+}
+
+// copyMouseSelection copies the current mouse selection through the same
+// selectedText path used by the transcript, clears the highlight, and reports
+// whether there was a selection at all. In the full-screen Swarm view the
+// acknowledgement belongs to that panel instead of the hidden transcript.
+func (m *Model) copyMouseSelection() (string, bool) {
+	if m.sel.empty() {
+		return "", false
+	}
+	inSwarm := m.swarmViewActive()
+	text := m.selectedText()
+	m.sel = selection{}
+	if text == "" {
+		return "", true
+	}
+	if inSwarm {
+		m.swarm.issue = ui.SelectionCopiedNotice
+	} else {
+		m.transcript.addSystem(ui.SelectionCopiedNotice)
+	}
+	return text, true
 }
 
 // selScrollInterval is the edge-autoscroll heartbeat while a selection drag is

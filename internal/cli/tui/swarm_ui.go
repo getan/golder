@@ -60,6 +60,7 @@ func (m Model) openSwarm() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.session.swarm != nil {
+		m.clearSelection()
 		m.swarm.open = true
 		return m, nil
 	}
@@ -263,7 +264,16 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	if m.session == nil || m.session.swarm == nil {
 		return false, nil
 	}
+	if m.swarm.open && (key == "ctrl+c" || key == "super+c") && !m.sel.empty() {
+		if text, ok := m.copyMouseSelection(); ok {
+			if text == "" {
+				return true, nil
+			}
+			return true, tea.SetClipboard(text)
+		}
+	}
 	if key == "ctrl+c" && m.swarm.open {
+		m.clearSelection()
 		m.swarm.open = false
 		if !m.swarm.reviewing {
 			m.swarm.confirmation = nil
@@ -301,6 +311,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 			if !m.swarm.reviewing {
 				m.swarm.confirmation = nil
 			}
+			m.clearSelection()
 			m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
 		}
 		return true, nil
@@ -310,6 +321,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	}
 	switch key {
 	case "esc", "q", "f7":
+		m.clearSelection()
 		m.swarm.open = false
 		m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
 		m.relayout()
@@ -358,6 +370,7 @@ func (m *Model) beginSwarmReview(worker manager.WorkerView, verdict string) {
 		m.swarm.issue = "The task changed; refresh and inspect it again."
 		return
 	}
+	m.clearSelection()
 	r := &swarmReviewConfirmation{taskID: task.ID, instance: task.WorkerInstance, attempt: task.Attempt,
 		updatedAt: task.UpdatedAt, verdict: verdict, worker: worker.Name, goal: task.Goal,
 		tests: task.Progress.Tests}
@@ -459,6 +472,7 @@ func (m Model) finishSwarmReview(msg swarmReviewedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.swarm.confirmation, m.swarm.reviewing = nil, false
+	m.clearSelection()
 	if msg.err != nil {
 		m.swarm.issue = "Review not recorded: " + manager.Brief(msg.err.Error(), 120)
 	} else {
@@ -537,7 +551,7 @@ func (m Model) swarmView() string {
 	}
 	lines := []string{
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
-		m.theme.System.Render("  Esc/Ctrl+C/F7 closes · ↑/↓ selects · a approves · x rejects"),
+		m.theme.System.Render("  Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
 		m.theme.System.Render("  Worker tokens · " + delegatedTokenUsage(m.swarm.view.TotalUsage) + " · provider reported, all recorded attempts"),
 		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
@@ -577,6 +591,10 @@ func (m Model) swarmView() string {
 					lines = append(lines, m.swarmTaskLines(item.value, width)...)
 					continue
 				}
+				if item.label == "Latest output" {
+					lines = append(lines, m.swarmOutputLines(item.value, width)...)
+					continue
+				}
 				lines = append(lines, m.theme.System.Render("  "+item.label+" · ")+manager.Brief(item.value, 300))
 			}
 		}
@@ -610,6 +628,41 @@ func (m Model) swarmTaskLines(goal string, width int) []string {
 			lines = append(lines, m.theme.System.Render(prefix)+line)
 		} else {
 			lines = append(lines, strings.Repeat(" ", ansi.StringWidth(prefix))+line)
+		}
+	}
+	return lines
+}
+
+// swarmOutputLines keeps the latest worker output readable by preserving
+// explicit line breaks and wrapping each source line to the panel width. The
+// last line alone is truncated with an ellipsis once the five-row cap is hit.
+func (m Model) swarmOutputLines(output string, width int) []string {
+	const prefix = "  Latest output · "
+	const maxLines = 5
+	output = manager.BriefMultiline(output, 2000)
+	if output == "" {
+		return nil
+	}
+	available := max(1, width-ansi.StringWidth(prefix))
+	var wrapped []string
+	for _, line := range strings.Split(output, "\n") {
+		if line == "" {
+			wrapped = append(wrapped, "")
+			continue
+		}
+		wrapped = append(wrapped, wrapToWidth(line, available)...)
+	}
+	if len(wrapped) > maxLines {
+		wrapped = wrapped[:maxLines]
+		wrapped[maxLines-1] = ansi.Truncate(wrapped[maxLines-1], max(0, available-1), "") + "…"
+	}
+	lines := make([]string, 0, len(wrapped))
+	indent := strings.Repeat(" ", ansi.StringWidth(prefix))
+	for i, line := range wrapped {
+		if i == 0 {
+			lines = append(lines, m.theme.System.Render(prefix)+line)
+		} else {
+			lines = append(lines, indent+line)
 		}
 	}
 	return lines

@@ -26,6 +26,18 @@ const maxCol = 1 << 30
 // top-left of the rendered shell.
 type point struct{ x, y int }
 
+// clampSelectionPoint keeps pointer coordinates inside the non-negative screen
+// space; selectRow and rowRange clamp the far edge against the rendered rows.
+func clampSelectionPoint(x, y int) point {
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	return point{x, y}
+}
+
 // selection is an in-progress or completed text selection. anchor is where the
 // drag began and cursor is the latest drag point; active is set between the
 // initial press and the next fresh press. It is a plain value so the Model can

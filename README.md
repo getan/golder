@@ -148,13 +148,11 @@ More on extensions: [extension guide](docs/extensions-usage.md) and [first-party
 
 ## Swarm
 
-<video controls playsinline preload="metadata" poster="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo-poster.jpg" width="100%">
-  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4" type="video/mp4">
-  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.webm" type="video/webm">
-  Your browser does not support embedded video. <a href="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4">Open the Swarm demo</a>.
-</video>
+<p align="center">
+  <a href="https://golder-cli.pages.dev/en/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm demo: enable /swarm, spawn a real tester worker, inspect the worker tree and confirm the review"></a>
+</p>
 
-<sub>Short recording: enable `/swarm`, spawn a real `tester` worker, inspect its worker tree and confirm the review. <a href="https://golder-cli.pages.dev/en/#swarm">Watch on the site</a> · <a href="docs/assets/swarm-demo.mp4">MP4</a>.</sub>
+<p><b>▶ <a href="https://golder-cli.pages.dev/en/#swarm">Watch the short Swarm demo on the site</a></b> · <a href="docs/assets/swarm-demo.mp4">MP4</a> · <a href="docs/assets/swarm-demo.webm">WebM</a></p>
 
 Start `golder` and enter `/swarm` to enable it, then ask the existing agent to delegate the independent parts of your task. Enter `/swarm` again or press F7 to open the worker tree; Esc, Ctrl+C or F7 returns to the conversation without interrupting the run. Select a worker with the arrow keys, and explicitly confirm a completed task's review with `a` (approve) or `x` (reject).
 

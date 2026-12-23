@@ -105,7 +105,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 4096), task.Status
 			row.Attempt = task.Attempt
 			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
-			row.OutputTail = Brief(task.Progress.OutputTail, 300)
+			row.OutputTail = BriefMultiline(task.Progress.OutputTail, 2000)
 			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
 			row.Usage = task.Progress.Usage
 			row.Reason, row.Verdict = Brief(task.BlockedReason, 80), task.Review.Verdict
@@ -175,6 +175,43 @@ func Brief(s string, limit int) string {
 		}
 		return r
 	}, s)), " ")
+	if chars := []rune(s); len(chars) > limit {
+		return string(chars[:limit]) + "…"
+	}
+	return s
+}
+
+// BriefMultiline is the bounded multi-line counterpart to Brief. It keeps
+// useful line breaks (collapsing runs of blank lines) for worker output while
+// still stripping terminal control/format characters and bounding the result.
+func BriefMultiline(s string, limit int) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return '\n'
+		case r == '\t':
+			return ' '
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf):
+			return ' '
+		default:
+			return r
+		}
+	}, s)
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if strings.TrimSpace(line) == "" {
+			if len(out) == 0 || out[len(out)-1] == "" {
+				continue
+			}
+			line = ""
+		}
+		out = append(out, line)
+	}
+	s = strings.TrimSpace(strings.Join(out, "\n"))
 	if chars := []rune(s); len(chars) > limit {
 		return string(chars[:limit]) + "…"
 	}

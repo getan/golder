@@ -164,6 +164,16 @@ func workerText(text string, limit int) string {
 	return "[worker text withheld: redaction disabled]"
 }
 
+func workerOutput(text string, limit int) string {
+	if text == "" {
+		return ""
+	}
+	if r := redact.Default(); r != nil {
+		return manager.BriefMultiline(r.Text(redact.SeamShare, "", text), limit)
+	}
+	return "[worker text withheld: redaction disabled]"
+}
+
 type taskReportTool struct {
 	worker *worker
 	name   string

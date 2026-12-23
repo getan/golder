@@ -148,13 +148,11 @@ golder workspace
 
 ## Swarm 协作
 
-<video controls playsinline preload="metadata" poster="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo-poster.jpg" width="100%">
-  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4" type="video/mp4">
-  <source src="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.webm" type="video/webm">
-  你的浏览器不支持视频播放，请 <a href="https://raw.githubusercontent.com/getan/golder/master/docs/assets/swarm-demo.mp4">打开 Swarm 演示视频</a>。
-</video>
+<p align="center">
+  <a href="https://golder-cli.pages.dev/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm 演示：开启 /swarm、派发真实 tester worker、查看 worker 树并确认评审"></a>
+</p>
 
-<sub>短录屏：开启 `/swarm`、派发真实 `tester` worker、查看 worker 树并确认评审。<a href="https://golder-cli.pages.dev/#swarm">在站点观看</a> · <a href="docs/assets/swarm-demo.mp4">MP4</a>。</sub>
+<p><b>▶ <a href="https://golder-cli.pages.dev/#swarm">在站点观看 Swarm 短演示</a></b> · <a href="docs/assets/swarm-demo.mp4">MP4</a> · <a href="docs/assets/swarm-demo.webm">WebM</a></p>
 
 启动 `golder`，输入 `/swarm` 开启协作，然后直接让当前 agent 派发可独立完成的工作。再次输入 `/swarm` 或按 F7 打开 worker 树；按 Esc、Ctrl+C 或 F7 返回对话，不会中断任务。方向键选择 worker，`a`（通过）或 `x`（拒绝）需再次确认才会记录评审结果。
 
