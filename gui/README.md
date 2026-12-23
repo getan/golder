@@ -171,8 +171,10 @@ Two optional surfaces need runtime pieces:
 - proxy: Settings → Proxy edits the same `proxy.toml` as CLI `/proxy`. The
   suggested URL is `http://127.0.0.1:7897` (a Clash Verge mixed-port address); adjust
   it to the local proxy in use. Browser and individual providers are selected
-  independently. GUI update checks, GUI package downloads, and official Lark/
-  Meegle downloads automatically use the configured address; a broken proxy
+  independently. The CLI `/proxy web on|off|env` separately selects the route
+  for webfetch and websearch; GUI proxy edits preserve that selection. GUI update
+  checks, GUI package downloads, and official Lark/Meegle downloads automatically
+  use the configured address; a broken proxy
   produces an error rather than silently switching to a direct connection.
   Without a Golder proxy, downloads retain their default/environment route. Provider
   changes apply to subsequent requests; close and reopen an existing browser to

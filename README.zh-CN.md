@@ -222,7 +222,7 @@ golder workspace --shell                 # 启动时首个 pane 改为 shell
 | Zen 网关（`opencode-zen`） | `OPENCODE_ZEN_API_KEY` |
 | 联网搜索（自动顺序 Tavily > Exa > DuckDuckGo） | `TAVILY_API_KEY` / `EXA_API_KEY` |
 | 其他网关 | `<PROVIDER>_API_KEY`，如 `DEEPSEEK_API_KEY`、`XAI_API_KEY` |
-| 选中 provider 的代理 | `GOLDER_PROXY`（或 `/proxy`） |
+| 各选中路由共用的代理地址 | `GOLDER_PROXY`（或 `/proxy`） |
 
 全局配置在 `~/.golder/config.toml`（键名与 CLI flag 对应，示例见 [config.toml.example](config.toml.example)）：
 
@@ -233,7 +233,7 @@ thinking_level = "max"
 ```
 
 - `/provider` 切换网关，`/provider default <名称>` 设为新会话默认，`/model` 选择模型与推理档位（按 provider+model 保存在 `[thinking_defaults]`）。也可指向任意 OpenAI 兼容端点或本地 Ollama。
-- `/proxy` 独立选择 provider，并用 `browser on` 控制 Chromium pane；未选中的路由直连，不继承 `HTTP_PROXY` / `HTTPS_PROXY`。
+- `/proxy` 独立选择 provider，并用 `browser on` 控制 Chromium pane；未选中的 provider 和浏览器路由直连。对 `webfetch` 和 `websearch`，`/proxy web on` 使用共用代理地址，`/proxy web off` 强制直连，`/proxy web env` 恢复 Go 默认环境变量路由（`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`）。旧配置未设置 web 时默认为 `env`。网页工具与 provider 的修改在下次请求生效，浏览器修改在下次启动生效；选中的网页代理不可用时不会回退直连。
 - 走默认网关时只有 `muse-spark-*` 和 `grok-*` 需要美国出口 IP，其他模型直连；Muse Contributor 模型还需在 OpenCode 工作台的 Go 页面打开“允许使用数据改进模型”开关。
 - 环境变量优先于配置文件（`GOLDER_MODEL`、`GOLDER_PROVIDER`、`GOLDER_THINKING_LEVEL`、`GOLDER_PERMISSIONS`），CLI flag 优先级最高。目录被信任时，项目里的 `.golder/config.json` 可覆盖 `model` / `provider` / `thinkingLevel` / `hooks`。
 - 审批、路径授权与沙箱：[沙箱文档](docs/sandboxing.md)、[权限说明](docs/permissions.md)。GUI 的 **Settings → Providers** 按 provider 分别保存 Base URL 和加密凭据引用。推荐终端：Ghostty（测试最充分）；SSH / 低带宽终端会自动减少动画并合并流式刷新。
@@ -277,14 +277,14 @@ golder host-compat status     # 当前宿主与缺失项
 | 路径 / 变量 | 用途 |
 |---|---|
 | `~/.golder/config.toml` | 全局配置 |
-| `~/.golder/proxy.toml` | `/proxy` 保存的代理地址、provider 选择和 browser 开关 |
+| `~/.golder/proxy.toml` | `/proxy` 保存的代理地址和独立的 provider、web、browser 路由 |
 | `~/.golder/grants.json` | 信任决定与路径读写授权 |
 | `~/.golder/sessions` | 会话存储（JSONL） |
 | `~/.golder/.credentials.yaml` | AES-256-GCM 加密的命名 API Key 与扩展凭据 |
 | `~/.agents/skills` | 技能目录（每个技能注册为一条 `/命令`） |
 | `GOLDER_HOME` | 覆盖 `~/.golder` 基础目录 |
 | `GOLDER_SKILLS_DIR` | 覆盖技能发现目录（默认 `~/.agents/skills`） |
-| `GOLDER_PROXY` | 为选中的 provider 提供代理地址，优先于 `/proxy` 保存的地址 |
+| `GOLDER_PROXY` | 为选中的路由提供共用代理地址，优先于 `/proxy` 保存的地址 |
 | `GOLDER_SANDBOX` | `off` / `auto`（默认）/ `enforce` |
 | `GOLDER_SANDBOX_READABLE` | 追加沙箱读白名单（冒号/逗号分隔的绝对路径） |
 | `GOLDER_READABLE_ROOTS` | 读取类工具免询问目录，等同 `/boundary readable add` |

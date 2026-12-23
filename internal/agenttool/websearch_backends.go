@@ -46,6 +46,10 @@ func selectSearchBackend(getenv func(string) string) searchBackend {
 // backend from making the tool retain a multi-megabyte JSON document.
 const searchBodyLimit = 1 * 1024 * 1024
 
+type searchHTTPError struct{ code int }
+
+func (e searchHTTPError) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
 // --- Tavily ---------------------------------------------------------------
 
 type tavilyBackend struct{ apiKey string }
@@ -71,7 +75,7 @@ func (b tavilyBackend) search(ctx context.Context, client *http.Client, query st
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, searchHTTPError{code: resp.StatusCode}
 	}
 
 	var decoded struct {
@@ -124,7 +128,7 @@ func (b exaBackend) search(ctx context.Context, client *http.Client, query strin
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, searchHTTPError{code: resp.StatusCode}
 	}
 
 	var decoded struct {
@@ -176,7 +180,7 @@ func (b deepSeekBackend) search(ctx context.Context, client *http.Client, query 
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, searchHTTPError{code: resp.StatusCode}
 	}
 
 	var decoded struct {
@@ -227,7 +231,7 @@ func (duckDuckGoBackend) search(ctx context.Context, client *http.Client, query 
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, searchHTTPError{code: resp.StatusCode}
 	}
 
 	results, err := parseDuckDuckGoHTML(body)

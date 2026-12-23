@@ -50,6 +50,27 @@ func TestProxySettingsDefaultDoesNotEnableRoutes(t *testing.T) {
 	}
 }
 
+func TestProxySettingsPreserveWebRoute(t *testing.T) {
+	for _, value := range []*bool{nil, new(false), new(true)} {
+		proxyTestHome(t)
+		if err := config.SaveProxyConfig(config.ProxyConfig{URL: "http://127.0.0.1:7897", Web: value}); err != nil {
+			t.Fatal(err)
+		}
+		settings, err := LoadProxySettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings.Browser = true
+		if _, err := SaveProxySettings(settings); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadProxyConfig()
+		if err != nil || (cfg.Web == nil) != (value == nil) || (cfg.Web != nil && *cfg.Web != *value) {
+			t.Fatalf("GUI save changed web route: %+v, %v", cfg, err)
+		}
+	}
+}
+
 func TestProxySettingsRoutesAreIndependentAndSharedWithCLI(t *testing.T) {
 	proxyTestHome(t)
 	settings, err := LoadProxySettings()

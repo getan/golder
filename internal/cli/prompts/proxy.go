@@ -10,6 +10,7 @@ import (
 	"github.com/getan/golder/internal/cli/config"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runtime"
+	"github.com/getan/golder/internal/webnet"
 )
 
 // ProviderEndpointParts breaks the endpoint summary into its structured
@@ -63,21 +64,15 @@ func ProxyProvidersSelectedFirst(selected []string) []provider.ProviderSpec {
 	return specs
 }
 
-// The /proxy grammar: the whole command (the hint, what the popup and /help
-// advertise) and the provider form alone, which is what a bad on/off verb is
-// answered with — narrower than the whole grammar because the address case is not
-// what the reader got wrong. Declared together so the two spellings of the
-// provider form cannot drift.
-const (
-	proxyTargetGrammar = "<provider>|browser on|off"
-)
+// The target grammar is also used for invalid route-selection verbs.
+const proxyTargetGrammar = "<provider>|browser on|off | web on|off|env"
 
 func registerProxyCommand(reg *runtime.SlashRegistry) {
 	reg.AddBuiltin(runtime.SlashCommand{
 		Name:         "proxy",
 		Category:     runtime.CategoryModel,
-		Description:  "choose which providers and browser panes use the proxy",
-		ArgumentHint: "[<provider>|browser on|off | url <url>]",
+		Description:  "choose proxy routes for providers, web tools and browser panes",
+		ArgumentHint: "[<provider>|browser on|off | web on|off|env | url <url>]",
 		Action: func(args string) string {
 			cfg, err := provider.ProxySettings()
 			if err != nil {
@@ -85,12 +80,17 @@ func registerProxyCommand(reg *runtime.SlashRegistry) {
 			}
 			fields := strings.Fields(args)
 			if len(fields) == 0 {
-				address := provider.DisplayURL(provider.ProxyURL())
+				address := provider.DisplayProxyURL(provider.ProxyURL())
 				if address == "" {
 					address = "not configured; /proxy url http://127.0.0.1:7897"
 				}
 				var b strings.Builder
 				fmt.Fprintf(&b, "proxy address: %s\n", address)
+				webMark := " "
+				if cfg.Web != nil && *cfg.Web {
+					webMark = "x"
+				}
+				fmt.Fprintf(&b, "\n[%s] webfetch / websearch (%s)", webMark, webnet.Status(cfg))
 				browserMark := " "
 				if cfg.Browser {
 					browserMark = "x"
@@ -103,7 +103,7 @@ func registerProxyCommand(reg *runtime.SlashRegistry) {
 					}
 					fmt.Fprintf(&b, "\n[%s] %s", mark, spec.Name)
 				}
-				fmt.Fprintf(&b, "\n\n/proxy <provider>|browser on|off · /proxy url <url>\nSaved in %s; providers apply on the next request, browser routing on the next browser launch. GOLDER_PROXY overrides the saved address.", config.ProxyConfigPath())
+				fmt.Fprintf(&b, "\n\n/proxy <provider>|browser on|off · /proxy web on|off|env · /proxy url <url>\nSaved in %s; provider and web routes apply on the next request, browser routing on the next browser launch. GOLDER_PROXY overrides the saved address; web env restores standard environment routing.", config.ProxyConfigPath())
 				return b.String()
 			}
 			if len(fields) != 2 {
@@ -125,7 +125,7 @@ func registerProxyCommand(reg *runtime.SlashRegistry) {
 				}
 				saved.URL = fields[1]
 				cfg = saved // changing the address must not select or clear routes
-				message = "proxy address saved: " + provider.DisplayURL(cfg.URL)
+				message = "proxy address saved: " + provider.DisplayProxyURL(cfg.URL)
 				if strings.TrimSpace(os.Getenv("GOLDER_PROXY")) != "" {
 					message += " (GOLDER_PROXY currently overrides this address)"
 				}
@@ -141,6 +141,25 @@ func registerProxyCommand(reg *runtime.SlashRegistry) {
 				cfg = saved // browser and provider selections are independent
 				message = "proxy: browser " + fields[1]
 				if cfg.Browser && provider.ProxyURL() == "" {
+					message += "; set an address with /proxy url http://127.0.0.1:7897"
+				}
+			} else if fields[0] == "web" {
+				if fields[1] != "on" && fields[1] != "off" && fields[1] != "env" {
+					return usageLineFor("proxy", proxyTargetGrammar, false)
+				}
+				saved, err := config.LoadProxyConfig()
+				if err != nil {
+					return "proxy: " + err.Error()
+				}
+				if fields[1] == "env" {
+					saved.Web = nil
+				} else {
+					enabled := fields[1] == "on"
+					saved.Web = &enabled
+				}
+				cfg = saved // preserve implicit provider defaults and browser selection
+				message = "proxy: web " + fields[1]
+				if cfg.Web != nil && *cfg.Web && provider.ProxyURLForSettings(cfg) == "" {
 					message += "; set an address with /proxy url http://127.0.0.1:7897"
 				}
 			} else {

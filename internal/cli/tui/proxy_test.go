@@ -19,6 +19,7 @@ func TestProxyPickerToggleAndAddress(t *testing.T) {
 	}
 	view := m.menu.view(120)
 	for _, want := range []string{
+		"Web tools (webfetch / websearch)",
 		"Browser pane (Chromium)",
 		"Providers (chat and model discovery)",
 		"browser applies on the next launch",
@@ -68,6 +69,48 @@ func TestProxyPickerToggleAndAddress(t *testing.T) {
 	m = got.(Model)
 	if m.menu.picking() || m.input.Value() != "/proxy url " {
 		t.Fatal("address action should open editable command")
+	}
+}
+
+func TestProxyPickerCyclesAllWebRoutes(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_PROXY", "http://user:password@127.0.0.1:7897/private-path")
+	m := NewModel(Options{})
+	got, _ := m.runSlash("/proxy")
+	m = got.(Model)
+	for _, item := range m.menu.pick {
+		if strings.Contains(item.Title+item.Detail, "password") || strings.Contains(item.Title+item.Detail, "private-path") {
+			t.Fatalf("proxy picker exposed credentials: %+v", item)
+		}
+	}
+	for i, item := range m.menu.pick {
+		if item.Value == "web on" {
+			m.menu.selected = i
+			break
+		}
+	}
+	for _, tc := range []struct {
+		value, detail string
+		state         *bool
+	}{
+		{"web on", "environment", nil},
+		{"web off", "proxy", new(true)},
+		{"web env", "direct", new(false)},
+	} {
+		item := m.menu.pick[m.menu.selected]
+		if item.Value != tc.value || !strings.Contains(item.Title, tc.detail) || !strings.Contains(item.Detail, tc.detail) {
+			t.Fatalf("web picker item = %+v, want %s / %s", item, tc.value, tc.detail)
+		}
+		cfg, err := config.LoadProxyConfig()
+		if err != nil || (cfg.Web == nil) != (tc.state == nil) || (cfg.Web != nil && *cfg.Web != *tc.state) {
+			t.Fatalf("web picker state = %+v, %v", cfg, err)
+		}
+		got, _ := m.submitSlashSelected()
+		m = got.(Model)
+	}
+	cfg, err := config.LoadProxyConfig()
+	if err != nil || cfg.Web != nil || m.menu.pick[m.menu.selected].Value != "web on" {
+		t.Fatalf("web picker did not return to environment: %+v, %v", cfg, err)
 	}
 }
 

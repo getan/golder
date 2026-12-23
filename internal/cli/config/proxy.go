@@ -12,9 +12,12 @@ import (
 // ProxyConfig is kept separately so /proxy never rewrites credentials or
 // unrelated settings/comments in config.toml. A nil Providers list retains
 // legacy routing; an explicit empty list means no providers use the proxy.
+// A nil Web preserves the standard environment-based HTTP transport, whereas
+// false explicitly connects directly and true selects the configured proxy.
 type ProxyConfig struct {
 	URL       string   `toml:"url"`
 	Browser   bool     `toml:"browser"`
+	Web       *bool    `toml:"web,omitempty"`
 	Providers []string `toml:"providers"`
 }
 

@@ -37,6 +37,7 @@ import (
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runtime"
+	"github.com/getan/golder/internal/webnet"
 )
 
 // Model is the root Bubble Tea model for the full-screen TUI. It composes a
@@ -889,15 +890,31 @@ func (m Model) reopenProxyPicker(focus string, announce bool) (tea.Model, tea.Cm
 		m.transcript.addSystem("proxy: " + err.Error())
 		return m, nil
 	}
-	address := provider.DisplayURL(provider.ProxyURL())
+	address := provider.DisplayProxyURL(provider.ProxyURL())
 	if address == "" {
 		address = "not configured"
 	}
 	picks := []pickItem{
 		{Title: "Proxy address", Detail: address + " · Enter to edit", Value: "url"},
-		{Heading: true, Title: "Browser pane (Chromium)"},
+		{Heading: true, Title: "Web tools (webfetch / websearch)"},
 	}
 	selected := 0
+	webMark, webAction, webMode := "[ ] ", " on", "environment"
+	if cfg.Web != nil {
+		if *cfg.Web {
+			webMark, webAction, webMode = "[x] ", " off", "proxy"
+		} else {
+			webAction, webMode = " env", "direct"
+		}
+	}
+	if focus == "web" {
+		selected = len(picks)
+	}
+	picks = append(picks, pickItem{
+		Title: webMark + "web (" + webMode + ")", Value: "web" + webAction,
+		Detail: webnet.Status(cfg) + " · Enter cycles environment / proxy / direct · applies on next request",
+	})
+	picks = append(picks, pickItem{Heading: true, Title: "Browser pane (Chromium)"})
 	browserMark, browserAction := "[ ] ", " on"
 	if cfg.Browser {
 		browserMark, browserAction = "[x] ", " off"
@@ -927,7 +944,7 @@ func (m Model) reopenProxyPicker(focus string, announce bool) (tea.Model, tea.Cm
 	m.menu.selected = selected
 	m.menu.pickHint = "↑↓ select · Enter toggle and save · browser applies on the next launch · Esc close"
 	if announce {
-		m.transcript.addSystem("Proxy: ↑↓ + Enter toggles and saves; Esc closes. Provider changes apply to the next request; browser changes to the next browser launch.")
+		m.transcript.addSystem("Proxy: ↑↓ + Enter changes and saves; Esc closes. Web cycles environment / proxy / direct; provider and web changes apply to the next request; browser changes to the next browser launch.")
 	}
 	m.relayout()
 	return m, nil

@@ -222,7 +222,7 @@ golder workspace --shell                 # start with a shell as the first pane
 | Zen gateway (`opencode-zen`) | `OPENCODE_ZEN_API_KEY` |
 | Web search (auto order Tavily > Exa > DuckDuckGo) | `TAVILY_API_KEY` / `EXA_API_KEY` |
 | Other gateways | `<PROVIDER>_API_KEY`, e.g. `DEEPSEEK_API_KEY`, `XAI_API_KEY` |
-| Proxy for selected providers | `GOLDER_PROXY` (or `/proxy`) |
+| Shared proxy address for selected routes | `GOLDER_PROXY` (or `/proxy`) |
 
 Global config lives at `~/.golder/config.toml` (keys mirror CLI flags; see [config.toml.example](config.toml.example)):
 
@@ -233,7 +233,7 @@ thinking_level = "max"
 ```
 
 - `/provider` switches gateway, `/provider default <name>` sets it for new sessions, `/model` picks model and reasoning level (saved per provider+model in `[thinking_defaults]`). Any OpenAI-compatible endpoint or local Ollama works.
-- `/proxy` selects providers independently and routes Chromium panes with `browser on`; unselected routes connect directly and never inherit `HTTP_PROXY` / `HTTPS_PROXY`.
+- `/proxy` selects providers independently and routes Chromium panes with `browser on`; unselected provider and browser routes connect directly. For `webfetch` and `websearch`, `/proxy web on` uses the shared address, `/proxy web off` forces direct access, and `/proxy web env` restores the default Go environment route (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`). The initial, unconfigured web route is `env`. Web and provider changes apply to the next request; browser changes apply on the next launch. A selected but unavailable web proxy never falls back to direct access.
 - Only `muse-spark-*` and `grok-*` require a US egress IP through the default gateway; other models connect directly. Muse Contributor models also require enabling the “allow data sharing to improve the model” opt-in on the OpenCode workspace Go page.
 - Environment variables override the file (`GOLDER_MODEL`, `GOLDER_PROVIDER`, `GOLDER_THINKING_LEVEL`, `GOLDER_PERMISSIONS`); CLI flags win over both. A project `.golder/config.json` can override `model`/`provider`/`thinkingLevel`/`hooks` when the directory is trusted.
 - Approvals, path grants and sandboxing: [sandboxing](docs/sandboxing.md), [permissions](docs/permissions.md). In the GUI, **Settings → Providers** stores Base URLs and encrypted credential references separately per provider. Recommended terminal: Ghostty (most tested); SSH / low-bandwidth terminals reduce animations and coalesce streaming automatically.
@@ -277,14 +277,14 @@ See the [GUI guide](gui/README.md), [sandbox documentation](docs/sandboxing.md) 
 | Path / variable | Purpose |
 |---|---|
 | `~/.golder/config.toml` | Global configuration |
-| `~/.golder/proxy.toml` | Proxy address, provider selection and browser switch saved by `/proxy` |
+| `~/.golder/proxy.toml` | Proxy address and independent provider, web and browser routes saved by `/proxy` |
 | `~/.golder/grants.json` | Trust decisions and path read/write grants |
 | `~/.golder/sessions` | Session storage (JSONL) |
 | `~/.golder/.credentials.yaml` | AES-256-GCM encrypted named API keys and extension credentials |
 | `~/.agents/skills` | Skills directory (each skill registers as a `/command`) |
 | `GOLDER_HOME` | Override the `~/.golder` base directory |
 | `GOLDER_SKILLS_DIR` | Override skills discovery (default `~/.agents/skills`) |
-| `GOLDER_PROXY` | Proxy for selected providers; takes precedence over `/proxy`-saved address |
+| `GOLDER_PROXY` | Shared proxy address for selected routes; takes precedence over the `/proxy`-saved address |
 | `GOLDER_SANDBOX` | `off` / `auto` (default) / `enforce` |
 | `GOLDER_SANDBOX_READABLE` | Extra sandbox read roots (colon/comma-separated absolute paths) |
 | `GOLDER_READABLE_ROOTS` | Directories read-only tools may reach without asking; same as `/boundary readable add` |

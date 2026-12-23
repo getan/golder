@@ -18,6 +18,7 @@ package agenttool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/webnet"
 )
 
 const (
@@ -136,7 +138,11 @@ func (t *WebSearchTool) Execute(ctx context.Context, id string, args json.RawMes
 
 	client := t.Client
 	if client == nil {
-		client = &http.Client{Timeout: webSearchTimeout}
+		transport, err := webnet.Transport()
+		if err != nil {
+			return errorResult("websearch: " + err.Error()), nil
+		}
+		client = &http.Client{Timeout: webSearchTimeout, Transport: transport}
 	}
 	getenv := t.getenv
 	if getenv == nil {
@@ -144,6 +150,9 @@ func (t *WebSearchTool) Execute(ctx context.Context, id string, args json.RawMes
 	}
 
 	backend := selectSearchBackend(getenv)
+	if backend.name() != "duckduckgo" {
+		client = searchRedirectClient(client)
+	}
 	// A domain-filtered query can discard most raw hits, so over-fetch before
 	// filtering to still land near the requested count.
 	fetchCount := count
@@ -153,7 +162,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, id string, args json.RawMes
 
 	results, err := backend.search(ctx, client, query, fetchCount)
 	if err != nil {
-		return errorResult(fmt.Sprintf("websearch: %s backend failed: %v", backend.name(), err)), nil
+		return errorResult(fmt.Sprintf("websearch: %s backend failed: %s", backend.name(), searchErrorSummary(err))), nil
 	}
 	results = filterByDomain(results, a.AllowedDomains, a.BlockedDomains)
 	if len(results) > count {
@@ -169,6 +178,47 @@ func (t *WebSearchTool) Execute(ctx context.Context, id string, args json.RawMes
 		Content: agentcore.ContentList{agentcore.NewTextContent(renderSearchResults(query, backend.name(), results))},
 		Details: map[string]any{"backend": backend.name(), "query": query, "count": len(results)},
 	}, nil
+}
+
+// Search credentials must never follow redirects to another origin, including
+// Exa's x-api-key header which net/http does not strip on cross-origin hops.
+// Copy the client so an injected transport and its other settings stay intact.
+func searchRedirectClient(base *http.Client) *http.Client {
+	client := *base
+	previous := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && (req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host) {
+			return errors.New("cross-origin search redirect blocked")
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &client
+}
+
+// Backend errors can contain echoed API keys or proxy credentials. Only expose
+// the bounded status and transport categories, never arbitrary server text.
+func searchErrorSummary(err error) string {
+	var status searchHTTPError
+	if errors.As(err, &status) {
+		return fmt.Sprintf("HTTP %d", status.code)
+	}
+	if failure := webnet.TransportFailure(err); failure != "" {
+		return failure
+	}
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		if requestErr.Timeout() {
+			return "request timed out; check network and proxy connectivity"
+		}
+		return "request failed; check network and proxy connectivity"
+	}
+	return "response processing failed"
 }
 
 // renderSearchResults formats the hits as a numbered Markdown list, noting which

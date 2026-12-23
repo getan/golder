@@ -41,6 +41,10 @@ func effectiveProxyURL(cfg config.ProxyConfig) string {
 	return strings.TrimSpace(cfg.URL)
 }
 
+// ProxyURLForSettings applies the shared address precedence to a settings
+// snapshot, without reloading it or changing any route selection.
+func ProxyURLForSettings(cfg config.ProxyConfig) string { return effectiveProxyURL(cfg) }
+
 // ProxyURL is an address only; setting it never enables every provider.
 func ProxyURL() string {
 	cfg, _ := ProxySettings()
@@ -150,6 +154,19 @@ func DisplayURL(raw string) string {
 		return "(invalid URL)"
 	}
 	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
+}
+
+// DisplayProxyURL also hides paths, which may contain proxy credentials.
+func DisplayProxyURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if ValidateProxyURL(raw) != nil {
+		return "(invalid URL)"
+	}
+	u, _ := url.Parse(strings.TrimSpace(raw))
+	u.User, u.Path, u.RawPath, u.RawQuery, u.Fragment = nil, "", "", "", ""
 	return u.String()
 }
 

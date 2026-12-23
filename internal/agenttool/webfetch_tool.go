@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/webnet"
 )
 
 // webFetchTimeout bounds a single fetch. webFetchMaxBytes caps how much of the
@@ -137,7 +138,12 @@ func (t *WebFetchTool) Execute(ctx context.Context, id string, args json.RawMess
 
 	client := t.Client
 	if client == nil {
+		transport, err := webnet.Transport()
+		if err != nil {
+			return errorResult("webfetch: " + err.Error()), nil
+		}
 		client = newWebFetchClient()
+		client.Transport = transport
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

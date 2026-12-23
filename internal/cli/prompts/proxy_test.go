@@ -70,6 +70,72 @@ func TestProxyAddressAndBrowserPreserveLegacyProviderSelection(t *testing.T) {
 	}
 }
 
+func TestProxyWebRouteStatesAndIndependentPersistence(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_PROXY", "")
+	reg := runtime.NewSlashRegistry()
+	RegisterLiveCommands(reg, &cli.LiveConfig{}, nil)
+	status := func(want string) {
+		t.Helper()
+		out, err := reg.ResolveOutcome("/proxy")
+		if err != nil || !strings.Contains(out.Message, want) {
+			t.Fatalf("status missing %q: %q, %v", want, out.Message, err)
+		}
+	}
+	status("webfetch / websearch (environment")
+	for _, tc := range []struct {
+		command, want string
+		state         *bool
+	}{
+		{"/proxy web on", "[x] webfetch / websearch (proxy selected", new(true)},
+		{"/proxy web off", "[ ] webfetch / websearch (direct)", new(false)},
+		{"/proxy web env", "[ ] webfetch / websearch (environment", nil},
+	} {
+		out, err := reg.ResolveOutcome(tc.command)
+		if err != nil || !strings.Contains(out.Message, "Saved") {
+			t.Fatalf("%s = %q, %v", tc.command, out.Message, err)
+		}
+		cfg, err := config.LoadProxyConfig()
+		if err != nil || cfg.Providers != nil || cfg.Browser || (cfg.Web == nil) != (tc.state == nil) || (cfg.Web != nil && *cfg.Web != *tc.state) {
+			t.Fatalf("%s altered another route or lost its state: %+v, %v", tc.command, cfg, err)
+		}
+		status(tc.want)
+	}
+	raw, err := os.ReadFile(config.ProxyConfigPath())
+	if err != nil || strings.Contains(string(raw), "web =") {
+		t.Fatalf("environment mode must omit web in TOML: %q, %v", raw, err)
+	}
+	before := string(raw)
+	reg.ResolveOutcome("/proxy web maybe")
+	raw, _ = os.ReadFile(config.ProxyConfigPath())
+	if string(raw) != before {
+		t.Fatal("invalid web command changed proxy settings")
+	}
+	for _, command := range []string{"/proxy url http://127.0.0.1:7897", "/proxy browser on", "/proxy openai on", "/proxy web off", "/proxy url http://127.0.0.1:7898"} {
+		out, err := reg.ResolveOutcome(command)
+		if err != nil || !strings.Contains(out.Message, "Saved") {
+			t.Fatalf("%s = %q, %v", command, out.Message, err)
+		}
+	}
+	cfg, err := config.LoadProxyConfig()
+	if err != nil || cfg.Web == nil || *cfg.Web || !cfg.Browser || !slices.Contains(cfg.Providers, "openai") || cfg.URL != "http://127.0.0.1:7898" {
+		t.Fatalf("routes changed one another: %+v, %v", cfg, err)
+	}
+}
+
+func TestProxyStatusNeverDisplaysProxyCredentialsOrPath(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_PROXY", "http://user:private-password@127.0.0.1:7897/private-token")
+	reg := runtime.NewSlashRegistry()
+	RegisterLiveCommands(reg, &cli.LiveConfig{}, nil)
+	for _, command := range []string{"/proxy", "/proxy web on", "/proxy", "/proxy url http://user:private-password@127.0.0.1:7897", "/proxy url http://127.0.0.1:7897/private-token"} {
+		out, err := reg.ResolveOutcome(command)
+		if err != nil || strings.Contains(out.Message, "private-password") || strings.Contains(out.Message, "private-token") || strings.Contains(out.Message, "user:") {
+			t.Fatalf("%s exposed proxy credentials: %q, %v", command, out.Message, err)
+		}
+	}
+}
+
 func TestProviderSwitchUsesEnvironmentRelayForModelsAndCache(t *testing.T) {
 	t.Setenv("GOLDER_HOME", t.TempDir())
 	t.Setenv("GOLDER_PROXY", "")
