@@ -18,6 +18,37 @@ func TestWorkerLaneClassification(t *testing.T) {
 	}
 }
 
+func TestDefaultWorkerPoolAdmitsTenAndQueuesEleventh(t *testing.T) {
+	if got := cap(workerSlots); got != 10 {
+		t.Fatalf("default worker capacity = %d, want 10", got)
+	}
+	var releases []func()
+	t.Cleanup(func() {
+		for _, release := range releases {
+			release()
+		}
+	})
+	for i := 0; i < 10; i++ {
+		release, err := acquireWorkerSlot(context.Background(), "read")
+		if err != nil {
+			t.Fatalf("worker %d: %v", i+1, err)
+		}
+		releases = append(releases, release)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := acquireWorkerSlot(ctx, "read"); err == nil {
+		t.Fatal("eleventh worker acquired a full pool")
+	}
+	releases[9]()
+	releases = releases[:9]
+	release, err := acquireWorkerSlot(context.Background(), "read")
+	if err != nil {
+		t.Fatalf("released worker slot was not reusable: %v", err)
+	}
+	releases = append(releases, release)
+}
+
 func TestSharedWorkerPoolBlocksWithoutEvicting(t *testing.T) {
 	oldWorker, oldWrite, oldImage := workerSlots, writeSlots, imageSlots
 	workerSlots = make(chan struct{}, 1)

@@ -14,7 +14,7 @@ import (
 // then a shared slot, so a queued patch never holds a shared slot while it waits
 // behind another patch.
 const (
-	workerPoolSize   = 4
+	workerPoolSize   = 10
 	writeWorkerLimit = 1
 	imageWorkerLimit = 1
 )
