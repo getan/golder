@@ -2,11 +2,11 @@ package agenttool
 
 // Cleaning up a browser pane whose socket has died.
 //
-// Browser panes are opened with KeepOpen so a crash or startup failure leaves
-// the diagnostic on screen instead of removing the pane before it can be read.
-// After a long idle period the endpoint can disappear and the pane is left as
-// an empty shell (or kitty-browse's "Browser state unavailable" screen), while
-// discovery keeps reporting the dead socket in `unavailable`.
+// Older managed browser panes were opened with KeepOpen, so a crash or startup
+// failure could leave a diagnostic or empty shell behind. Newly created managed
+// browser panes use daemon-owned close-on-exit instead. This discovery cleanup
+// remains for older panes and never treats an unavailable socket as proof that
+// a running browser has exited.
 //
 // Discovery may close a pane only when it can prove the pane is an empty shell:
 // there is a metadata record with the exact window id, the endpoint is

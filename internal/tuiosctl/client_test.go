@@ -208,6 +208,32 @@ func TestClientNewWindowRetriesWithoutCloseOnExitOnOldDaemon(t *testing.T) {
 	}
 }
 
+func TestClientNewWindowRequiresCloseOnExitForManagedBrowser(t *testing.T) {
+	var calls int
+	sock := fakeDaemon(t, func(verb string, params map[string]any) any {
+		if verb == "new-window" {
+			calls++
+			if params["close_on_exit"] != true {
+				t.Errorf("missing close_on_exit: %v", params)
+			}
+			return &Error{Code: "invalid_params", Message: "verb new-window has no parameter close_on_exit"}
+		}
+		return map[string]any{"type": "ok"}
+	})
+	c, err := Dial(context.Background(), Options{Socket: sock, Session: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.NewWindow(context.Background(), NewWindowParams{CloseOnExit: true, RequireCloseOnExit: true})
+	if err == nil || !strings.Contains(err.Error(), "update the workspace daemon") {
+		t.Fatalf("unsupported daemon: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("created/retried an unprotected pane: %d calls", calls)
+	}
+}
+
 func TestClientContextCancellationInterruptsABlockedRead(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)

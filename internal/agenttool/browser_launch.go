@@ -346,6 +346,16 @@ func browserProfileIsLive(dir, profileName string) bool {
 	return !staleBrowserSocket(meta.Socket)
 }
 
+// browserWindowParams applies only to newly created, managed browser panes.
+// The daemon closes the exact pane when its browser command exits, even if the
+// creating agent or workspace client has already disconnected.
+func browserWindowParams(cwd string, spec paneSpec) tuiosctl.NewWindowParams {
+	return tuiosctl.NewWindowParams{
+		Name: spec.Name, Cwd: cwd, Command: spec.Argv, Focus: false,
+		CloseOnExit: true, RequireCloseOnExit: true,
+	}
+}
+
 // startBrowserPane opens a pane running a browser and adopts the socket it
 // creates. It returns the socket and the pane id.
 func startBrowserPane(ctx context.Context, cwd, name, url string, dial func(context.Context) (*tuiosctl.Client, error)) (string, string, error) {
@@ -363,9 +373,7 @@ func startBrowserPaneWithProfile(ctx context.Context, cwd, name, url, profile st
 		return "", "", err
 	}
 	defer c.Close()
-	res, err := g.launch(ctx, c, tuiosctl.NewWindowParams{
-		Name: spec.Name, Cwd: cwd, Command: spec.Argv, Focus: false, KeepOpen: !g.TaskOwned, CloseOnExit: g.TaskOwned,
-	}, true, true, true)
+	res, err := g.launch(ctx, c, browserWindowParams(cwd, spec), true, true, true)
 	if err != nil {
 		return "", "", fmt.Errorf("start %s: %w", spec.program(), err)
 	}
@@ -474,8 +482,8 @@ func waitAndAdoptBrowserPane(ctx context.Context, c *tuiosctl.Client, cwd string
 	cancel()
 	<-done
 	if err != nil {
-		// keep_open preserved the failure screen. Snapshot it before cleanup;
-		// never describe a process that already exited as still running.
+		// External browsers lack the embedded startup report. Capture their
+		// screen if it is still present; an exited pane may already be gone.
 		if spec.StartupReport == "" {
 			captureCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			if screen, e := c.CapturePane(captureCtx, windowID, "recent", 40, false); e == nil && screen.Content != "" {
@@ -487,14 +495,9 @@ func waitAndAdoptBrowserPane(ctx context.Context, c *tuiosctl.Client, cwd string
 			}
 			stop()
 		}
-		g := controlGuardFrom(ctx)
-		if g == nil || !g.TaskOwned {
-			closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			if e := c.CloseWindow(closeCtx, windowID); e == nil && g != nil {
-				g.release(windowID)
-			}
-			stop()
-		}
+		// A readiness timeout, probe failure or cancellation does not prove
+		// process exit. Leave a still-running pane alone; close-on-exit removes
+		// it if and when its command actually terminates.
 	}
 	return record, err
 }
@@ -576,6 +579,15 @@ func waitForBrowserStartup(ctx context.Context, spec paneSpec, d time.Duration, 
 			return ctx.Err()
 		case e := <-exited:
 			if e.err != nil {
+				var de *tuiosctl.Error
+				if errors.As(e.err, &de) && de.Code == "window_not_found" {
+					if spec.StartupReport != "" {
+						if r, err := browserstartup.Read(spec.StartupReport); err == nil && r.State == "failed" {
+							return errors.New(r.Message())
+						}
+					}
+					return fmt.Errorf("browser pane was removed before startup completed (phase=%s)", lastPhase)
+				}
 				exited = nil
 				continue
 			}

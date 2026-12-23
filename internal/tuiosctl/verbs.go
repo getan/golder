@@ -88,6 +88,9 @@ func (c *Client) GetWindow(ctx context.Context, window string) (Window, error) {
 // NewWindow creates a pane. command is an argv, never a shell string, so a
 // caller cannot smuggle shell syntax through this tool.
 func (c *Client) NewWindow(ctx context.Context, p NewWindowParams) (NewWindowResult, error) {
+	if p.RequireCloseOnExit && !p.CloseOnExit {
+		return NewWindowResult{}, errors.New("require close_on_exit needs close_on_exit enabled")
+	}
 	params := map[string]any{"session": c.opts.Session}
 	if p.Name != "" {
 		params["name"] = p.Name
@@ -117,9 +120,12 @@ func (c *Client) NewWindow(ctx context.Context, p NewWindowParams) (NewWindowRes
 	var out NewWindowResult
 	err := c.CallInto(ctx, "new-window", params, &out)
 	// An older daemon rejects close_on_exit as an unknown parameter even when
-	// true. The pane still exists without it; retry once without the field
+	// true. Unless the caller requires the guarantee, retry without the field
 	// rather than failing the whole creation.
 	if err != nil && p.CloseOnExit && missingParam(err, "close_on_exit") {
+		if p.RequireCloseOnExit {
+			return out, fmt.Errorf("daemon does not support browser pane close_on_exit; update the workspace daemon before opening a browser: %w", err)
+		}
 		delete(params, "close_on_exit")
 		err = c.CallInto(ctx, "new-window", params, &out)
 	}
@@ -180,6 +186,9 @@ type NewWindowParams struct {
 	Focus       bool
 	CloseOnExit bool
 	KeepOpen    bool
+	// RequireCloseOnExit refuses older daemons instead of silently creating a
+	// pane without the requested process-exit cleanup guarantee.
+	RequireCloseOnExit bool
 }
 
 type NewWindowResult struct {

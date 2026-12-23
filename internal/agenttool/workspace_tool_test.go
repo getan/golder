@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/tuiosctl"
 )
 
 // The full-stack preset arranges a backend, a frontend and a browser pane, and
@@ -36,6 +37,48 @@ func TestWorkspacePresetFullStack(t *testing.T) {
 	}
 	if len(specs[2].Socket) > unixSocketPathLimit {
 		t.Errorf("browser socket %q is %d bytes", specs[2].Socket, len(specs[2].Socket))
+	}
+}
+
+func TestWorkspacePresetBrowserRequestsExitCleanup(t *testing.T) {
+	withEmbeddedBrowser(t, selfExecutable(t))
+	root := shortRoot(t)
+	f, socket := startTuiosFake(t)
+	browserParams := make(chan map[string]any, 1)
+	f.answer = func(verb string, params map[string]any) any {
+		switch verb {
+		case "new-window":
+			name, _ := params["name"].(string)
+			if name == "browser" {
+				browserParams <- params
+			}
+			return map[string]any{"type": "window_created", "window_id": name + "-id"}
+		case "wait-for":
+			return &tuiosctl.Error{Code: "window_not_found", Message: "pane already exited"}
+		default:
+			return map[string]any{"type": "ok"}
+		}
+	}
+	tool := NewWorkspaceTool(root, true)
+	trustFakeControl(tool.Control)
+	t.Cleanup(func() { tool.Control.release("browser-id") })
+	tool.newClient = func(ctx context.Context) (*tuiosctl.Client, error) {
+		return tuiosctl.Dial(ctx, tuiosctl.Options{Socket: socket, Session: "work", PaneID: "w1"})
+	}
+	result, err := tool.create(context.Background(), workspaceArgs{Preset: PresetReview})
+	if err != nil || result.IsError {
+		t.Fatalf("workspace create failed: result=%+v err=%v", result, err)
+	}
+	select {
+	case params := <-browserParams:
+		if params["close_on_exit"] != true || params["keep_open"] != nil {
+			t.Fatalf("workspace browser options = %v", params)
+		}
+	default:
+		t.Fatal("workspace did not create a browser pane")
+	}
+	if f.seen("close-window") {
+		t.Fatal("startup did not prove a live pane should be force-closed")
 	}
 }
 

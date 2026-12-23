@@ -78,6 +78,15 @@ still uses an owner-marked temporary tree, but it is not Golder's default.
 
 ## TUI pane shutdown and exited-pane recovery
 
+New managed browser panes use the workspace daemon's `close_on_exit`: when the
+pane's browser command exits, the daemon removes that exact pane, including when
+the agent or workspace client is no longer attached. This does not close a live
+pane just because its socket is missing or a probe times out, and it does not
+prove that shared Chromium or its profile has exited. It applies to new panes
+created through the browser tool or workspace presets, not existing panes or
+adopted/user-owned panes. An older daemon without `close_on_exit` is refused
+with an update message rather than silently creating an orphan-prone pane.
+
 For a browser pane newly created for a task, call `tuios close` with its recorded
 full pane ID first. It requests graceful browser shutdown, waits for process
 exit, and removes the pane. Do not send `browser quit` first; inspect the close
@@ -114,11 +123,14 @@ and stopped/cleared once the about:blank anchor connects to CDP, before the
 first user-page navigation. Normal page, console and keyboard traffic is not a
 startup log.
 
-The parent watches both startup status and the actual pane-exit event. It
-preserves failed-pane output until diagnosis, then closes the failed owned
-pane. Errors distinguish missing executables, runtime permission failures,
-browser crashes, and terminal/renderer initialization. A readiness timeout is
-not presented as proof that Chromium is missing or still running.
+The parent watches both startup status and the actual pane-exit event. Embedded
+browser startup failures are reported through the startup report even if the
+pane has already exited and disappeared. For external browsers, pane output is
+captured when still available, but an already-exited pane may be gone before it
+can be captured. A readiness timeout, cancellation or probe failure does not
+prove the process exited, so Golder does not forcibly close the live pane; the
+daemon removes it if its command later exits. A timeout is not presented as
+proof that Chromium is missing or still running.
 
 CDP readiness, terminal initialization and rendering are different milestones.
 The follow-up comparison on this development Mac used fresh profiles and

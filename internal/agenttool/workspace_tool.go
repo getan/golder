@@ -227,10 +227,11 @@ func (t *WorkspaceTool) create(ctx context.Context, a workspaceArgs) (agentcore.
 	defer c.Close()
 	started := make([]workspacePane, 0, len(specs))
 	for _, spec := range specs {
-		keepOpen := spec.Kind == "browser" && !t.Control.TaskOwned
-		res, err := t.Control.launch(ctx, c, tuiosctl.NewWindowParams{
-			Name: spec.Name, Cwd: t.cwd, Command: spec.Argv, Focus: false, CloseOnExit: !keepOpen, KeepOpen: keepOpen,
-		}, a.Preset == PresetFullStack || spec.Kind == "browser" || a.Network == "on", spec.Kind == "browser", true)
+		params := tuiosctl.NewWindowParams{Name: spec.Name, Cwd: t.cwd, Command: spec.Argv, Focus: false, CloseOnExit: true}
+		if spec.Kind == "browser" {
+			params = browserWindowParams(t.cwd, spec)
+		}
+		res, err := t.Control.launch(ctx, c, params, a.Preset == PresetFullStack || spec.Kind == "browser" || a.Network == "on", spec.Kind == "browser", true)
 		if err != nil {
 			return workspaceError(fmt.Errorf("start pane %q: %w", spec.Name, err)), nil
 		}
