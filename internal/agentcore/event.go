@@ -146,6 +146,8 @@ type SubAgentProgressEvent struct {
 	Activity string
 	// Tokens is the estimated sub-agent output token count (0 = unknown).
 	Tokens int
+	// Usage is cumulative provider-reported usage for this child run.
+	Usage TokenTotals
 }
 
 // ProviderNoticeEvent is a non-terminal provider-layer progress note surfaced

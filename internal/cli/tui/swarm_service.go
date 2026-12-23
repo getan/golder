@@ -384,7 +384,7 @@ func (s *runSession) attachSwarm(c *swarmController) error {
 	if !ok {
 		return errors.New("swarm tool is unavailable")
 	}
-	s.swarm = c
+	s.swarm, s.swarmMode = c, true
 	c.mu.Lock()
 	c.perms = s.perms
 	c.mu.Unlock()
@@ -414,7 +414,11 @@ func (s *runSession) closeSwarm() {
 		}
 	}
 	_ = s.swarm.Close()
-	s.swarm = nil
+	s.swarm, s.swarmMode = nil, false
+	if s.agentCtx != nil && s.reg != nil {
+		s.agentCtx.SystemPrompt = strings.TrimSuffix(s.agentCtx.SystemPrompt, swarmRoutingGuide)
+		s.agentCtx.Tools = s.reg.List()
+	}
 }
 
 var _ agenttool.SwarmHandler = (*swarmController)(nil)

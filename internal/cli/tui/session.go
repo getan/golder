@@ -208,6 +208,7 @@ type runSession struct {
 	remote *remoteSession
 	// swarm is owned by this conversation and detached when the session changes.
 	swarm           *swarmController
+	swarmMode       bool
 	swarmLifeCancel context.CancelFunc
 
 	// perms is the live approval mode shared with the tool set; notes is the
@@ -643,6 +644,9 @@ func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
 	// TUI's answer channels, the PreToolUse/PostToolUse/Stop hook seams (a nil
 	// dispatcher is a no-op, FR-18), and the chain a spawned sub-agent inherits.
 	s.sessionGates(s.remote).Install(&cfg, s.dispatcher, s.hookDeps)
+	if s.swarm != nil && s.swarmMode {
+		installSwarmRouting(&cfg)
+	}
 	// Due session-local reminders ride the follow-up seam (issue #565); a nil
 	// scheduler (no schedule_* tools) leaves the seam unwired.
 	if s.schedule != nil {

@@ -118,8 +118,10 @@ func newSlashRegistry(opts Options, live *cli.LiveConfig) *runtime.SlashRegistry
 		Action: func(string) string { return "Use /bg to view background shells and scheduled reminders." },
 	})
 	reg.AddBuiltin(runtime.SlashCommand{
-		Name: "swarm", Description: "open this session's parallel workers", Category: runtime.CategorySession,
-		Action: func(string) string { return "Use /swarm to view this session's parallel workers." },
+		Name: "swarm", Description: "view workers or switch delegation mode", Category: runtime.CategorySession,
+		Action: func(string) string {
+			return "Use /swarm to view workers; /swarm on or /swarm off switches delegation mode without stopping workers."
+		},
 	})
 	registerUpdateCommand(reg)
 	return reg

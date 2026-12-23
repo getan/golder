@@ -27,6 +27,9 @@ type swarmPanel struct {
 type swarmReviewConfirmation struct {
 	taskID, instance, verdict string
 	attempt                   int
+	updatedAt                 time.Time
+	worker, goal, evidence    string
+	files, tests              string
 }
 
 type swarmOpenedMsg struct {
@@ -114,9 +117,36 @@ func (m Model) finishSwarmOpen(msg swarmOpenedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.swarm = swarmPanel{}
-	m.transcript.addSystem("Swarm enabled for this conversation. Use /swarm or F7 to inspect workers; closing the view does not stop them.")
+	m.transcript.addSystem("Swarm enabled: delegated work uses workers, including read-only work. F7 inspects workers; F6 reviews results. Use /swarm off for subagents; workers keep running.")
 	m.relayout()
 	return m, refreshSwarm(msg.controller, true, false)
+}
+
+// Switching routing never closes the controller or stops existing workers.
+// Changing it while a run is active would mutate its advertised tool catalog.
+func (m Model) setSwarmMode(enabled bool) (tea.Model, tea.Cmd) {
+	m.input.Clear()
+	m.menu.close()
+	if m.session == nil || m.session.swarm == nil {
+		m.transcript.addSystem("Open /swarm before switching its delegation mode.")
+		return m, nil
+	}
+	if m.running {
+		m.transcript.addSystem("Switch Swarm delegation mode after the current turn settles.")
+		return m, nil
+	}
+	m.session.swarmMode = enabled
+	if !enabled && m.session.agentCtx != nil && m.session.reg != nil {
+		m.session.agentCtx.SystemPrompt = strings.TrimSuffix(m.session.agentCtx.SystemPrompt, swarmRoutingGuide)
+		m.session.agentCtx.Tools = m.session.reg.List()
+	}
+	if enabled {
+		m.transcript.addSystem("Swarm delegation mode on: delegated work uses workers, including read-only work.")
+	} else {
+		m.transcript.addSystem("Swarm delegation mode off: task subagents are available; existing workers continue running and remain visible with F7.")
+	}
+	m.relayout()
+	return m, nil
 }
 
 func refreshSwarm(c *swarmController, scan, delay bool) tea.Cmd {
@@ -230,10 +260,10 @@ func (p swarmPanel) selectedIndex() int {
 }
 
 func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
-	if !m.swarm.open || m.session == nil || m.session.swarm == nil {
+	if m.session == nil || m.session.swarm == nil {
 		return false, nil
 	}
-	if key == "ctrl+c" {
+	if key == "ctrl+c" && m.swarm.open {
 		m.swarm.open = false
 		if !m.swarm.reviewing {
 			m.swarm.confirmation = nil
@@ -244,9 +274,19 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		return true, nil
 	}
 	if confirmation := m.swarm.confirmation; confirmation != nil {
+		if (key == "a" || key == "x" || key == "y") && (m.width > 0 && m.width < 40 || m.height > 0 && m.height < 16) {
+			return true, nil
+		}
 		switch key {
+		case "a", "x":
+			if !m.swarm.reviewing && confirmation.verdict == "" {
+				confirmation.verdict = "approve"
+				if key == "x" {
+					confirmation.verdict = "reject"
+				}
+			}
 		case "y":
-			if m.swarm.reviewing {
+			if m.swarm.reviewing || confirmation.verdict == "" {
 				return true, nil
 			}
 			m.swarm.reviewing = true
@@ -254,15 +294,19 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 			return true, func() tea.Msg {
 				ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 				defer cancel()
-				_, err := c.core.ReviewTask(ctx, req.taskID, manager.ReviewRequest{Verdict: req.verdict, Attempt: req.attempt, WorkerInstance: req.instance})
+				_, err := c.core.ReviewTask(ctx, req.taskID, manager.ReviewRequest{Verdict: req.verdict, Attempt: req.attempt, WorkerInstance: req.instance, ExpectedUpdatedAt: req.updatedAt})
 				return swarmReviewedMsg{controller: c, taskID: req.taskID, err: err}
 			}
-		case "esc", "n":
+		case "esc", "n", "ctrl+c":
 			if !m.swarm.reviewing {
 				m.swarm.confirmation = nil
 			}
+			m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
 		}
 		return true, nil
+	}
+	if !m.swarm.open {
+		return false, nil
 	}
 	switch key {
 	case "esc", "q", "f7":
@@ -282,10 +326,6 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case "a", "x":
-		if m.width > 0 && m.width < 40 || m.height > 0 && m.height < 3 {
-			m.swarm.issue = "Enlarge the terminal before confirming a review."
-			return true, nil
-		}
 		idx := m.swarm.selectedIndex()
 		if idx < 0 || m.swarm.view.Workers[idx].TaskStatus != manager.TaskReview {
 			m.swarm.issue = "Select a task awaiting review first."
@@ -296,11 +336,122 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		if key == "x" {
 			verdict = "reject"
 		}
-		m.swarm.confirmation = &swarmReviewConfirmation{taskID: worker.TaskID, instance: worker.Instance, attempt: worker.Attempt, verdict: verdict}
+		m.beginSwarmReview(worker, verdict)
 		return true, nil
 	default:
 		return true, nil
 	}
+}
+
+// beginSwarmReview captures the exact evidence and task revision the person
+// sees. ReviewTask rechecks the revision under its lock before applying it.
+func (m *Model) beginSwarmReview(worker manager.WorkerView, verdict string) {
+	if m.width > 0 && m.width < 40 || m.height > 0 && m.height < 16 {
+		m.swarm.issue = "Enlarge the terminal before reviewing a result."
+		if !m.swarm.open {
+			m.transcript.addSystem(m.swarm.issue)
+		}
+		return
+	}
+	task, ok := m.session.swarm.core.Task(worker.TaskID)
+	if !ok || task.Status != manager.TaskReview || task.Attempt != worker.Attempt {
+		m.swarm.issue = "The task changed; refresh and inspect it again."
+		return
+	}
+	r := &swarmReviewConfirmation{taskID: task.ID, instance: task.WorkerInstance, attempt: task.Attempt,
+		updatedAt: task.UpdatedAt, verdict: verdict, worker: worker.Name, goal: task.Goal,
+		tests: task.Progress.Tests}
+	for i := len(task.Evidence) - 1; i >= 0; i-- {
+		if task.Evidence[i].Redacted && task.Evidence[i].Summary != "" {
+			r.evidence = task.Evidence[i].Summary
+			break
+		}
+	}
+	if r.evidence == "" {
+		r.evidence = "No redacted evidence supplied."
+	}
+	if len(task.Progress.FilesChanged) > 0 {
+		names := make([]string, 0, len(task.Progress.FilesChanged))
+		for _, file := range task.Progress.FilesChanged {
+			names = append(names, manager.Brief(file.Path, 100))
+		}
+		r.files = strings.Join(names, ", ")
+	}
+	m.swarm.confirmation = r
+}
+
+func (m *Model) openNextSwarmReview() {
+	for _, worker := range m.swarm.view.Workers {
+		if worker.TaskStatus == manager.TaskReview {
+			m.beginSwarmReview(worker, "")
+			return
+		}
+	}
+	m.swarm.issue = "No worker result is awaiting review."
+}
+
+// swarmReviewView shares the main approval slot, while keeping task verdicts
+// distinct from tool-capability grants. Only redacted worker evidence is shown.
+func (m Model) swarmReviewView(width int) string {
+	r := m.swarm.confirmation
+	if r == nil {
+		return ""
+	}
+	if width <= 0 {
+		width = 80
+	}
+	if width < 40 || m.height > 0 && m.height < 16 {
+		return m.theme.Warn.Render(ansi.Truncate("  Enlarge the terminal to review; Esc cancels.", width, "…"))
+	}
+	lines := []string{
+		"  Review worker result · " + manager.Brief(r.worker, 48),
+		fmt.Sprintf("  Task %s · attempt %d · instance %s", manager.Brief(r.taskID, 45), r.attempt, manager.Brief(r.instance, 32)),
+	}
+	lines = append(lines, swarmReviewField("Goal", r.goal, width)...)
+	lines = append(lines, swarmReviewField("Evidence", r.evidence, width)...)
+	if r.files != "" {
+		lines = append(lines, "  Files · "+manager.Brief(r.files, 180))
+	}
+	if r.tests != "" {
+		lines = append(lines, "  Tests · "+manager.Brief(r.tests, 120))
+	}
+	lines = append(lines, "  Task verdict only; this does not grant tool permissions.")
+	switch {
+	case m.swarm.reviewing:
+		lines = append(lines, "  Recording review…")
+	case r.verdict == "":
+		lines = append(lines, "  [a] Approve result  [x] Reject result  [Esc] Later")
+	default:
+		lines = append(lines, "  Confirm "+r.verdict+"? [y/n]")
+	}
+	for i := range lines {
+		line := ansi.Truncate(lines[i], width, "…")
+		if i == 0 || i == len(lines)-1 {
+			lines[i] = m.theme.Accent.Render(line)
+		} else {
+			lines[i] = m.theme.System.Render(line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func swarmReviewField(label, value string, width int) []string {
+	prefix := "  " + label + " · "
+	available := max(1, width-ansi.StringWidth(prefix))
+	wrapped := wrapToWidth(manager.Brief(value, 300), available)
+	if len(wrapped) > 2 {
+		wrapped = wrapped[:2]
+		wrapped[1] = ansi.Truncate(wrapped[1], max(0, available-1), "") + "…"
+	}
+	lines := make([]string, 0, len(wrapped))
+	for i, line := range wrapped {
+		if i == 0 {
+			lines = append(lines, prefix+line)
+		} else {
+			lines = append(lines, strings.Repeat(" ", ansi.StringWidth(prefix))+line)
+		}
+	}
+	return lines
 }
 
 func (m Model) finishSwarmReview(msg swarmReviewedMsg) (tea.Model, tea.Cmd) {
@@ -314,31 +465,37 @@ func (m Model) finishSwarmReview(msg swarmReviewedMsg) (tea.Model, tea.Cmd) {
 		m.swarm.issue = "Review recorded for " + manager.Brief(msg.taskID, 60)
 		m.swarm.view = msg.controller.core.View(time.Now())
 	}
+	m.transcript.addSystem(m.swarm.issue)
 	m.relayout()
 	return m, nil
 }
 
 func (m Model) swarmLines(width int) []string {
-	if m.session == nil || m.session.swarm == nil {
+	if m.session == nil || m.session.swarm == nil || m.swarm.confirmation != nil {
 		return nil
 	}
 	workers := m.swarm.view.Workers
-	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers", len(workers))) + m.theme.System.Render("  F7 or /swarm to inspect")}
+	pending := 0
+	for _, worker := range workers {
+		if worker.TaskStatus == manager.TaskReview {
+			pending++
+		}
+	}
+	hint := "  F7 inspect"
+	if pending > 0 {
+		hint = fmt.Sprintf("  F6 review (%d) · F7 inspect", pending)
+	}
+	mode := ""
+	if !m.session.swarmMode {
+		mode = " · monitor only"
+	}
+	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers%s", len(workers), mode)) + m.theme.System.Render(hint)}
 	count := min(3, len(workers))
 	if m.height > 0 && m.height < 12 {
 		count = 0
 	}
 	for _, worker := range workers[:count] {
-		activity := worker.Step
-		if worker.ProviderState == manager.ProviderNotReady {
-			activity = "provider not ready: " + worker.ProviderIssue
-		} else if worker.Reason != "" {
-			activity = worker.Reason
-		}
-		line := fmt.Sprintf("    %s · %s", manager.Brief(worker.Name, 32), worker.Status)
-		if activity != "" {
-			line += " · " + manager.Brief(activity, 100)
-		}
+		line := fmt.Sprintf("    %s · %s", manager.Brief(worker.Name, 32), swarmWorkerState(worker))
 		lines = append(lines, m.theme.System.Render(line))
 	}
 	if len(workers) > count && count != 0 {
@@ -350,23 +507,38 @@ func (m Model) swarmLines(width int) []string {
 	return lines
 }
 
+// Both the main strip and the tree use this projection. An old progress step
+// is never described as current activity after an attempt has settled.
+func swarmWorkerState(worker manager.WorkerView) string {
+	state := string(worker.Status)
+	if worker.TaskStatus != "" {
+		state = string(worker.TaskStatus)
+		if worker.Status == manager.WorkerUnknown || worker.Status == manager.WorkerStopped || worker.Status == manager.WorkerFailed || worker.Status == manager.WorkerDestroyed {
+			state += " · worker " + string(worker.Status)
+		}
+	}
+	if worker.ProviderState == manager.ProviderNotReady {
+		state += " · provider not ready"
+	} else if worker.Reason != "" {
+		state += " · " + manager.Brief(worker.Reason, 80)
+	} else if (worker.TaskStatus == manager.TaskRunning || worker.TaskStatus == manager.TaskDispatching) && worker.Step != "" {
+		state += " · " + manager.Brief(worker.Step, 80)
+	}
+	return state
+}
+
 func (m Model) swarmView() string {
 	width := m.width
 	if width <= 0 {
 		width = 80
 	}
-	if confirmation := m.swarm.confirmation; confirmation != nil {
-		if m.swarm.reviewing {
-			return m.theme.Warn.Render("Recording review…")
-		}
-		target := fmt.Sprintf("Task %s · attempt %d", manager.Brief(confirmation.taskID, 48), confirmation.attempt)
-		decision := fmt.Sprintf("Confirm %s? [y/n]", confirmation.verdict)
-		return m.theme.Warn.Render(ansi.Truncate(target, width, "…")) + "\n" + m.theme.Warn.Render(ansi.Truncate(decision, width, "…"))
+	if m.swarm.confirmation != nil {
+		return m.swarmReviewView(width)
 	}
 	lines := []string{
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
 		m.theme.System.Render("  Esc/Ctrl+C/F7 closes · ↑/↓ selects · a approves · x rejects"),
-		"",
+		m.theme.System.Render("  Worker tokens · " + delegatedTokenUsage(m.swarm.view.TotalUsage) + " · provider reported, all recorded attempts"),
 		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
 	if len(m.swarm.view.Workers) == 0 {
@@ -377,9 +549,9 @@ func (m Model) swarmView() string {
 		if worker.ID == m.swarm.selected {
 			marker = "› ├─"
 		}
-		label := fmt.Sprintf("%s %s  ·  %s", marker, manager.Brief(worker.Name, 40), worker.Status)
-		if worker.TaskStatus != "" {
-			label += " / " + string(worker.TaskStatus)
+		label := fmt.Sprintf("%s %s  ·  %s", marker, manager.Brief(worker.Name, 40), swarmWorkerState(worker))
+		if worker.TotalUsage.Responses > 0 {
+			label += " · " + delegatedTokenUsage(worker.TotalUsage)
 		}
 		lines = append(lines, m.theme.ManagerWorker.Render(label))
 	}
@@ -387,8 +559,16 @@ func (m Model) swarmView() string {
 		worker := m.swarm.view.Workers[idx]
 		lines = append(lines, "", m.theme.Accent.Render("  Worker · "+manager.Brief(worker.Name, 40)))
 		route := strings.Trim(strings.Join([]string{worker.Provider, worker.Model}, " / "), " / ")
+		usage := delegatedTokenUsage(worker.TotalUsage) + " (all recorded attempts)"
+		if worker.TotalUsage.Responses > 0 && (worker.TotalUsage.CacheReadTokens > 0 || worker.TotalUsage.CacheWriteTokens > 0) {
+			usage += fmt.Sprintf(" · cache read %s / write %s", compactTokenCount(worker.TotalUsage.CacheReadTokens), compactTokenCount(worker.TotalUsage.CacheWriteTokens))
+		}
+		contextUsage := ""
+		if worker.Usage.ContextWindow > 0 {
+			contextUsage = fmt.Sprintf("~%s / %s", compactTokenCount(worker.Usage.ContextTokens), compactTokenCount(worker.Usage.ContextWindow))
+		}
 		for _, item := range []struct{ label, value string }{
-			{"Task", worker.Goal}, {"Route", route}, {"Activity", worker.Step}, {"Last tool", worker.LastTool},
+			{"Task", worker.Goal}, {"Route", route}, {"Tokens", usage}, {"Context estimate", contextUsage}, {"Last activity", worker.Step}, {"Last tool", worker.LastTool},
 			{"Latest output", worker.OutputTail}, {"Blocked", worker.Reason},
 			{"Provider issue", worker.ProviderIssue}, {"Question", worker.Question},
 		} {

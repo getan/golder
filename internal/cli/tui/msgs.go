@@ -109,6 +109,7 @@ type subagentProgressMsg struct {
 	desc     string
 	activity string
 	tokens   int
+	usage    agentcore.TokenTotals
 }
 
 // telemetryMsg carries the run's end-of-run telemetry summary.

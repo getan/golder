@@ -685,20 +685,33 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 	case agentcore.MessageEndEvent:
 		// Publish completed answer text only: scanning incomplete deltas can
 		// expose a credential prefix before the full secret can be recognized.
-		if redact.Default() == nil {
-			return
-		}
 		var text string
+		var usage *agentcore.Usage
+		assistant := false
 		switch message := e.Message.(type) {
 		case agentcore.AssistantMessage:
 			text = agentcore.ContentToText(message.Content)
+			usage = message.Usage
+			assistant = true
 		case *agentcore.AssistantMessage:
-			text = agentcore.ContentToText(message.Content)
+			if message != nil {
+				text = agentcore.ContentToText(message.Content)
+				usage = message.Usage
+				assistant = true
+			}
 		}
-		if strings.TrimSpace(text) == "" {
+		if assistant {
+			w.mu.Lock()
+			progress.Usage = w.progress.Usage
+			w.mu.Unlock()
+			progress.Usage.Record(usage)
+		}
+		if redact.Default() != nil && strings.TrimSpace(text) != "" {
+			progress.OutputTail = workerText(text, 600)
+		}
+		if progress.OutputTail == "" && !assistant {
 			return
 		}
-		progress.OutputTail = workerText(text, 600)
 	case agentcore.ToolExecutionEndEvent:
 		if e.ToolName != "apply_patch" || e.IsError || redact.Default() == nil {
 			return
@@ -728,6 +741,8 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 		}
 	case agentcore.ContextUsageEvent:
 		progress.Tokens = e.Tokens
+		progress.Usage.ContextTokens = e.Tokens
+		progress.Usage.ContextWindow = e.Window
 	default:
 		return
 	}

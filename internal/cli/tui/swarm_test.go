@@ -341,18 +341,24 @@ func TestSwarmViewOpensInCurrentSessionAndRequiresReviewConfirmation(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(s.closeSwarm)
+	if _, err := c.CallSwarm(t.Context(), json.RawMessage(`{"action":"spawn","name":"reviewer","goal":"inspect"}`)); err != nil {
+		t.Fatal(err)
+	}
+	task := c.core.Tasks()[0]
+	task, err := c.core.SubmitReview(t.Context(), task.ID, task.Attempt, task.WorkerInstance)
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := NewModel(Options{})
 	m.session, m.width, m.height = s, 80, 24
-	m.swarm = swarmPanel{open: true, selected: "w", view: manager.WorkspaceView{Workers: []manager.WorkerView{{
-		ID: "w", Name: "reviewer", TaskID: "task-1", Instance: "instance-1", Attempt: 3, TaskStatus: manager.TaskReview,
-	}}}}
+	m.swarm = swarmPanel{open: true, selected: "reviewer", view: c.core.View(time.Now())}
 	if got := m.swarmView(); !strings.Contains(got, "Coordinator") || !strings.Contains(got, "reviewer") {
 		t.Fatalf("swarm view = %q", got)
 	}
 	if handled, cmd := m.swarmKey("a"); !handled || cmd != nil || m.swarm.confirmation == nil {
 		t.Fatal("review did not request confirmation")
 	}
-	if got := m.swarmView(); !strings.Contains(got, "task-1") || !strings.Contains(got, "attempt 3") {
+	if got := m.swarmView(); !strings.Contains(got, task.ID) || !strings.Contains(got, "attempt 1") {
 		t.Fatalf("confirmation lacks exact target: %q", got)
 	}
 	m.swarmKey("n")

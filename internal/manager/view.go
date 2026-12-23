@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/getan/golder/internal/agentcore"
 )
 
 type WorkerView struct {
@@ -29,11 +31,14 @@ type WorkerView struct {
 	Step, LastTool, OutputTail, Tests, Reason, Verdict, Question string
 	QuestionID, Recommendation                                   string
 	Attempt, Files, Tokens                                       int
+	Usage                                                        agentcore.TokenTotals
+	TotalUsage                                                   agentcore.TokenTotals
 }
 
 type WorkspaceView struct {
-	Workers   []WorkerView
-	Attention []string
+	Workers    []WorkerView
+	Attention  []string
+	TotalUsage agentcore.TokenTotals
 }
 
 type ApprovalView struct {
@@ -59,9 +64,16 @@ func (m *Manager) View(now time.Time) WorkspaceView {
 func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 	view := WorkspaceView{Workers: make([]WorkerView, 0, len(workers)), Attention: []string{}}
 	byWorker := make(map[string]Task)
+	usageByWorker := make(map[string]agentcore.TokenTotals)
 	for _, task := range tasks {
+		for workerID, usage := range task.UsageByWorker {
+			total := usageByWorker[workerID]
+			total.AddSnapshotDelta(agentcore.TokenTotals{}, usage)
+			usageByWorker[workerID] = total
+			view.TotalUsage.AddSnapshotDelta(agentcore.TokenTotals{}, usage)
+		}
 		old, ok := byWorker[task.Assignee]
-		if !ok || taskPriority(task.Status) < taskPriority(old.Status) || taskPriority(task.Status) == taskPriority(old.Status) && (task.UpdatedAt.After(old.UpdatedAt) || task.UpdatedAt.Equal(old.UpdatedAt) && task.ID < old.ID) {
+		if !ok || workerTaskPriority(task.Status) < workerTaskPriority(old.Status) || workerTaskPriority(task.Status) == workerTaskPriority(old.Status) && (task.UpdatedAt.After(old.UpdatedAt) || task.UpdatedAt.Equal(old.UpdatedAt) && task.ID < old.ID) {
 			byWorker[task.Assignee] = task
 		}
 	}
@@ -79,6 +91,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 			Project: worker.Project, Provider: worker.Provider, Model: worker.Model, Template: worker.Template, Capabilities: slices.Clone(worker.Capabilities),
 			Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
 		row.WorkerReason, row.LastError = worker.Reason, Brief(worker.LastError, 160)
+		row.TotalUsage = usageByWorker[worker.ID]
 		row.ProviderState, row.ProviderIssue = worker.ProviderState, Brief(worker.ProviderIssue, 160)
 		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
 			row.Status = WorkerUnknown
@@ -94,6 +107,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
 			row.OutputTail = Brief(task.Progress.OutputTail, 300)
 			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
+			row.Usage = task.Progress.Usage
 			row.Reason, row.Verdict = Brief(task.BlockedReason, 80), task.Review.Verdict
 			if task.RecommendedAttempt != 0 && task.RecommendedAttempt == task.Attempt && task.RecommendedState == TaskStateKey(task) {
 				row.Recommendation = Brief(task.Recommendation, 240)
@@ -111,6 +125,18 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		return cmp.Or(cmp.Compare(taskPriority(a.TaskStatus), taskPriority(b.TaskStatus)), cmp.Compare(a.Workspace, b.Workspace), cmp.Compare(a.ID, b.ID))
 	})
 	return view
+}
+
+// A live attempt or pending review takes precedence over historical failures
+// for the same worker; global attention still includes those failures.
+func workerTaskPriority(status TaskStatus) int {
+	if status == TaskDispatching || status == TaskRunning {
+		return -2
+	}
+	if status == TaskReview {
+		return -1
+	}
+	return taskPriority(status)
 }
 
 func taskPriority(status TaskStatus) int {

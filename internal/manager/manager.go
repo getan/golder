@@ -754,6 +754,7 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	task.Assignee = workerID
 	task.Attempt++
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
+	task.Progress = TaskProgress{}
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.PathGrants = m.PathGrants(workerID)
@@ -809,6 +810,7 @@ func (m *Manager) Progress(ctx context.Context, req ProgressRequest) (Task, erro
 	// Merge instead of replace: a worker emits one aspect per event (step,
 	// last tool, context tokens), and replacing would erase the others on every
 	// context-usage tick.
+	task.accumulateUsage(req.Progress.Usage)
 	task.Progress.Merge(req.Progress)
 	if req.RunID != "" {
 		task.RunID = req.RunID
@@ -876,6 +878,9 @@ func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest
 	}
 	if req.WorkerInstance != "" && req.WorkerInstance != task.WorkerInstance {
 		return Task{}, errors.New("manager: stale review worker instance")
+	}
+	if !req.ExpectedUpdatedAt.IsZero() && !req.ExpectedUpdatedAt.Equal(task.UpdatedAt) {
+		return Task{}, errors.New("manager: task changed since review was opened; inspect it again")
 	}
 	if req.Verdict != "approve" && req.Verdict != "needs_changes" && req.Verdict != "reject" {
 		return Task{}, fmt.Errorf("manager: invalid review verdict %q", req.Verdict)

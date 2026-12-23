@@ -1584,6 +1584,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !m.approval.active && !m.pendingTrust && !m.privateOperation() {
 			if handled, cmd := m.swarmKey(msg.String()); handled {
+				m.relayout()
 				return m, cmd
 			}
 		}
@@ -1803,6 +1804,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// activity/tokens. update adds the row if it is missing so a late/out-of-order
 		// progress (arriving before the task's start) is still shown (SPEC 5.4).
 		m.subagents.update(msg.id, msg.desc, msg.activity, msg.tokens, time.Now())
+		if row := m.subagents.byID[msg.id]; row != nil {
+			row.usage = msg.usage
+		}
 		m.relayout() // a first-seen id adds a row; keep the transcript sized to it
 		return m, m.pumpNext()
 
@@ -1832,6 +1836,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if card != nil {
 			wasSkill := card.skillName != ""
+			if row := m.subagents.byID[msg.id]; row != nil {
+				card.subagentUsage = row.usage
+			}
 			card.complete(msg.ok, msg.result, msg.details)
 			if !known {
 				m.transcript.announceToolCard(card)
@@ -2270,6 +2277,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if !m.approval.active && m.background.open {
 		return m.backgroundKey(msg)
+	}
+	if !m.approval.active && !m.pendingTrust && msg.String() == "f6" && m.session != nil && m.session.swarm != nil &&
+		!m.resume.pending && m.histSearch == nil && m.pasteEdit == nil && !m.menu.active && !m.fileMenu.active && !m.privateOperation() {
+		m.openNextSwarmReview()
+		m.relayout()
+		return m, nil
 	}
 	if !m.approval.active && !m.pendingTrust && msg.String() == "f7" && m.session != nil && m.session.swarm != nil &&
 		!m.resume.pending && m.histSearch == nil && m.pasteEdit == nil && !m.menu.active && !m.fileMenu.active && !m.privateOperation() {
@@ -2967,6 +2980,9 @@ func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 	}
 	if line == "/swarm" {
 		return m.openSwarm()
+	}
+	if line == "/swarm on" || line == "/swarm off" {
+		return m.setSwarmMode(line == "/swarm on")
 	}
 	if line == "/bg" {
 		if m.height > 0 && m.height < 8 {
@@ -4774,6 +4790,10 @@ func (m Model) renderContent() (string, int) {
 		b.WriteString(dialog)
 		b.WriteByte('\n')
 		inputRow += countRows(dialog)
+	} else if dialog := m.swarmReviewView(width); dialog != "" {
+		b.WriteString(dialog)
+		b.WriteByte('\n')
+		inputRow += countRows(dialog)
 	} else if menu := m.fileMenu.view(width); menu != "" {
 		// The @ file picker and the slash menu share the overlay slot. They are
 		// mutually exclusive in practice (an @token only appears in prompt text,
@@ -5120,6 +5140,11 @@ func (m *Model) relayout() {
 	// Match renderContent's mutually exclusive overlay slot. A hidden menu
 	// must not reserve rows behind an approval dialog.
 	overlayRows := m.approvalRowsHeight()
+	if overlayRows == 0 {
+		if dialog := m.swarmReviewView(m.width); dialog != "" {
+			overlayRows = strings.Count(dialog, "\n") + 1
+		}
+	}
 	if overlayRows == 0 {
 		overlayRows = m.fileMenu.rows(m.width)
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/getan/golder/internal/agentcore"
 )
 
 // This file renders the multi-line sub-agent status panel (SPEC 4.4, US-006): a
@@ -40,6 +41,7 @@ type subagentRow struct {
 	desc     string
 	activity string
 	tokens   int
+	usage    agentcore.TokenTotals
 	start    time.Time
 	output   string
 }
@@ -394,8 +396,10 @@ func (r subagentRow) render(theme Theme, now time.Time, selected bool) string {
 	fmt.Fprintf(&head, " %s", r.activity)
 
 	stats := formatElapsed(now.Sub(r.start))
-	if r.tokens > 0 {
-		stats += " · ↓" + humanizeInt(r.tokens)
+	if r.usage.Responses > 0 {
+		stats += " · " + delegatedTokenUsage(r.usage)
+	} else if r.tokens > 0 {
+		stats += " · ~↓" + humanizeInt(r.tokens)
 	}
 
 	headStyle := theme.Spinner

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -88,8 +89,9 @@ type toolCard struct {
 	// empty when the tool reported neither. "Was this isolated" is a question a
 	// reader has about every command in a transcript, and answering it per card
 	// costs one word (see envelopeMarker).
-	envelope  string
-	skillName string
+	envelope      string
+	skillName     string
+	subagentUsage agentcore.TokenTotals
 
 	// revision invalidates the per-card render cache after any visible
 	// mutation. state and expanded are also part of the cache key because
@@ -342,6 +344,9 @@ func (c *toolCard) renderWith(theme Theme, width int, expanded bool) string {
 
 func (c *toolCard) renderUncached(theme Theme, width int, expanded bool) string {
 	out := c.renderHeadline(theme, width)
+	if c.subagentUsage.Responses > 0 {
+		out += "\n" + theme.System.Render(TruncateToWidth("    Subagent tokens · "+delegatedTokenUsage(c.subagentUsage)+" · provider reported", width))
+	}
 	if notes := c.renderNotes(theme, width); notes != "" {
 		out += "\n" + notes
 	}
@@ -805,6 +810,16 @@ func (c *toolCard) complete(ok bool, result string, details any) {
 	}
 	if c.name == "read" {
 		c.skillName = agentcore.SkillNameFromDetails(details)
+	}
+	if c.name == "task" {
+		if raw, err := json.Marshal(details); err == nil {
+			var metadata struct {
+				Usage agentcore.TokenTotals `json:"subagentUsage"`
+			}
+			if json.Unmarshal(raw, &metadata) == nil && metadata.Usage.Responses > 0 {
+				c.subagentUsage = metadata.Usage
+			}
+		}
 	}
 	if env := envelopeFromDetails(details); env != "" {
 		c.envelope = env

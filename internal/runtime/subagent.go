@@ -426,12 +426,14 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 	// ctx, translate the child's tool-execution / turn boundaries into
 	// SubAgentProgressEvent and emit them up the parent stream. Reporting is at
 	// activity granularity (per child tool start / turn boundary), NOT per text
-	// delta, so event volume stays proportional to the child's tool calls. When
-	// no emitter is present the OnEvent hook is left nil and progress is skipped.
-	if parentEmit := agentcore.ProgressEmitterFromContext(ctx); parentEmit != nil {
+	// delta, so event volume stays proportional to the child's tool calls. Usage
+	// is collected even when no parent progress emitter is installed.
+	var usage agentcore.TokenTotals
+	parentEmit := agentcore.ProgressEmitterFromContext(ctx)
+	chars := 0
+	if parentEmit != nil {
 		// chars accumulates the child's streamed text length so a coarse output
 		// token estimate can ride along on each progress event (0 = unknown).
-		chars := 0
 		if prev := h.OnText; prev != nil {
 			h.OnText = func(delta string) {
 				chars += len(delta)
@@ -440,16 +442,39 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 		} else {
 			h.OnText = func(delta string) { chars += len(delta) }
 		}
-		h.OnEvent = func(ev agentcore.AgentEvent) {
-			act := activityOf(ev)
-			if act == "" {
-				return
+	}
+	lastActivity := "Thinking"
+	h.OnEvent = func(ev agentcore.AgentEvent) {
+		act := activityOf(ev)
+		usageChanged := false
+		switch e := ev.(type) {
+		case agentcore.MessageEndEvent:
+			switch message := e.Message.(type) {
+			case agentcore.AssistantMessage:
+				usage.Record(message.Usage)
+				usageChanged = true
+			case *agentcore.AssistantMessage:
+				if message != nil {
+					usage.Record(message.Usage)
+					usageChanged = true
+				}
 			}
+		case agentcore.ContextUsageEvent:
+			usage.ContextTokens, usage.ContextWindow = e.Tokens, e.Window
+			usageChanged = true
+		}
+		if act != "" {
+			lastActivity = act
+		} else if !usageChanged {
+			return
+		}
+		if parentEmit != nil {
 			_ = parentEmit(ctx, agentcore.SubAgentProgressEvent{
 				ToolCallID:  id,
 				Description: description,
-				Activity:    act,
+				Activity:    lastActivity,
 				Tokens:      estimateTokens(chars),
+				Usage:       usage,
 			})
 		}
 	}
@@ -471,7 +496,7 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 	if final != nil && (final.StopReason == agentcore.StopReasonError || final.StopReason == agentcore.StopReasonAborted) {
 		return agentcore.AgentToolResult{}, fmt.Errorf("sub-agent %q failed (%s): %s", t.spec.Name, final.StopReason, text)
 	}
-	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(text)}}, nil
+	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(text)}, Details: map[string]any{"subagentUsage": usage}}, nil
 }
 
 // taskChildSystemPrompt builds the system prompt for a task child.

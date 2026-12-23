@@ -283,7 +283,7 @@ func newStreamHandlerWithEmitter(ch chan tea.Msg, extra func(agentcore.AgentEven
 			case agentcore.ToolExecutionEndEvent:
 				send(toolEndMsg{id: e.ToolCallID, name: e.ToolName, ok: !e.IsError, result: agentcore.ContentToText(e.Result.Content), details: e.Result.Details})
 			case agentcore.SubAgentProgressEvent:
-				send(subagentProgressMsg{id: e.ToolCallID, desc: e.Description, activity: e.Activity, tokens: e.Tokens})
+				send(subagentProgressMsg{id: e.ToolCallID, desc: e.Description, activity: e.Activity, tokens: e.Tokens, usage: e.Usage})
 			case agentcore.ContextUsageEvent:
 				send(contextUsageMsg{tokens: e.Tokens, window: e.Window})
 			case agentcore.TelemetryEvent:

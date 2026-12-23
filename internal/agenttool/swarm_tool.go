@@ -24,7 +24,8 @@ type SwarmTool struct {
 
 func (*SwarmTool) Name() string { return "swarm" }
 func (*SwarmTool) Description() string {
-	return "Coordinate workers owned by this session after the operator opens /swarm. " +
+	return "Coordinate managed worker processes owned by this session after the operator opens /swarm. " +
+		"In Swarm mode use workers for delegated work, including read-only work (mode=read); do not substitute a task subagent. " +
 		"Spawn only independent work the user requested, give each worker a clear file scope, " +
 		"and review its result. Workers share the project tree and retain the normal security gates. " +
 		"spawn needs name and goal; assign needs workerId, instance and goal; wait needs taskId; " +

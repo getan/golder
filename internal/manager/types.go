@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/getan/golder/internal/agentcore"
 )
 
 type WorkerStatus string
@@ -191,11 +193,12 @@ type EvidenceRequest struct {
 }
 
 type ReviewRequest struct {
-	Verdict           string   `json:"verdict"`
-	Attempt           int      `json:"attempt,omitempty"`
-	WorkerInstance    string   `json:"workerInstance,omitempty"`
-	Comments          []string `json:"comments,omitempty"`
-	RequestedEvidence []string `json:"requestedEvidence,omitempty"`
+	Verdict           string    `json:"verdict"`
+	Attempt           int       `json:"attempt,omitempty"`
+	WorkerInstance    string    `json:"workerInstance,omitempty"`
+	ExpectedUpdatedAt time.Time `json:"expectedUpdatedAt,omitempty"`
+	Comments          []string  `json:"comments,omitempty"`
+	RequestedEvidence []string  `json:"requestedEvidence,omitempty"`
 }
 
 type QuestionRequest struct {
@@ -249,12 +252,13 @@ type WriteScope struct {
 }
 
 type TaskProgress struct {
-	Step         string       `json:"step"`
-	LastTool     string       `json:"lastTool,omitempty"`
-	OutputTail   string       `json:"outputTail,omitempty"`
-	FilesChanged []FileChange `json:"filesChanged,omitempty"`
-	Tests        string       `json:"tests,omitempty"`
-	Tokens       int          `json:"tokens,omitempty"`
+	Step         string                `json:"step"`
+	LastTool     string                `json:"lastTool,omitempty"`
+	OutputTail   string                `json:"outputTail,omitempty"`
+	FilesChanged []FileChange          `json:"filesChanged,omitempty"`
+	Tests        string                `json:"tests,omitempty"`
+	Tokens       int                   `json:"tokens,omitempty"`
+	Usage        agentcore.TokenTotals `json:"usage,omitempty"`
 }
 
 func (p *TaskProgress) Merge(update TaskProgress) {
@@ -275,6 +279,18 @@ func (p *TaskProgress) Merge(update TaskProgress) {
 	}
 	if update.Tokens > 0 {
 		p.Tokens = update.Tokens
+	}
+	if update.Usage.Responses+update.Usage.MissingResponses > 0 && update.Usage.Responses+update.Usage.MissingResponses >= p.Usage.Responses+p.Usage.MissingResponses {
+		p.Usage.InputTokens = max(p.Usage.InputTokens, update.Usage.InputTokens)
+		p.Usage.OutputTokens = max(p.Usage.OutputTokens, update.Usage.OutputTokens)
+		p.Usage.CacheReadTokens = max(p.Usage.CacheReadTokens, update.Usage.CacheReadTokens)
+		p.Usage.CacheWriteTokens = max(p.Usage.CacheWriteTokens, update.Usage.CacheWriteTokens)
+		p.Usage.Responses = update.Usage.Responses
+		p.Usage.MissingResponses = update.Usage.MissingResponses
+	}
+	if update.Usage.ContextWindow > 0 {
+		p.Usage.ContextTokens = update.Usage.ContextTokens
+		p.Usage.ContextWindow = update.Usage.ContextWindow
 	}
 }
 
@@ -330,32 +346,45 @@ type Advice struct {
 }
 
 type Task struct {
-	ID                 string            `json:"id"`
-	Goal               string            `json:"goal"`
-	Assignee           string            `json:"assignee,omitempty"`
-	Attempt            int               `json:"attempt"`
-	WorkerInstance     string            `json:"workerInstance,omitempty"`
-	SessionID          string            `json:"sessionId,omitempty"`
-	RunID              string            `json:"runId,omitempty"`
-	Status             TaskStatus        `json:"status"`
-	BlockedReason      string            `json:"blockedReason,omitempty"`
-	Failure            *TaskFailure      `json:"failure,omitempty"`
-	CreatedAt          time.Time         `json:"createdAt"`
-	UpdatedAt          time.Time         `json:"updatedAt"`
-	WriteScope         WriteScope        `json:"writeScope"`
-	PathGrants         []PathGrant       `json:"pathGrants,omitempty"`
-	Progress           TaskProgress      `json:"progress"`
-	Evidence           []Evidence        `json:"evidence,omitempty"`
-	Review             Review            `json:"review"`
-	ReviewHistory      []Review          `json:"reviewHistory,omitempty"`
-	Advice             []Advice          `json:"advice,omitempty"`
-	Questions          []Question        `json:"questions,omitempty"`
-	Explanations       []Explanation     `json:"explanations,omitempty"`
-	WorkerCursors      map[string]uint64 `json:"workerCursors,omitempty"`
-	ReplayGap          bool              `json:"replayGap,omitempty"`
-	Recommendation     string            `json:"recommendation,omitempty"`
-	RecommendedAttempt int               `json:"recommendedAttempt,omitempty"`
-	RecommendedState   string            `json:"recommendedState,omitempty"`
+	ID                 string                           `json:"id"`
+	Goal               string                           `json:"goal"`
+	Assignee           string                           `json:"assignee,omitempty"`
+	Attempt            int                              `json:"attempt"`
+	WorkerInstance     string                           `json:"workerInstance,omitempty"`
+	SessionID          string                           `json:"sessionId,omitempty"`
+	RunID              string                           `json:"runId,omitempty"`
+	Status             TaskStatus                       `json:"status"`
+	BlockedReason      string                           `json:"blockedReason,omitempty"`
+	Failure            *TaskFailure                     `json:"failure,omitempty"`
+	CreatedAt          time.Time                        `json:"createdAt"`
+	UpdatedAt          time.Time                        `json:"updatedAt"`
+	WriteScope         WriteScope                       `json:"writeScope"`
+	PathGrants         []PathGrant                      `json:"pathGrants,omitempty"`
+	Progress           TaskProgress                     `json:"progress"`
+	UsageByWorker      map[string]agentcore.TokenTotals `json:"usageByWorker,omitempty"`
+	Evidence           []Evidence                       `json:"evidence,omitempty"`
+	Review             Review                           `json:"review"`
+	ReviewHistory      []Review                         `json:"reviewHistory,omitempty"`
+	Advice             []Advice                         `json:"advice,omitempty"`
+	Questions          []Question                       `json:"questions,omitempty"`
+	Explanations       []Explanation                    `json:"explanations,omitempty"`
+	WorkerCursors      map[string]uint64                `json:"workerCursors,omitempty"`
+	ReplayGap          bool                             `json:"replayGap,omitempty"`
+	Recommendation     string                           `json:"recommendation,omitempty"`
+	RecommendedAttempt int                              `json:"recommendedAttempt,omitempty"`
+	RecommendedState   string                           `json:"recommendedState,omitempty"`
+}
+
+func (task *Task) accumulateUsage(update agentcore.TokenTotals) {
+	if task.Assignee == "" || update.Responses+update.MissingResponses == 0 {
+		return
+	}
+	if task.UsageByWorker == nil {
+		task.UsageByWorker = make(map[string]agentcore.TokenTotals)
+	}
+	total := task.UsageByWorker[task.Assignee]
+	total.AddSnapshotDelta(task.Progress.Usage, update)
+	task.UsageByWorker[task.Assignee] = total
 }
 
 type EventKind string

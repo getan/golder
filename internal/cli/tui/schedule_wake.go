@@ -186,7 +186,7 @@ func (m Model) canStartScheduledRun() bool {
 	if m.running || m.resume.pending || m.sessionOpCancel != nil {
 		return false
 	}
-	if m.pendingTrust || m.approval.active || m.remoteStarting {
+	if m.pendingTrust || m.approval.active || m.swarm.confirmation != nil || m.remoteStarting {
 		return false
 	}
 	if m.session != nil && m.session.remote != nil && m.session.remote.pairing {
