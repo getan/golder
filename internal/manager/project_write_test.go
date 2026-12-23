@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestDirectProjectWriteSharesWorkerLease(t *testing.T) {
+func TestDirectProjectWriteCanRunAlongsideWorker(t *testing.T) {
 	ctx := t.Context()
 	m, err := NewManager(t.TempDir(), newFakeBackend())
 	if err != nil {
@@ -29,21 +29,17 @@ func TestDirectProjectWriteSharesWorkerLease(t *testing.T) {
 	}
 	failedEdit := errors.New("edit failed")
 	err = m.WithProjectWrite(ctx, repo, func() error {
-		if _, err := m.AssignTask(ctx, task.ID, w.ID); !errors.Is(err, ErrLeaseBusy) {
+		if _, err := m.AssignTask(ctx, task.ID, w.ID); err != nil {
 			t.Fatalf("worker assignment during direct edit: %v", err)
 		}
 		return failedEdit
 	})
-	if !errors.Is(err, failedEdit) || len(m.Leases()) != 0 {
-		t.Fatalf("local lease after failed edit: %+v, %v", m.Leases(), err)
-	}
-	if _, err := m.AssignTask(ctx, task.ID, w.ID); err != nil {
-		t.Fatalf("worker assignment after direct edit: %v", err)
+	if !errors.Is(err, failedEdit) || len(m.Leases()) != 1 {
+		t.Fatalf("worker authorization after failed direct edit: %+v, %v", m.Leases(), err)
 	}
 	if err := m.WithProjectWrite(ctx, repo, func() error {
-		t.Fatal("direct write ran while worker held an overlapping lease")
 		return nil
-	}); !errors.Is(err, ErrLeaseBusy) {
+	}); err != nil {
 		t.Fatalf("direct write with active worker: %v", err)
 	}
 }

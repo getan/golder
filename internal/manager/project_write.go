@@ -6,9 +6,8 @@ import (
 	"path/filepath"
 )
 
-// WithProjectWrite reserves the same write boundary used by delegated tasks
-// for one synchronous local edit. No worker or task is created. The reservation
-// has no timer: it must not expire while the edit is still writing.
+// WithProjectWrite tracks one synchronous local edit through shutdown. Its
+// scope is non-exclusive, just like a worker's attempt-scoped authorization.
 func (m *Manager) WithProjectWrite(ctx context.Context, project string, write func() error) error {
 	if !filepath.IsAbs(project) {
 		return errors.New("manager: local write requires an absolute project path")

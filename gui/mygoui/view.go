@@ -139,7 +139,6 @@ func (a *App) view(c *ui.Context) {
 	a.terminalModals(c)
 	a.guiUpdateModal(c)
 	a.remoteControlModal(c)
-	a.managerDashboardModal(c)
 }
 
 // Reserve space for the composer after accounting for the navigation rail,
@@ -350,10 +349,6 @@ func (a *App) navigationRail(c *ui.Context) {
 			a.sidebarClosed = !a.sidebarClosed
 		}
 		ui.Spacer(c)
-		if compactIconButton(c, "manager", managerIcon, "Manager", "Workspace manager dashboard").Clicked() {
-			a.managerDashboard.open = true
-			a.refreshManagerDashboard()
-		}
 		if compactIconButton(c, "archive", archiveIcon, "Archived sessions", "Show or hide archived sessions").Clicked() {
 			a.showArchived = !a.showArchived
 			a.sidebarClosed = false

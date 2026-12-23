@@ -116,6 +116,27 @@ func (r *Registry) setStatus(_ context.Context, id string, status WorkerStatus) 
 	return r.persistLocked()
 }
 
+// requireRevalidation keeps historical identities but never treats a saved
+// readiness snapshot as proof that the same process is still in control.
+func (r *Registry) requireRevalidation() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed := false
+	for id, worker := range r.workers {
+		if worker.Status == WorkerStopped || worker.Status == WorkerDestroyed {
+			continue
+		}
+		worker.Status, worker.Reason = WorkerUnknown, WorkerReasonHelloPending
+		worker.ProviderState = ""
+		r.workers[id] = worker
+		changed = true
+	}
+	if changed {
+		return r.persistLocked()
+	}
+	return nil
+}
+
 func (r *Registry) List() []Worker {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -1,0 +1,89 @@
+package agenttool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+
+	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/permissions"
+)
+
+// SwarmHandler is installed by an interactive session after the operator opens
+// /swarm. The model cannot install or replace its own control plane.
+type SwarmHandler interface {
+	CallSwarm(context.Context, json.RawMessage) (any, error)
+}
+
+type SwarmTool struct {
+	mu      sync.RWMutex
+	handler SwarmHandler
+	mode    *permissions.State
+}
+
+func (*SwarmTool) Name() string { return "swarm" }
+func (*SwarmTool) Description() string {
+	return "Coordinate workers owned by this session after the operator opens /swarm. " +
+		"Spawn only independent work the user requested, give each worker a clear file scope, " +
+		"and review its result. Workers share the project tree and retain the normal security gates. " +
+		"spawn needs name and goal; assign needs workerId, instance and goal; wait needs taskId; " +
+		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
+		"review needs taskId, attempt, instance and verdict and requires a person's confirmation. " +
+		"reopen needs taskId, attempt and instance; stop needs workerId and instance."
+}
+func (*SwarmTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","status","wait","send","answer","review","reopen","stop"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
+}
+func (*SwarmTool) ExecutionMode() agentcore.ToolExecutionMode { return agentcore.ToolExecutionParallel }
+
+func (t *SwarmTool) Bind(handler SwarmHandler, mode *permissions.State) {
+	t.mu.Lock()
+	t.handler, t.mode = handler, mode
+	t.mu.Unlock()
+}
+
+// A task verdict is a person's decision in every permission mode. The exact
+// validated arguments are bound to the confirmation by the normal gate. Other
+// changes follow the live ask mode; status and wait are read-only controls.
+func (t *SwarmTool) RequiresOperatorConfirmationFor(raw json.RawMessage) bool {
+	var args struct{ Action string }
+	if json.Unmarshal(raw, &args) != nil {
+		return true
+	}
+	if args.Action == "review" {
+		return true
+	}
+	t.mu.RLock()
+	mode := t.mode
+	t.mu.RUnlock()
+	return mode != nil && mode.Mode() == permissions.Ask && args.Action != "status" && args.Action != "wait"
+}
+
+func (t *SwarmTool) Execute(ctx context.Context, id string, raw json.RawMessage, _ agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+	t.mu.RLock()
+	handler, mode := t.handler, t.mode
+	t.mu.RUnlock()
+	if handler == nil {
+		return errorResult("swarm: open /swarm in this session before creating workers"), nil
+	}
+	var args struct{ Action string }
+	if json.Unmarshal(raw, &args) != nil {
+		return errorResult("swarm: invalid action"), nil
+	}
+	if mode != nil && mode.Mode() == permissions.ReadOnly && args.Action != "status" && args.Action != "wait" {
+		return errorResult("swarm: this action is unavailable in read-only mode"), nil
+	}
+	if t.RequiresOperatorConfirmationFor(raw) && !agentcore.OperatorConfirmedFor(ctx, id, t.Name(), raw) {
+		return agentcore.AgentToolResult{}, errors.New("swarm: exact operator confirmation is required")
+	}
+	value, err := handler.CallSwarm(ctx, raw)
+	if err != nil {
+		return errorResult("swarm: " + err.Error()), nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return errorResult("swarm: could not render result"), nil
+	}
+	return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(string(data))}}, nil
+}

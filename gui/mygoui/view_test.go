@@ -67,28 +67,14 @@ func TestSidebarToggleKeepsNavigationAccessible(t *testing.T) {
 	}
 }
 
-// TestNavigationRailManagerIsAnAlignedIconButton pins the manager entry to the
-// same 30x30 tile as the other rail buttons. Its old text button clipped "Mgr"
-// into an ellipsis that sat off-center in the 50px rail.
-func TestNavigationRailManagerIsAnAlignedIconButton(t *testing.T) {
+func TestNavigationRailOmitsObsoleteManager(t *testing.T) {
 	a := testApp()
 	tt := ui.NewTester(a.view, 1200, 800)
-	manager, ok := tt.Find("Manager")
-	if !ok || manager.W != 30 || manager.H != 30 {
-		t.Fatalf("manager button box = %+v, found=%t; want 30x30", manager, ok)
-	}
-	archive, ok := tt.Find("Archived sessions")
-	if !ok {
+	if _, ok := tt.Find("Archived sessions"); !ok {
 		t.Fatal("archive rail button not found")
 	}
-	if manager.X != archive.X || manager.W != archive.W {
-		t.Fatalf("manager box %+v should align with archive box %+v", manager, archive)
-	}
-	if tt.HasText("Mgr") {
-		t.Fatalf("navigation rail still shows the clipped text label: %q", tt.Texts())
-	}
-	if err := tt.Click("Manager"); err != nil || !a.managerDashboard.open {
-		t.Fatalf("manager click: open=%t err=%v", a.managerDashboard.open, err)
+	if _, ok := tt.Find("Manager"); ok || tt.HasText("Mgr") {
+		t.Fatal("obsolete standalone manager dashboard is still present")
 	}
 }
 

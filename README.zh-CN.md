@@ -10,7 +10,7 @@
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
 [![Release](https://github.com/getan/golder/actions/workflows/release.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/release.yml)
 
-Golder 是用 Go 编写的开源 AI 编码助手。下面只讲其他编码 agent 通常没有一起提供的东西：原生桌面工作台与原生 Android App、agent / shell / 浏览器同屏的终端工作区、协调多个 workspace worker 的 Manager 模式，以及能直接接入的应用插件生态。常规的文件编辑、Shell、会话、Provider 切换、审批、OS 沙箱与凭据脱敏都在内建，完整清单见 `golder --help`。
+Golder 是用 Go 编写的开源 AI 编码助手。下面只讲其他编码 agent 通常没有一起提供的东西：原生桌面工作台与原生 Android App、agent / shell / 浏览器同屏的终端工作区、当前会话内的 Swarm 协作，以及能直接接入的应用插件生态。常规的文件编辑、Shell、会话、Provider 切换、审批、OS 沙箱与凭据脱敏都在内建，完整清单见 `golder --help`。
 
 - 官网（截图、演示、安装包）：<https://golder-cli.pages.dev/>
 - 插件生态与额外应用：[`golder-extras`](https://github.com/getan/golder-extras)
@@ -143,25 +143,14 @@ golder workspace
 - **原生桌面工作台，不是终端套壳。** Golder GUI 把项目、会话、流式对话、diff 卡片、审批、文件与变更视图、浏览器界面和可选终端放进同一个应用，并支持在用户选定的桌面窗口上执行 **Computer Use**。详见 [GUI 使用说明](gui/README.md)。
 - **原生 Android App。** Kotlin/Compose 通过 JNI 在 App 进程内运行共享 Go Agent：项目、文件与 Git、会话和审批都在手机上，并增加 Keystore 凭据、后台保活、结构化 Git、GitHub Actions APK 构建/下载、**Install APK** 操作和 `android_use` 应用控制。详见 [Android JNI](docs/android-jni.md) 与 [AndroidUse](docs/android-use.md)。
 - **agent / shell / 浏览器同屏的终端工作区。** `golder workspace` 一个面板里跑 agent、shell 和浏览器，焦点即输入，支持预设（`debug-fullstack`、`data-analysis`、`review`）和 `snapshot` 把多 pane 上下文一次交给模型；`Ctrl+b d` 脱离后 daemon 继续运行，命名会话各有独立 daemon。在 [tuios](https://github.com/Gaurav-Gosain/tuios) / [herdr](https://github.com/herdrdev/herdr) 里也可以通过 `golder host-compat install` 上报状态到 rail/Inbox。
-- **Manager 模式。** `golder manager` 打开 Manager 会话与 TUI，作为 workspace 控制面：评审 worker 的证据、给出建议或要求修改、派发任务、跟踪进度，并强制同一仓库只有一个写租约。worker 就是 `golder workspace` 里的 agent pane；桌面 GUI 的 `Mgr` 面板提供只读快照。
+- **会话内 Swarm。** 在终端界面输入 `/swarm`，让当前 agent 拆分并派发独立工作。协调者与 worker 共享项目目录，紧凑状态条与独立视图展示进度和评审状态。
 - **扩展与开箱即用的应用生态。** `/extensions` 统一管理声明式 CLI 工具、MCP 服务、旧 RPC 插件与 Skills，仍走同一审批门。第一方 helper 覆盖飞书/Lark + Meegle 与 Word 文档；第三方 [`golder-extras`](https://github.com/getan/golder-extras) 提供 Telegram、网易云音乐、哔哩哔哩、微博和雪球客户端。
 
-## Manager 模式
+## Swarm 协作
 
-`golder manager` 打开 Manager 会话与 TUI，作为 workspace 控制面。Manager 本身是一个 Golder 会话（默认使用更强的模型）：第一职责是评审 worker 的证据、给建议或要求修改，第二职责是展示每个 worker 的任务与进度。
+启动 `golder`，输入 `/swarm`，然后直接让当前 agent 派发可独立完成的工作。按 Esc 返回对话，再输入 `/swarm` 可重新打开 worker 树；方向键选择 worker，`a`（通过）或 `x`（拒绝）需再次确认才会记录评审结果。
 
-```bash
-golder manager                 # 交互式 Manager TUI（TTY 下默认）
-golder manager status          # worker、任务与写租约
-golder manager create --name api --project ~/src/api
-golder manager assign --worker api --goal "修复失败的测试"
-golder manager review --task <id> --verdict approve|needs_changes|reject
-```
-
-- 评审不是运行时审批：Manager 可以建议、重开或拒绝，但不会替你自动批准工具调用、合并高危操作。
-- 同一仓库最多一个写租约；其他 worker 只读、评审或跑测试；写任务在租约下使用 `apply_patch`。
-- 桌面 GUI 的 `Mgr` 面板显示只读快照（可刷新、展开单个 worker）。
-- 完整命令与边界见 [docs/golder-manager.md](docs/golder-manager.md)。
+worker 通过私有控制通道继承当前会话的 Provider、模型、端点和有效凭据。多个 worker 共享项目目录，应明确划分文件范围并检查结果：并发写入**不保证无冲突**。任务评审不等于运行时工具审批；无人值守的 worker 遇到必须由人决定的操作会停止等待处理。Swarm 目前提供终端界面，关闭视图不会停止 worker；生命周期和安全边界详见 [Swarm 指南](docs/swarm.md)。
 
 ## 安装
 

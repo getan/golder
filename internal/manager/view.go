@@ -10,22 +10,25 @@ import (
 
 type WorkerView struct {
 	ID, Name, Workspace, PaneID, SessionID, Project, Model string
+	Provider                                               string
 	Template                                               string
 	Capabilities                                           []string
 	Instance                                               string
 	Status                                                 WorkerStatus
 	// WorkerReason qualifies Status. It is deliberately not named Reason: that
 	// field already carries the task's blocked reason below.
-	WorkerReason                                     string
-	LastError                                        string
-	ReadOnly                                         bool
-	Dispatchable                                     bool
-	LastSeenAt                                       time.Time
-	TaskID, Goal                                     string
-	TaskStatus                                       TaskStatus
-	Step, LastTool, Tests, Reason, Verdict, Question string
-	QuestionID, Recommendation                       string
-	Files, Tokens                                    int
+	WorkerReason                                                 string
+	LastError                                                    string
+	ProviderState                                                ProviderReadiness
+	ProviderIssue                                                string
+	ReadOnly                                                     bool
+	Dispatchable                                                 bool
+	LastSeenAt                                                   time.Time
+	TaskID, Goal                                                 string
+	TaskStatus                                                   TaskStatus
+	Step, LastTool, OutputTail, Tests, Reason, Verdict, Question string
+	QuestionID, Recommendation                                   string
+	Attempt, Files, Tokens                                       int
 }
 
 type WorkspaceView struct {
@@ -73,22 +76,23 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 	}
 	for _, worker := range workers {
 		row := WorkerView{ID: worker.ID, Name: worker.Name, Workspace: worker.Workspace, PaneID: worker.PaneID, SessionID: worker.SessionID, Instance: worker.WorkerInstance,
-			Project: worker.Project, Model: worker.Model, Template: worker.Template, Capabilities: slices.Clone(worker.Capabilities),
+			Project: worker.Project, Provider: worker.Provider, Model: worker.Model, Template: worker.Template, Capabilities: slices.Clone(worker.Capabilities),
 			Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
 		row.WorkerReason, row.LastError = worker.Reason, Brief(worker.LastError, 160)
+		row.ProviderState, row.ProviderIssue = worker.ProviderState, Brief(worker.ProviderIssue, 160)
 		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
 			row.Status = WorkerUnknown
 			if row.WorkerReason == "" {
 				row.WorkerReason = WorkerReasonStaleHeartbeat
 			}
 		}
-		// A worker still finishing its handshake is not dispatchable yet, but it
-		// is also not lost: the reason tells the caller to wait, not recreate.
-		row.Dispatchable = !row.ReadOnly && row.Status != WorkerStopped && row.Status != WorkerUnknown &&
-			row.Status != WorkerFailed && row.Status != WorkerStarting
+		worker.Status = row.Status
+		row.Dispatchable = worker.Dispatchable()
 		if task, ok := byWorker[row.ID]; ok {
 			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 160), task.Status
+			row.Attempt = task.Attempt
 			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
+			row.OutputTail = Brief(task.Progress.OutputTail, 300)
 			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
 			row.Reason, row.Verdict = Brief(task.BlockedReason, 80), task.Review.Verdict
 			if task.RecommendedAttempt != 0 && task.RecommendedAttempt == task.Attempt && task.RecommendedState == TaskStateKey(task) {
@@ -119,7 +123,7 @@ func taskPriority(status TaskStatus) int {
 		return 2
 	case TaskReview:
 		return 3
-	case TaskRunning:
+	case TaskDispatching, TaskRunning:
 		return 4
 	case TaskQueued:
 		return 5

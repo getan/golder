@@ -39,7 +39,6 @@ import (
 	"github.com/getan/golder/internal/cli/headless"
 	"github.com/getan/golder/internal/cli/hostcmd"
 	"github.com/getan/golder/internal/cli/launchcfg"
-	"github.com/getan/golder/internal/cli/managercmd"
 	"github.com/getan/golder/internal/cli/managerworker"
 	"github.com/getan/golder/internal/cli/repl"
 	"github.com/getan/golder/internal/cli/run"
@@ -51,6 +50,8 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/heapdiag"
 	"github.com/getan/golder/internal/history"
+	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/manager/workspacebackend"
 	"github.com/getan/golder/internal/permissionruntime"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/proc"
@@ -287,13 +288,9 @@ func main() {
 			proc.Rename(proc.RoleWorkspace)
 			diagtrace.Event("main", "mode workspace")
 			exit(runWorkspace(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
-		case "manager":
-			proc.Rename(proc.RoleManager)
-			diagtrace.Event("main", "mode manager")
-			exit(managercmd.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr, version))
-		case "manager-worker":
+		case "swarm-worker":
 			proc.Rename(proc.RoleWorker)
-			diagtrace.Event("main", "mode manager-worker")
+			diagtrace.Event("main", "mode swarm-worker")
 			exit(managerworker.Run(context.Background(), os.Args[2:], os.Stderr))
 		case "browse":
 			// Internal pane entry point, launched by the browser tool's
@@ -409,7 +406,7 @@ func main() {
 		out := flag.CommandLine.Output()
 		fmt.Fprintf(out, "Usage of %s:\n", os.Args[0])
 		fmt.Fprintln(out, "  golder workspace [run|status|stop] [flags]  integrated terminal workspace")
-		fmt.Fprintln(out, "  golder manager status|list|create|assign|review manager control plane")
+		fmt.Fprintln(out, "  /swarm                                   parallel workers in the interactive session")
 		fmt.Fprintln(out, "  golder workspace --help                   workspace options")
 		fmt.Fprintln(out, "  golder extensions list|doctor             extension and Skills overview")
 		fmt.Fprintln(out, "  golder plugin --help                      CLI and legacy plugin management")
@@ -751,13 +748,16 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 		provider.StartBackgroundReasoningCatalogRefresh()
 		if shouldUseTUI(opts, isTTY) {
 			if err := tui.Run(tui.Options{
-				Model:             opts.model,
-				ProviderName:      env.ProviderName,
-				Provider:          env.Provider,
-				BaseURL:           opts.baseURL,
-				Protocol:          opts.protocol,
-				Credentials:       env.Credentials,
-				Version:           version,
+				Model:        opts.model,
+				ProviderName: env.ProviderName,
+				Provider:     env.Provider,
+				BaseURL:      opts.baseURL,
+				Protocol:     opts.protocol,
+				Credentials:  env.Credentials,
+				Version:      version,
+				NewSwarmBackend: func(version string) manager.Backend {
+					return workspacebackend.NewWorkspaceBackend(version)
+				},
 				NoUpdateCheck:     opts.noUpdateCheck,
 				ThinkingLevel:     thinking,
 				Tools:             env.Tools,

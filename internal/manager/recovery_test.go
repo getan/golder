@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,8 +55,9 @@ func TestLeaseSurvivesManagerRestart(t *testing.T) {
 	if err := m.registry.Upsert(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.AssignTask(ctx, second.ID, "second"); !errors.Is(err, ErrLeaseBusy) {
-		t.Fatalf("overlapping lease: %v", err)
+	second, err = m.AssignTask(ctx, second.ID, "second")
+	if err != nil || second.WriteScope.LeaseID == "" || second.WriteScope.LeaseID == first.WriteScope.LeaseID {
+		t.Fatalf("parallel authorization: %+v, %v", second, err)
 	}
 	m.mu.Lock()
 	err = m.sweepLeasesLocked(leases[0].ExpiresAt.Add(time.Second))
@@ -70,9 +70,6 @@ func TestLeaseSurvivesManagerRestart(t *testing.T) {
 	}
 	if _, err := m.SubmitReview(ctx, first.ID, first.Attempt, first.WorkerInstance); err == nil {
 		t.Fatal("expired attempt entered review")
-	}
-	if _, err := m.AssignTask(ctx, second.ID, "second"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -180,12 +177,11 @@ func TestUncertainDispatchReconcilesBeforeRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.result = WorkerReplay{}
-	task, err = m.AssignTask(ctx, task.ID, w.ID)
-	if err != nil {
-		t.Fatal(err)
+	if _, err = m.AssignTask(ctx, task.ID, w.ID); err == nil {
+		t.Fatal("an unknown worker state must not permit another attempt")
 	}
-	if task.Attempt != 2 || task.Status != TaskRunning {
-		t.Fatalf("explicit retry did not start a fresh attempt: %+v", task)
+	if task, _ = m.Task(task.ID); task.Attempt != 1 || task.Status != TaskBlocked {
+		t.Fatalf("unknown attempt was not fenced: %+v", task)
 	}
 }
 

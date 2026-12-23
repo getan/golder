@@ -21,8 +21,9 @@ const (
 
 // workerProbe is one control-plane liveness answer.
 type workerProbe struct {
-	alive bool
-	err   error
+	alive     bool
+	err       error
+	refreshed *Worker
 }
 
 func probeFailure(p workerProbe) string {
@@ -58,14 +59,30 @@ func (m *Manager) probeWorkers(ctx context.Context, workers []Worker) map[string
 				return
 			}
 			defer func() { <-sem }()
-			err := m.backend.Send(ctx, worker, "ping", nil)
+			var refreshed *Worker
+			var err error
+			if worker.Status == WorkerUnknown {
+				if refresher, ok := m.backend.(interface {
+					RefreshWorker(context.Context, Worker) (Worker, error)
+				}); ok {
+					var current Worker
+					current, err = refresher.RefreshWorker(ctx, worker)
+					if err == nil {
+						refreshed = &current
+					}
+				} else {
+					err = errors.New("worker readiness cannot be refreshed")
+				}
+			} else {
+				err = m.backend.Send(ctx, worker, "ping", nil)
+			}
 			if err != nil && (ctx.Err() != nil ||
 				errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 				// No answer is not the same answer as a refusal.
 				return
 			}
 			mu.Lock()
-			out[worker.ID] = workerProbe{alive: err == nil, err: err}
+			out[worker.ID] = workerProbe{alive: err == nil, err: err, refreshed: refreshed}
 			mu.Unlock()
 		}(worker)
 	}

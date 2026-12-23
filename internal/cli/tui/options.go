@@ -6,6 +6,7 @@ import (
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/contextbudget"
 	"github.com/getan/golder/internal/extensions"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runtime"
@@ -30,6 +31,9 @@ type Options struct {
 	// Version is the running build version (main.version), shown in the startup
 	// banner. Empty or "dev"/"unknown" renders as-is with no update hint.
 	Version string
+	// NewSwarmBackend supplies session-scoped worker control without making the
+	// terminal UI depend on the workspace implementation that embeds it.
+	NewSwarmBackend func(string) manager.Backend
 	// NoUpdateCheck disables automatic checks, not the explicit /update command.
 	NoUpdateCheck bool
 	// NoAnimations settles the logo immediately, disables status-bar motion,
@@ -121,9 +125,6 @@ type Options struct {
 	// to. Empty disables the feature entirely (tests construct models without
 	// touching disk); cmd/golder resolves it under the golder home directory.
 	HistoryPath string
-
-	// Manager enables the workspace control panel only for a manager session.
-	Manager *ManagerOptions
 }
 
 func credentialsFor(opts Options) *provider.CredentialStore {

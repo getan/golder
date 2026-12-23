@@ -15,6 +15,11 @@ import (
 
 type SetupOptions struct {
 	NoExtensions bool
+	// ProviderEnv is a private, explicitly scoped lookup for provider setup.
+	// Nil preserves the ordinary process environment.
+	ProviderEnv func(string) string
+	// NoAmbientCredentials keeps a managed worker on its handed-off route.
+	NoAmbientCredentials bool
 	// NoTuios excludes the terminal multiplexer tools, including from task
 	// children, even when the process inherited a tuios environment.
 	NoTuios bool

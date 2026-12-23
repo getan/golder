@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/hostcompat"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/tuiosctl"
 	"github.com/getan/golder/internal/workerproto"
@@ -53,11 +56,12 @@ type WorkspaceBackend struct {
 	mu        sync.Mutex
 	processes map[string]*exec.Cmd
 	peers     map[string]*workerproto.Peer
+	launches  map[string]*manager.WorkerLaunch
 	closed    bool
 }
 
 func NewWorkspaceBackend(version string) *WorkspaceBackend {
-	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), peers: make(map[string]*workerproto.Peer)}
+	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), peers: make(map[string]*workerproto.Peer), launches: make(map[string]*manager.WorkerLaunch)}
 }
 
 // Close releases persistent GWP connections.
@@ -65,6 +69,7 @@ func (b *WorkspaceBackend) Close() error {
 	b.mu.Lock()
 	peers := b.peers
 	b.peers = make(map[string]*workerproto.Peer)
+	clear(b.launches)
 	b.closed = true
 	b.mu.Unlock()
 	var first error
@@ -137,6 +142,10 @@ func (b *WorkspaceBackend) DefaultWorkerWorkspace(name string) string {
 }
 
 func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Worker, error) {
+	if req.Launch == nil {
+		return Worker{}, errors.New("swarm: current session launch configuration is required")
+	}
+	req.Provider, req.Model, req.Thinking = req.Launch.Provider, req.Launch.Model, req.Launch.Thinking
 	req, err := resolveTemplate(req)
 	if err != nil {
 		return Worker{}, err
@@ -148,6 +157,9 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	statusOpts, err := workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{})
 	if err != nil {
 		return Worker{}, err
+	}
+	if req.RequireNewWorkspace && statusOpts.Exists {
+		return Worker{}, errors.New("swarm: generated workspace already exists; choose a different worker name")
 	}
 	if statusOpts.Host == hostcompat.MuxGolder {
 		pane := tuiosctl.FromEnv()
@@ -226,15 +238,24 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		ID: workspace + "/" + paneID, Workspace: workspace, PaneID: paneID,
 		ConversationID: paneID, WorkerInstance: status.Instance + ":" + paneID,
 		SessionID: workspace, Project: req.Project, Provider: req.Provider,
-		Model: req.Model, Thinking: req.Thinking, Role: req.Role,
+		Model: req.Model, Thinking: req.Thinking, PermissionMode: req.Launch.Permissions, Role: req.Role,
 		Capabilities: req.Capabilities, Status: WorkerReady, PID: status.PID,
 		Template: req.Template, GWPSocket: socketPath, GWPTokenFile: tokenFile, StartedAt: time.Now().UTC(),
 	}
-	worker, err = b.bindWorker(ctx, worker, status)
+	worker, err = b.bindWorker(ctx, worker, status, req.Launch)
 	if err != nil {
+		// bindWorker returns a pane only after verifying its workspace ownership.
+		// This covers a newly bootstrapped workspace whose first pane was not
+		// returned by NewWindow, without guessing an unrelated pane on failure.
+		if paneID == "" && worker.PaneID != "" {
+			paneID = worker.PaneID
+		}
 		return Worker{}, err
 	}
 	worker.ID = workspace + "/" + worker.PaneID
+	b.mu.Lock()
+	b.launches[worker.ID] = cloneLaunch(req.Launch)
+	b.mu.Unlock()
 	ok = true
 	return worker, nil
 }
@@ -259,9 +280,15 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		}
 		for _, window := range windows.Windows {
 			if window.WindowID == paneID && worker.WorkerInstance == status.Instance+":"+paneID {
-				return b.bindWorker(ctx, worker, status)
+				return b.bindWorker(ctx, worker, status, nil)
 			}
 		}
+	}
+	b.mu.Lock()
+	launch := cloneLaunch(b.launches[worker.ID])
+	b.mu.Unlock()
+	if launch == nil {
+		return Worker{}, errors.New("swarm: worker credentials are no longer available; create a new worker from this session")
 	}
 	// Bootstrap a new endpoint after an exited pane; a stale socket is never
 	// unlinked by a listener, and cannot be mistaken for the new process.
@@ -294,7 +321,7 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		status, err = b.status(ctx, opts)
 		if err == nil {
 			var started Worker
-			started, err = b.bindWorker(ctx, worker, status)
+			started, err = b.bindWorker(ctx, worker, status, launch)
 			if err == nil {
 				bound = true
 				return started, nil
@@ -324,13 +351,18 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 		return Worker{}, err
 	}
 	worker.PaneID = ""
-	started, err := b.bindWorker(ctx, worker, status)
+	started, err := b.bindWorker(ctx, worker, status, launch)
+	if err != nil && started.PaneID != "" {
+		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = b.closePane(cleanup, statusOpts, started.PaneID)
+	}
 	bound = err == nil
 	return started, err
 }
 
-func (b *WorkspaceBackend) bindWorker(ctx context.Context, worker Worker, status workspaceStatus) (Worker, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (b *WorkspaceBackend) bindWorker(ctx context.Context, worker Worker, status workspaceStatus, launch *manager.WorkerLaunch) (Worker, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	// Initial startup may not yet have assigned the logical id. Key the hello
 	// connection separately from the eventual control connection.
@@ -356,20 +388,55 @@ func (b *WorkspaceBackend) bindWorker(ctx context.Context, worker Worker, status
 		if window.WindowID == hello.PaneID {
 			worker.PaneID, worker.ConversationID = hello.PaneID, hello.PaneID
 			worker.WorkerInstance = status.Instance + ":" + hello.PaneID
+			if launch != nil {
+				data, err := json.Marshal(launch)
+				if err != nil {
+					return worker, errors.New("swarm: cannot encode worker bootstrap")
+				}
+				if err := peer.Call(ctx, workerproto.ChannelControl, "worker.configure", data, nil); err != nil {
+					return worker, errors.New("swarm: worker bootstrap failed; check the selected provider and endpoint")
+				}
+				priorPane, priorPID := hello.PaneID, hello.PID
+				if err := peer.Call(ctx, workerproto.ChannelControl, "worker.hello", nil, &hello); err != nil || hello.PaneID != priorPane || hello.PID != priorPID {
+					return worker, errors.New("swarm: worker identity changed during bootstrap")
+				}
+			}
 			worker.Status, worker.PID = WorkerReady, hello.PID
+			if hello.Running {
+				worker.Status = manager.WorkerBusy
+			}
 			worker.Project, worker.Provider, worker.Model = hello.Project, hello.Provider, hello.Model
-			// A worker that cannot build a request should say so before a task is
-			// dispatched, not after it fails minutes later.
-			if !hello.ProviderReady {
-				worker.LastError = hello.ProviderIssue
-			} else {
-				worker.LastError = ""
+			worker.ProviderState, worker.ProviderIssue = "", ""
+			if hello.ProviderReady != nil {
+				if *hello.ProviderReady {
+					worker.ProviderState = manager.ProviderReady
+				} else {
+					worker.ProviderState = manager.ProviderNotReady
+					worker.ProviderIssue = manager.Brief(hello.ProviderIssue, 160)
+				}
 			}
 			worker.StartedAt = time.Now().UTC()
 			return worker, nil
 		}
 	}
 	return Worker{}, errors.New("manager: hello pane is not in the named workspace")
+}
+
+// RefreshWorker revalidates workspace ownership and hello before restoring an
+// unknown worker. A pane listing or ping alone cannot establish readiness.
+func (b *WorkspaceBackend) RefreshWorker(ctx context.Context, worker Worker) (Worker, error) {
+	opts, err := workspacecmd.Prepare([]string{"status", "--session", worker.Workspace}, workspacecmd.Deps{})
+	if err != nil {
+		return Worker{}, err
+	}
+	status, err := b.status(ctx, opts)
+	if err != nil {
+		return Worker{}, err
+	}
+	if worker.PaneID == "" || status.Instance+":"+worker.PaneID != worker.WorkerInstance {
+		return Worker{}, errors.New("manager: worker instance changed")
+	}
+	return b.bindWorker(ctx, worker, status, nil)
 }
 
 func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error {
@@ -432,6 +499,9 @@ func (b *WorkspaceBackend) DestroyWorker(ctx context.Context, worker Worker, for
 	if err := b.StopWorker(ctx, worker); err != nil {
 		return err
 	}
+	b.mu.Lock()
+	delete(b.launches, worker.ID)
+	b.mu.Unlock()
 	removeEndpointFiles(worker.GWPSocket, worker.GWPTokenFile)
 	return nil
 }
@@ -445,6 +515,9 @@ func removeEndpointFiles(socket, token string) {
 
 func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method string, params json.RawMessage) error {
 	timeout := 6 * time.Second
+	if method == "task.assign" || method == "task.reopen" {
+		timeout = 15 * time.Second
+	}
 	if method == "worker.cancel" {
 		// Cancel waits for the attempt, including its bounded pane cleanup.
 		timeout = 12 * time.Second
@@ -453,7 +526,32 @@ func (b *WorkspaceBackend) Send(ctx context.Context, worker Worker, method strin
 	defer cancel()
 	peer, err := b.ensurePeer(ctx, worker)
 	if err != nil {
+		if method == "task.assign" || method == "task.reopen" {
+			return &manager.WorkerRejectedError{Err: err}
+		}
 		return err
+	}
+	if method == "task.assign" || method == "task.reopen" {
+		b.mu.Lock()
+		launch := cloneLaunch(b.launches[worker.ID])
+		b.mu.Unlock()
+		if launch == nil {
+			return &manager.WorkerRejectedError{Err: &manager.WorkerProviderUnavailableError{Reason: "worker credential binding is unavailable; create a new worker from this session"}}
+		}
+		if launch.ResolveAPIKey != nil {
+			key := launch.ResolveAPIKey(ctx)
+			data, _ := json.Marshal(struct {
+				Provider string `json:"provider"`
+				APIKey   string `json:"apiKey"`
+			}{launch.Provider, key})
+			if err := peer.Call(ctx, workerproto.ChannelControl, "worker.credential", data, nil); err != nil {
+				b.closePeer(worker.ID)
+				return &manager.WorkerRejectedError{Err: errors.New("worker credential refresh failed before dispatch")}
+			}
+			if key == "" && !launch.PermitsAnonymous() {
+				return &manager.WorkerRejectedError{Err: &manager.WorkerProviderUnavailableError{Reason: "selected provider credential is unavailable"}}
+			}
+		}
 	}
 	channel := workerproto.ChannelControl
 	switch method {
@@ -518,7 +616,9 @@ func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*work
 		_ = conn.Close()
 		return nil, err
 	}
-	peer := workerproto.NewPeer(session, nil)
+	peer := workerproto.NewPeer(session, workerproto.HandlerFunc(func(ctx context.Context, channel workerproto.Channel, method string, raw json.RawMessage) (json.RawMessage, error) {
+		return b.handleOwnerControl(ctx, worker, channel, method, raw)
+	}))
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -542,6 +642,34 @@ func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*work
 		b.mu.Unlock()
 	}()
 	return peer, nil
+}
+
+// handleOwnerControl supplies only the live permission mode for the exact
+// bound worker instance. It does not transfer or approve any tool capability.
+func (b *WorkspaceBackend) handleOwnerControl(_ context.Context, worker Worker, channel workerproto.Channel, method string, raw json.RawMessage) (json.RawMessage, error) {
+	if channel != workerproto.ChannelControl || method != "owner.permissions" {
+		return nil, errors.New("swarm: unsupported owner control request")
+	}
+	var sub manager.Subscription
+	if json.Unmarshal(raw, &sub) != nil || sub.TaskID == "" || sub.Attempt < 1 || sub.WorkerInstance == "" || sub.WorkerInstance != worker.WorkerInstance {
+		return nil, errors.New("swarm: owner policy request has the wrong task identity")
+	}
+	b.mu.Lock()
+	launch, closed := cloneLaunch(b.launches[worker.ID]), b.closed
+	b.mu.Unlock()
+	if closed || launch == nil {
+		return nil, errors.New("swarm: owner policy is unavailable")
+	}
+	mode := launch.Permissions
+	if launch.ResolvePermissions != nil {
+		mode = launch.ResolvePermissions()
+	}
+	if _, ok := permissions.Parse(mode); !ok {
+		return nil, errors.New("swarm: invalid owner policy")
+	}
+	return json.Marshal(struct {
+		Mode string `json:"mode"`
+	}{mode})
 }
 
 func (b *WorkspaceBackend) closePeer(id string) {
@@ -589,7 +717,7 @@ func createWorkerEndpoint(opts workspacecmd.Options) (socketPath, tokenFile stri
 	}
 	name := hex.EncodeToString(nonce[:])
 	socketPath = filepath.Join(dir, "gw-"+name+".sock")
-	tokenDir := filepath.Join(golderhome.Dir(), "manager", "workers")
+	tokenDir := filepath.Join(golderhome.Dir(), "swarm", "workers")
 	if err := privatepath.EnsureDir(tokenDir); err != nil {
 		return "", "", err
 	}
@@ -624,7 +752,7 @@ func (b *WorkspaceBackend) status(ctx context.Context, opts workspacecmd.Options
 }
 
 func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Options, project string, agentArgs []string) (tuiosctl.NewWindowResult, error) {
-	target := tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-manager"}
+	target := tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-swarm"}
 	if opts.Host == hostcompat.MuxGolder {
 		pane := tuiosctl.FromEnv()
 		if !opts.Exists || pane.Session != opts.Session || pane.Socket != opts.Socket || pane.PaneID == "" {
@@ -639,7 +767,7 @@ func (b *WorkspaceBackend) createPane(ctx context.Context, opts workspacecmd.Opt
 	defer client.Close()
 	command := append([]string{b.executable()}, agentArgs...)
 	params := tuiosctl.NewWindowParams{
-		Name: "manager-worker", Cwd: project, Command: command,
+		Name: "swarm-worker", Cwd: project, Command: command,
 		Focus: false, CloseOnExit: true,
 	}
 	if target.PaneID != "" {
@@ -730,20 +858,27 @@ func (b *WorkspaceBackend) executable() string {
 }
 
 func workerAgentArgs(req CreateWorkerRequest, socketPath, tokenFile string) []string {
-	args := []string{"manager-worker", "--socket", socketPath, "--token-file", tokenFile, "--project", req.Project}
+	home := golderhome.Dir()
+	if home != "" {
+		if absolute, err := filepath.Abs(home); err == nil {
+			home = absolute
+		}
+	}
+	args := []string{"swarm-worker", "--socket", socketPath, "--token-file", tokenFile, "--project", req.Project, "--home", home}
 	if len(req.Capabilities) != 0 {
 		args = append(args, "--capabilities", strings.Join(req.Capabilities, ","))
 	}
-	if req.Provider != "" {
-		args = append(args, "--provider", req.Provider)
-	}
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
-	}
-	if req.Thinking != "" {
-		args = append(args, "--thinking-level", req.Thinking)
-	}
 	return args
+}
+
+func cloneLaunch(src *manager.WorkerLaunch) *manager.WorkerLaunch {
+	if src == nil {
+		return nil
+	}
+	copy := *src
+	copy.ProviderEnv = maps.Clone(src.ProviderEnv)
+	copy.AllowedTools = slices.Clone(src.AllowedTools)
+	return &copy
 }
 
 func agentWindows(list tuiosctl.WindowList) []tuiosctl.Window {

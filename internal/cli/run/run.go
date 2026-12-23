@@ -132,11 +132,18 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 		cwd = filepath.Clean(candidate)
 	}
 	step := time.Now()
-	prov, resolvedName, err := provider.ResolveProvider(model, baseURL, protocol, providerName, os.Getenv)
+	providerEnv := os.Getenv
+	if len(setup) > 0 && setup[0].ProviderEnv != nil {
+		providerEnv = setup[0].ProviderEnv
+	}
+	prov, resolvedName, err := provider.ResolveProvider(model, baseURL, protocol, providerName, providerEnv)
 	if err != nil {
 		return Env{}, err
 	}
 	credentials := provider.NewCredentialStore(nil)
+	if len(setup) > 0 && setup[0].NoAmbientCredentials {
+		credentials.DisableEnvironment()
+	}
 	credentials.SetOverride(resolvedName, apiKey)
 	diagtrace.Event("setup", "provider name=%s duration=%s", resolvedName, time.Since(step))
 	step = time.Now()
@@ -385,10 +392,8 @@ func BuiltinTools(cwd string, disabled bool) []agentcore.AgentTool {
 // like an ordinary golder session, because these agents do first-line work —
 // git, tests, builds — and a read-only shell made that impossible.
 //
-// This deliberately gives up the shell half of the repository write lease. A
-// shell command carries no lease, so an agent can touch a repository that a
-// leased agent is writing; the lease now only serializes task dispatch, where
-// the manager still refuses a second write task on the same repository.
+// Workers share the project tree. Their attempt-scoped write authorizations
+// bound lifetime and scope, but do not serialize concurrent writers.
 // taskOwned keeps the per-attempt pane lifecycle that workers rely on.
 func ManagedSessionTools(cwd string, taskOwned bool) []agentcore.AgentTool {
 	return builtinSessionTools(cwd, false, taskOwned)
@@ -405,6 +410,7 @@ func builtinSessionTools(cwd string, inspectOnly, taskOwned bool) []agentcore.Ag
 		&agenttool.AskUserTool{},
 		&agenttool.GetContextRemainingTool{},
 		&agenttool.NewContextTool{},
+		&agenttool.SwarmTool{},
 		&agenttool.WebFetchTool{},
 		&agenttool.WebSearchTool{},
 	}

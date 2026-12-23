@@ -14,7 +14,7 @@ import (
 
 func newTestWorker() *worker {
 	return &worker{
-		project:  "/repo",
+		project: "/repo", providerReady: true,
 		steering: make(chan agentcore.AgentMessage, 8),
 		pending:  make(map[string]chan manager.Question),
 		peers:    make(map[*workerproto.Peer]struct{}),
@@ -89,6 +89,29 @@ func TestAssignRunsTaskAndRejectsBusy(t *testing.T) {
 	}
 	if _, err := w.handle(context.Background(), 0, "task.assign", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("assign without a task id was accepted")
+	}
+}
+
+func TestUnreadyProviderRejectsTaskBeforeRunning(t *testing.T) {
+	w := newTestWorker()
+	w.providerReady, w.providerIssue = false, "credential unavailable"
+	started := false
+	w.runTask = func(context.Context, manager.Task, bool) { started = true }
+	args, _ := json.Marshal(manager.Task{ID: "task-1", Attempt: 1, WorkerInstance: "instance"})
+	for _, method := range []string{"task.assign", "task.reopen"} {
+		if _, err := w.handle(t.Context(), 0, method, args); err == nil {
+			t.Errorf("%s accepted an unready provider", method)
+		}
+	}
+	if started || w.running || w.current.ID != "" {
+		t.Fatal("unready worker mutated task state")
+	}
+}
+
+func TestProviderReadinessAllowsLocalOllamaWithoutKey(t *testing.T) {
+	credential := launchcfg.ResolveCredential("ollama", "", "")
+	if ready, issue := providerReadiness("llama3", "", "ollama", credential); !ready || issue != "" {
+		t.Fatalf("local provider readiness = %v, %q", ready, issue)
 	}
 }
 

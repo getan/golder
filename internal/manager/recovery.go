@@ -115,7 +115,7 @@ func (m *Manager) pruneLegacyDiscoveredWorkers() error {
 				if _, err := m.appendTaskLocked(EventTaskProgress, task); err != nil {
 					return err
 				}
-			case task.Status == TaskRunning || task.Status == TaskReview || task.Status == TaskChangesRequested || task.Status == TaskBlocked:
+			case task.Status == TaskDispatching || task.Status == TaskRunning || task.Status == TaskReview || task.Status == TaskChangesRequested || task.Status == TaskBlocked:
 				if task.WriteScope.LeaseID != "" {
 					m.leases.Release(task.WriteScope.LeaseID)
 				}
@@ -210,7 +210,7 @@ func (m *Manager) markUnreachable(ctx context.Context, worker Worker) error {
 		return err
 	}
 	for _, task := range m.activeWorkerTasksLocked(current.ID) {
-		if task.Status == TaskRunning || task.Status == TaskBlocked && task.BlockedReason == "dispatch_unknown" {
+		if task.Status == TaskDispatching || task.Status == TaskRunning || task.Status == TaskBlocked && task.BlockedReason == "dispatch_unknown" {
 			task.Status, task.BlockedReason = TaskBlocked, "worker_unreachable"
 			// Keep the lease until the worker's execution deadline: a lost
 			// connection is not proof the writer has stopped.

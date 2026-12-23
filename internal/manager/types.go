@@ -4,7 +4,11 @@
 package manager
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -32,6 +36,15 @@ const (
 	WorkerReasonGWPUnreachable       = "gwp_unreachable"
 	WorkerReasonProcessExited        = "process_exited"
 	WorkerReasonStaleHeartbeat       = "stale_heartbeat"
+)
+
+// ProviderReadiness is the last authenticated local configuration check, not a
+// network health probe. An absent value is unknown and is never dispatchable.
+type ProviderReadiness string
+
+const (
+	ProviderReady    ProviderReadiness = "ready"
+	ProviderNotReady ProviderReadiness = "not_ready"
 )
 
 // FailureCode classifies a terminal task failure so a caller can decide whether
@@ -62,40 +75,97 @@ type TaskFailure struct {
 
 // Worker is one agent pane, not a whole workspace.
 type Worker struct {
-	ID             string       `json:"id"`
-	Name           string       `json:"name,omitempty"`
-	Workspace      string       `json:"workspace"`
-	PaneID         string       `json:"paneId"`
-	ConversationID string       `json:"conversationId"`
-	WorkerInstance string       `json:"workerInstance"`
-	SessionID      string       `json:"sessionId"`
-	Project        string       `json:"project"`
-	Provider       string       `json:"provider"`
-	Model          string       `json:"model"`
-	Thinking       string       `json:"thinking"`
-	Role           string       `json:"role"`
-	Capabilities   []string     `json:"capabilities"`
-	Status         WorkerStatus `json:"status"`
-	Reason         string       `json:"reason,omitempty"`
-	LastError      string       `json:"lastError,omitempty"`
-	PID            int          `json:"pid,omitempty"`
-	Template       string       `json:"template,omitempty"`
-	GWPSocket      string       `json:"gwpSocket,omitempty"`
-	GWPTokenFile   string       `json:"gwpTokenFile,omitempty"`
-	StartedAt      time.Time    `json:"startedAt"`
-	LastSeenAt     time.Time    `json:"lastSeenAt"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name,omitempty"`
+	Workspace      string            `json:"workspace"`
+	PaneID         string            `json:"paneId"`
+	ConversationID string            `json:"conversationId"`
+	WorkerInstance string            `json:"workerInstance"`
+	SessionID      string            `json:"sessionId"`
+	Project        string            `json:"project"`
+	Provider       string            `json:"provider"`
+	Model          string            `json:"model"`
+	Thinking       string            `json:"thinking"`
+	PermissionMode string            `json:"permissionMode,omitempty"`
+	Role           string            `json:"role"`
+	Capabilities   []string          `json:"capabilities"`
+	Status         WorkerStatus      `json:"status"`
+	ProviderState  ProviderReadiness `json:"providerReadiness,omitempty"`
+	ProviderIssue  string            `json:"providerIssue,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	LastError      string            `json:"lastError,omitempty"`
+	PID            int               `json:"pid,omitempty"`
+	Template       string            `json:"template,omitempty"`
+	GWPSocket      string            `json:"gwpSocket,omitempty"`
+	GWPTokenFile   string            `json:"gwpTokenFile,omitempty"`
+	StartedAt      time.Time         `json:"startedAt"`
+	LastSeenAt     time.Time         `json:"lastSeenAt"`
+}
+
+// Dispatchable is the single admission predicate shared by projections and
+// dispatch. A reachable process is not necessarily configured or idle.
+func (w Worker) Dispatchable() bool {
+	return w.GWPSocket != "" && w.GWPTokenFile != "" && w.ProviderState == ProviderReady &&
+		(w.Status == WorkerReady || w.Status == WorkerIdle)
+}
+
+// WorkerLaunch is an ephemeral bootstrap payload. It is sent only over the
+// authenticated worker control channel and is never persisted in a task or
+// registry record. ProviderEnv is a provider-specific allowlist, not a shell
+// environment; neither it nor APIKey is copied into the worker's os.Environ.
+type WorkerLaunch struct {
+	Provider     string            `json:"provider"`
+	Model        string            `json:"model"`
+	BaseURL      string            `json:"baseUrl,omitempty"`
+	Protocol     string            `json:"protocol,omitempty"`
+	Thinking     string            `json:"thinking,omitempty"`
+	APIKey       string            `json:"apiKey,omitempty"`
+	ProviderEnv  map[string]string `json:"providerEnv,omitempty"`
+	ProxyURL     string            `json:"proxyUrl,omitempty"`
+	AllowedTools []string          `json:"allowedTools"`
+	Permissions  string            `json:"permissions"`
+	Sandbox      string            `json:"sandbox"`
+	// ResolveAPIKey remains in the owner process and can refresh an OAuth
+	// credential before a later task. It is never encoded into the bootstrap.
+	ResolveAPIKey      func(context.Context) string `json:"-"`
+	ResolvePermissions func() string                `json:"-"`
+}
+
+func (WorkerLaunch) String() string   { return "[worker launch configuration]" }
+func (WorkerLaunch) GoString() string { return "[worker launch configuration]" }
+
+// PermitsAnonymous avoids treating a keyless local inference endpoint as a
+// missing credential. Remote gateways still need an explicit credential.
+func (l WorkerLaunch) PermitsAnonymous() bool {
+	if l.Provider == "ollama" {
+		return true
+	}
+	u, err := url.Parse(l.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type CreateWorkerRequest struct {
-	Name         string   `json:"name"`
-	Template     string   `json:"template,omitempty"`
-	Workspace    string   `json:"workspace,omitempty"`
-	Project      string   `json:"project"`
-	Provider     string   `json:"provider"`
-	Model        string   `json:"model"`
-	Thinking     string   `json:"thinking,omitempty"`
-	Role         string   `json:"role,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Name         string        `json:"name"`
+	Template     string        `json:"template,omitempty"`
+	Workspace    string        `json:"workspace,omitempty"`
+	Project      string        `json:"project"`
+	Provider     string        `json:"provider"`
+	Model        string        `json:"model"`
+	Thinking     string        `json:"thinking,omitempty"`
+	Role         string        `json:"role,omitempty"`
+	Capabilities []string      `json:"capabilities,omitempty"`
+	Launch       *WorkerLaunch `json:"-"`
+	// RequireNewWorkspace prevents a fresh swarm from adopting an existing
+	// workspace that merely happens to have the same generated name.
+	RequireNewWorkspace bool `json:"-"`
 }
 
 type CreateTaskRequest struct {
@@ -123,6 +193,7 @@ type EvidenceRequest struct {
 type ReviewRequest struct {
 	Verdict           string   `json:"verdict"`
 	Attempt           int      `json:"attempt,omitempty"`
+	WorkerInstance    string   `json:"workerInstance,omitempty"`
 	Comments          []string `json:"comments,omitempty"`
 	RequestedEvidence []string `json:"requestedEvidence,omitempty"`
 }
@@ -153,6 +224,7 @@ type TaskStatus string
 
 const (
 	TaskQueued           TaskStatus = "queued"
+	TaskDispatching      TaskStatus = "dispatching"
 	TaskRunning          TaskStatus = "running"
 	TaskBlocked          TaskStatus = "blocked"
 	TaskReview           TaskStatus = "review"
@@ -179,6 +251,7 @@ type WriteScope struct {
 type TaskProgress struct {
 	Step         string       `json:"step"`
 	LastTool     string       `json:"lastTool,omitempty"`
+	OutputTail   string       `json:"outputTail,omitempty"`
 	FilesChanged []FileChange `json:"filesChanged,omitempty"`
 	Tests        string       `json:"tests,omitempty"`
 	Tokens       int          `json:"tokens,omitempty"`
@@ -190,6 +263,9 @@ func (p *TaskProgress) Merge(update TaskProgress) {
 	}
 	if update.LastTool != "" {
 		p.LastTool = update.LastTool
+	}
+	if update.OutputTail != "" {
+		p.OutputTail = update.OutputTail
 	}
 	if len(update.FilesChanged) != 0 {
 		p.FilesChanged = update.FilesChanged
@@ -290,6 +366,7 @@ const (
 	EventWorkerStopped        EventKind = "worker.stopped"
 	EventWorkerDestroyed      EventKind = "worker.destroyed"
 	EventTaskCreated          EventKind = "task.created"
+	EventTaskDispatching      EventKind = "task.dispatching"
 	EventTaskAssigned         EventKind = "task.assigned"
 	EventTaskDispatchRejected EventKind = "task.dispatch_rejected"
 	EventTaskProgress         EventKind = "task.progress"
@@ -322,7 +399,7 @@ type Event struct {
 
 func (e Event) WakesManager() bool {
 	switch e.Kind {
-	case EventTaskReview, EventTaskBlocked, EventWorkerQuestion:
+	case EventTaskReview, EventTaskBlocked, EventTaskFailed, EventWorkerQuestion:
 		return true
 	default:
 		return false

@@ -1,0 +1,421 @@
+package tui
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/golderhome"
+	"github.com/getan/golder/internal/hostcompat"
+	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/permissions"
+	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/runtime"
+	"github.com/getan/golder/internal/seatbelt"
+)
+
+// swarmController belongs to one conversation, not to a workspace or a global
+// manager. Closing it detaches its control connections; it does not stop any
+// worker pane the person has not explicitly asked to stop.
+type swarmController struct {
+	core      *manager.Manager
+	project   string
+	sessionID string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	launch    manager.WorkerLaunch
+	creds     *provider.CredentialStore
+	perms     *permissions.State
+	observed  map[string]bool
+	pending   int
+	closed    bool
+	closeDone chan struct{}
+	closeErr  error
+}
+
+func newSwarmController(sessionID, project string, backend manager.Backend) (*swarmController, error) {
+	if sessionID == "" || sessionID == "." || sessionID == ".." || filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
+		return nil, errors.New("invalid session identity")
+	}
+	// A nested working directory is an actual security boundary. Expanding it
+	// to the repository root would give workers access the owner did not grant.
+	project = permissions.Canonical(project)
+	if project == "" {
+		return nil, errors.New("cannot resolve the current project")
+	}
+	if info, err := os.Stat(project); err != nil || !info.IsDir() {
+		return nil, errors.New("current project is not an existing directory")
+	}
+	if state := golderhome.Dir(); state == "" || permissions.InsideResolved(project, state) || permissions.InsideResolved(state, project) {
+		return nil, errors.New("start swarm in a project separate from Golder's private state directory")
+	}
+	if backend == nil {
+		return nil, errors.New("swarm backend is unavailable")
+	}
+	root := golderhome.File(filepath.Join("swarm", sessionID))
+	core, err := manager.NewManager(root, backend)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.RequireRevalidation(); err != nil {
+		_ = core.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{})}, nil
+}
+
+func (c *swarmController) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		done := c.closeDone
+		c.mu.Unlock()
+		<-done
+		return c.closeErr
+	}
+	c.closed = true
+	c.launch = manager.WorkerLaunch{}
+	c.creds = nil
+	c.perms = nil
+	c.cancel()
+	c.mu.Unlock()
+	err := c.core.Close()
+	c.mu.Lock()
+	c.closeErr = err
+	close(c.closeDone)
+	c.mu.Unlock()
+	return err
+}
+
+func (c *swarmController) updateLaunch(launch manager.WorkerLaunch, creds *provider.CredentialStore) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		launch.ProviderEnv = maps.Clone(launch.ProviderEnv)
+		launch.AllowedTools = slices.Clone(launch.AllowedTools)
+		c.launch, c.creds = launch, creds
+	}
+}
+
+func (s *runSession) updateSwarmLaunch() {
+	if s == nil || s.swarm == nil || s.live == nil {
+		return
+	}
+	live := s.live
+	launch := manager.WorkerLaunch{Provider: live.ProviderName, Model: live.Model, BaseURL: live.BaseURL,
+		Protocol: live.Protocol, Thinking: string(live.ThinkingLevel), ProxyURL: provider.ProxyURL(),
+		Permissions: s.perms.Mode().String(), Sandbox: "auto", ProviderEnv: make(map[string]string)}
+	switch seatbelt.ModeFromEnv() {
+	case seatbelt.ModeOff:
+		launch.Sandbox = "off"
+	case seatbelt.ModeEnforce:
+		launch.Sandbox = "enforce"
+	}
+	if spec, ok := provider.LookupProviderSpec(live.ProviderName); ok {
+		if !provider.IsSpecialAuthProvider(spec) {
+			launch.BaseURL = provider.ResolveBaseURL(spec, live.BaseURL, os.Getenv)
+		}
+		for _, name := range provider.WorkerProviderEnvNames(spec) {
+			// The selected credential is resolved at dispatch, never copied from
+			// another provider's environment or exposed to a worker shell.
+			if slices.Contains(spec.EnvVars, name) || strings.Contains(name, "SECRET") || strings.Contains(name, "ACCESS_KEY") {
+				continue
+			}
+			if value := os.Getenv(name); value != "" {
+				launch.ProviderEnv[name] = value
+			}
+		}
+	}
+	if s.reg != nil {
+		for _, tool := range s.reg.List() {
+			if tool.Name() != "swarm" && tool.Name() != "task" {
+				launch.AllowedTools = append(launch.AllowedTools, tool.Name())
+			}
+		}
+	}
+	s.swarm.updateLaunch(launch, s.creds)
+}
+
+func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, errors.New("session closed")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	var args struct {
+		Action, Name, Goal, Mode, TaskID, WorkerID, Instance, QuestionID, Message, Verdict string
+		Attempt                                                                            int
+		Comments                                                                           []string
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return nil, errors.New("invalid action")
+	}
+	switch args.Action {
+	case "status":
+		return c.core.View(time.Now()), nil
+	case "spawn":
+		if strings.TrimSpace(args.Name) == "" || strings.TrimSpace(args.Goal) == "" || len(args.Goal) > 4096 {
+			return nil, errors.New("spawn requires a worker name and bounded goal")
+		}
+		if args.Mode == "" {
+			args.Mode = "read"
+		}
+		if args.Mode != "read" && args.Mode != "write" {
+			return nil, errors.New("mode must be read or write")
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, errors.New("session closed")
+		}
+		active := c.pending
+		for _, worker := range c.core.Workers() {
+			if worker.Status != manager.WorkerStopped && worker.Status != manager.WorkerDestroyed {
+				active++
+			}
+		}
+		if active >= runtime.MaxSubagents() {
+			c.mu.Unlock()
+			return nil, errors.New("worker limit reached; reuse or stop an existing worker")
+		}
+		c.pending++
+		launch, creds, perms := c.launch, c.creds, c.perms
+		launch.ProviderEnv, launch.AllowedTools = maps.Clone(c.launch.ProviderEnv), slices.Clone(c.launch.AllowedTools)
+		c.mu.Unlock()
+		defer func() { c.mu.Lock(); c.pending--; c.mu.Unlock() }()
+		if perms != nil {
+			mode := perms.Mode()
+			if mode == permissions.ReadOnly {
+				return nil, errors.New("worker creation is unavailable in read-only mode")
+			}
+			launch.Permissions = mode.String()
+			launch.ResolvePermissions = func() string {
+				if c.ctx.Err() != nil {
+					return ""
+				}
+				return perms.Mode().String()
+			}
+		}
+		if creds != nil {
+			launch.APIKey = creds.GetAPIKey(ctx, launch.Provider)
+			selected := launch.Provider
+			launch.ResolveAPIKey = func(ctx context.Context) string { return creds.GetAPIKey(ctx, selected) }
+		}
+		if spec, ok := provider.LookupProviderSpec(launch.Provider); ok && launch.APIKey != "" {
+			if launch.ProviderEnv == nil {
+				launch.ProviderEnv = make(map[string]string)
+			}
+			for _, name := range spec.EnvVars {
+				launch.ProviderEnv[name] = launch.APIKey
+			}
+		}
+		template := "read-only"
+		if args.Mode == "write" {
+			template = "coding"
+		}
+		createReq := manager.CreateWorkerRequest{Name: args.Name, Project: c.project, Template: template, Launch: &launch}
+		if hostcompat.Resolve(os.Getenv).Multiplexer != hostcompat.MuxGolder {
+			digest := sha256.Sum256([]byte(c.sessionID + "\x00" + args.Name))
+			createReq.Workspace = fmt.Sprintf("sw-%x", digest[:10])
+			createReq.RequireNewWorkspace = true
+		}
+		worker, err := c.core.CreateWorker(ctx, createReq)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"workerId": worker.ID, "instance": worker.WorkerInstance, "status": worker.Status,
+			"providerReadiness": worker.ProviderState, "providerIssue": worker.ProviderIssue, "dispatchable": worker.Dispatchable()}
+		if !worker.Dispatchable() {
+			return out, nil
+		}
+		if err := c.checkWorkerBinding(worker.ID, worker.WorkerInstance); err != nil {
+			return nil, fmt.Errorf("worker %s was created but not assigned: %w", worker.ID, err)
+		}
+		req := manager.CreateTaskRequest{Goal: args.Goal, Mode: args.Mode}
+		if args.Mode == "write" {
+			req.Repo = c.project
+		}
+		task, err := c.core.CreateTask(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("worker %s created, but task creation failed: %w", worker.ID, err)
+		}
+		assigned, err := c.core.AssignTaskInstance(ctx, task.ID, worker.ID, worker.WorkerInstance)
+		if err != nil {
+			return nil, fmt.Errorf("worker %s and task %s created, but assignment failed: %w", worker.ID, task.ID, err)
+		}
+		out["taskId"], out["attempt"], out["taskStatus"] = assigned.ID, assigned.Attempt, assigned.Status
+		return out, nil
+	case "assign":
+		if args.WorkerID == "" || args.Instance == "" || strings.TrimSpace(args.Goal) == "" || len(args.Goal) > 4096 {
+			return nil, errors.New("assign requires workerId, instance and a bounded goal")
+		}
+		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
+			return nil, err
+		}
+		if args.Mode == "" {
+			args.Mode = "read"
+		}
+		if args.Mode != "read" && args.Mode != "write" {
+			return nil, errors.New("mode must be read or write")
+		}
+		req := manager.CreateTaskRequest{Goal: args.Goal, Mode: args.Mode}
+		if args.Mode == "write" {
+			req.Repo = c.project
+		}
+		task, err := c.core.CreateTask(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		assigned, err := c.core.AssignTaskInstance(ctx, task.ID, args.WorkerID, args.Instance)
+		if err != nil {
+			return nil, fmt.Errorf("task %s was queued but not assigned: %w", task.ID, err)
+		}
+		return assigned, nil
+	case "wait":
+		if args.TaskID == "" {
+			return nil, errors.New("wait requires taskId")
+		}
+		wait, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		task, err := c.core.Wait(wait, args.TaskID)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return map[string]any{"taskId": task.ID, "status": task.Status, "waiting": true}, nil
+		}
+		if err == nil {
+			c.markObserved(task)
+		}
+		return task, err
+	case "send":
+		return c.core.SendMessageAttempt(ctx, args.TaskID, "send", args.Message, args.Attempt, args.Instance)
+	case "answer":
+		if args.Attempt < 1 || args.Instance == "" || args.QuestionID == "" {
+			return nil, errors.New("answer requires a question, attempt and worker instance")
+		}
+		return c.core.AnswerQuestion(ctx, manager.AnswerRequest{TaskID: args.TaskID, QuestionID: args.QuestionID,
+			Answer: args.Message, Attempt: args.Attempt, WorkerInstance: args.Instance})
+	case "review":
+		if args.Attempt < 1 || args.Instance == "" || len(args.Comments) > 8 {
+			return nil, errors.New("review requires an attempt, worker instance and at most eight comments")
+		}
+		return c.core.ReviewTask(ctx, args.TaskID, manager.ReviewRequest{Verdict: args.Verdict, Attempt: args.Attempt, WorkerInstance: args.Instance, Comments: args.Comments})
+	case "reopen":
+		task, ok := c.core.Task(args.TaskID)
+		if !ok {
+			return nil, manager.ErrTaskNotFound
+		}
+		if err := c.checkWorkerBinding(task.Assignee, args.Instance); err != nil {
+			return nil, err
+		}
+		return c.core.ReopenTaskAttempt(ctx, args.TaskID, args.Attempt, args.Instance)
+	case "stop":
+		if args.WorkerID == "" || args.Instance == "" {
+			return nil, errors.New("stop requires workerId and instance")
+		}
+		if err := c.core.StopWorkerInstance(ctx, args.WorkerID, args.Instance); err != nil {
+			return nil, err
+		}
+		return map[string]string{"workerId": args.WorkerID, "status": "stopped"}, nil
+	default:
+		return nil, errors.New("unknown action")
+	}
+}
+
+func (c *swarmController) checkWorkerBinding(workerID, instance string) error {
+	worker, ok := c.core.WorkersByID(workerID)
+	if !ok || instance == "" || worker.WorkerInstance != instance {
+		return errors.New("worker instance changed; inspect status before retrying")
+	}
+	c.mu.Lock()
+	launch, perms := c.launch, c.perms
+	c.mu.Unlock()
+	if perms != nil && worker.PermissionMode != perms.Mode().String() {
+		return errors.New("session permissions changed; create a new worker with the current policy")
+	}
+	if worker.Provider != launch.Provider || worker.Model != launch.Model {
+		return errors.New("session provider or model changed; create a new worker for the current route")
+	}
+	return nil
+}
+
+func swarmTaskStateKey(task manager.Task) string {
+	return fmt.Sprintf("%s/%d/%s/%s", task.ID, task.Attempt, task.WorkerInstance, manager.TaskStateKey(task))
+}
+
+func (c *swarmController) markObserved(task manager.Task) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.observed == nil || len(c.observed) >= 512 {
+		c.observed = make(map[string]bool)
+	}
+	c.observed[swarmTaskStateKey(task)] = true
+}
+
+func (c *swarmController) wasObserved(task manager.Task) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.observed[swarmTaskStateKey(task)]
+}
+
+func (s *runSession) attachSwarm(c *swarmController) error {
+	if s == nil || s.reg == nil || s.agentCtx == nil || s.perms == nil {
+		return errors.New("session tools are unavailable")
+	}
+	if c == nil || c.ctx.Err() != nil {
+		return errors.New("swarm session was closed")
+	}
+	tool, ok := s.reg.Get("swarm")
+	if !ok {
+		return errors.New("swarm is disabled by the current tool policy")
+	}
+	swarm, ok := tool.(*agenttool.SwarmTool)
+	if !ok {
+		return errors.New("swarm tool is unavailable")
+	}
+	s.swarm = c
+	c.mu.Lock()
+	c.perms = s.perms
+	c.mu.Unlock()
+	s.updateSwarmLaunch()
+	swarm.Bind(c, s.perms)
+	if s.agentCtx.ActivatedTools == nil {
+		s.agentCtx.ActivatedTools = make(map[string]bool)
+	}
+	s.agentCtx.ActivatedTools["swarm"] = true
+	return nil
+}
+
+func (s *runSession) closeSwarm() {
+	if s == nil {
+		return
+	}
+	if s.swarmLifeCancel != nil {
+		s.swarmLifeCancel()
+		s.swarmLifeCancel = nil
+	}
+	if s.swarm == nil {
+		return
+	}
+	if tool, ok := s.reg.Get("swarm"); ok {
+		if swarm, ok := tool.(*agenttool.SwarmTool); ok {
+			swarm.Bind(nil, nil)
+		}
+	}
+	_ = s.swarm.Close()
+	s.swarm = nil
+}
+
+var _ agenttool.SwarmHandler = (*swarmController)(nil)
+var _ agentcore.AgentTool = (*agenttool.SwarmTool)(nil)

@@ -173,6 +173,7 @@ type CredentialStore struct {
 	config    *APIKeyConfig
 	sources   map[string]*TokenSource // provider → OAuth token source
 	overrides map[string]string       // provider → explicit key (highest static priority)
+	noEnv     bool                    // do not fall back to this process's ambient credentials
 }
 
 // NewCredentialStore builds a store over an optional config file. A nil config
@@ -186,6 +187,14 @@ func NewCredentialStore(config *APIKeyConfig) *CredentialStore {
 		sources:   make(map[string]*TokenSource),
 		overrides: make(map[string]string),
 	}
+}
+
+// DisableEnvironment prevents a separately launched worker from silently using
+// the workspace daemon's unrelated provider credentials.
+func (c *CredentialStore) DisableEnvironment() {
+	c.mu.Lock()
+	c.noEnv = true
+	c.mu.Unlock()
 }
 
 // SetOverride records an explicit API key for a provider that wins over the
@@ -230,6 +239,7 @@ func (c *CredentialStore) GetAPIKey(ctx context.Context, provider string) string
 	c.mu.RLock()
 	src := c.sources[provider]
 	override := c.overrides[provider]
+	noEnv := c.noEnv
 	cfgKey := ""
 	if c.config != nil {
 		cfgKey = c.config.Keys[provider]
@@ -245,8 +255,10 @@ func (c *CredentialStore) GetAPIKey(ctx context.Context, provider string) string
 	if override != "" {
 		return override
 	}
-	if env := envAPIKey(provider); env != "" {
-		return env
+	if !noEnv {
+		if env := envAPIKey(provider); env != "" {
+			return env
+		}
 	}
 	return cfgKey
 }
@@ -299,14 +311,19 @@ func (s CredentialStatus) Source() string {
 // config/override/OAuth source; the env layer is always probed.
 func (c *CredentialStore) Status(provider string) CredentialStatus {
 	var st CredentialStatus
-	if name, ok := EnvCredentialVar(provider); ok {
-		st.EnvVar = name
-	}
 	if c == nil {
+		if name, ok := EnvCredentialVar(provider); ok {
+			st.EnvVar = name
+		}
 		return st
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !c.noEnv {
+		if name, ok := EnvCredentialVar(provider); ok {
+			st.EnvVar = name
+		}
+	}
 	st.OAuth = c.sources[provider] != nil
 	st.Override = c.overrides[provider] != ""
 	if c.config != nil {

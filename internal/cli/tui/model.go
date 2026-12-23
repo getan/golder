@@ -32,7 +32,6 @@ import (
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/history"
 	"github.com/getan/golder/internal/judge"
-	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/memory"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
@@ -330,7 +329,7 @@ type Model struct {
 	// the task's toolEndMsg removes it. View renders it as a multi-line panel just
 	// above the spinner; it contributes zero rows when empty.
 	subagents       subagentPanel
-	managerPanel    managerPanel
+	swarm           swarmPanel
 	background      backgroundPanel
 	backgroundRows  int
 	backgroundCache backgroundSnapshot
@@ -417,9 +416,6 @@ func newModelForSession(opts Options, s *runSession) Model {
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = ""
-	}
-	if opts.Manager != nil && opts.Manager.Project != "" {
-		cwd = opts.Manager.Project
 	}
 	theme := DefaultTheme()
 	if s == nil {
@@ -1098,13 +1094,10 @@ func (m Model) resumeSession(arg string) (tea.Model, tea.Cmd) {
 // requested declaratively via the AltScreen field on the View returned by View.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{func() tea.Msg { return gitRefreshStartMsg{} }, m.input.Focus(), browserContinuationTickCmd()}
-	if m.session != nil && m.session.trusted && m.live != nil && !m.pendingTrust && m.opts.Manager == nil {
+	if m.session != nil && m.session.trusted && m.live != nil && !m.pendingTrust {
 		if warm := provider.PrewarmFunc(m.live.Provider); warm != nil {
 			cmds = append(cmds, func() tea.Msg { warm(context.Background()); return nil })
 		}
-	}
-	if m.opts.Manager != nil {
-		cmds = append(cmds, managerRefresh(m.opts.Manager, true))
 	}
 	if cmd := m.waitUpdateTick(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -1168,43 +1161,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// it points at before this event reads or moves its endpoints.
 	m.syncSeedShift()
 	switch msg := msg.(type) {
-	case managerRefreshMsg:
-		return m.updateManager(msg)
-	case managerPreviewMsg:
-		if m.opts.Manager == nil {
-			return m, nil
-		}
-		switch {
-		case msg.err != nil:
-			m.managerPanel.notice = "preview failed: " + manager.Brief(msg.err.Error(), 120)
-		case strings.TrimSpace(msg.text) == "":
-			m.managerPanel.notice = msg.worker + ": pane is empty"
-		default:
-			// The capture can be tens of lines, so it goes to the transcript where
-			// it scrolls and stays readable; the notice only says where to look.
-			m.managerPanel.notice = "captured " + msg.worker
-			m.transcript.addSystem("Pane · " + msg.worker + "\n" + strings.TrimRight(msg.text, "\n"))
-		}
-		m.relayout()
-		return m, nil
-	case managerReviewMsg:
-		if m.opts.Manager == nil {
-			return m, nil
-		}
-		m.managerPanel.reviewing = false
-		if msg.err != nil {
-			delete(m.managerPanel.seen, msg.key)
-			m.managerPanel.reviewRetryAt = time.Now().Add(30 * time.Second)
-			m.transcript.addSystem("Manager advisory review did not finish; the task still needs a decision.")
-		} else if err := m.opts.Manager.Core.RecordRecommendation(msg.input, msg.text); err != nil {
-			delete(m.managerPanel.seen, msg.key)
-			m.managerPanel.reviewRetryAt = time.Now().Add(30 * time.Second)
-			m.transcript.addSystem("Manager advisory review could not be saved; the task still needs a decision.")
-		} else {
-			m.transcript.addSystem("Advisory review · " + msg.input.ID + ": " + msg.text)
-		}
-		m.relayout()
-		return m, nil
+	case swarmOpenedMsg:
+		return m.finishSwarmOpen(msg)
+	case swarmRefreshMsg:
+		return m.updateSwarm(msg)
+	case swarmReviewedMsg:
+		return m.finishSwarmReview(msg)
 	case mobileStartMsg:
 		return m.finishMobileRemote(msg)
 	case mobileActionMsg:
@@ -1620,9 +1582,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.resume.pending && msg.String() == "esc" {
 			return m.cancelResume(), nil
 		}
-		if m.opts.Manager != nil && !m.approval.active && !m.pendingTrust {
-			if handled, cmd := m.managerKey(msg.String()); handled {
-				m.relayout()
+		if !m.approval.active && !m.pendingTrust {
+			if handled, cmd := m.swarmKey(msg.String()); handled {
 				return m, cmd
 			}
 		}
@@ -2998,6 +2959,9 @@ func (m Model) runSlash(line string) (tea.Model, tea.Cmd) {
 	if (m.remoteStarting || m.session != nil && m.session.remote != nil && m.session.remote.pairing) && line != "/remote-control" && !strings.HasPrefix(line, "/remote-control ") {
 		m.transcript.addSystem("Finish or cancel remote pairing before starting another operation.")
 		return m, nil
+	}
+	if line == "/swarm" {
+		return m.openSwarm()
 	}
 	if line == "/bg" {
 		if m.height > 0 && m.height < 8 {
@@ -4674,6 +4638,9 @@ func (m Model) view() tea.View {
 	if m.docxWizard != nil {
 		return tea.View{Content: m.docxWizard.view(), AltScreen: m.altScreen()}
 	}
+	if m.swarm.open && m.session != nil && m.session.swarm != nil && !m.approval.active && !m.pendingTrust {
+		return tea.View{Content: m.swarmView(), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
+	}
 
 	content, inputRow := m.renderContent()
 	content = m.applySelection(content)
@@ -4759,7 +4726,7 @@ func (m Model) renderContent() (string, int) {
 		}
 		inputRow += rows
 	}
-	for _, line := range m.managerLines(width) {
+	for _, line := range m.swarmLines(width) {
 		b.WriteString(line)
 		b.WriteByte('\n')
 		inputRow++
@@ -5156,7 +5123,7 @@ func (m *Model) relayout() {
 	}
 	rows := m.height - 1 - m.input.Height() - len(m.composerExtraLines(m.width)) -
 		overlayRows - m.histSearchRows() - len(m.browserCardLines(m.width))
-	rows -= len(m.managerLines(m.width))
+	rows -= len(m.swarmLines(m.width))
 	m.backgroundRows = m.backgroundReservedRows()
 	rows -= m.backgroundRows
 	if m.running {

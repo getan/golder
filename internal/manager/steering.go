@@ -23,6 +23,18 @@ type TaskQuestion struct {
 }
 
 func (m *Manager) SendMessage(ctx context.Context, taskID, kind, body string) (Task, error) {
+	return m.sendMessage(ctx, taskID, kind, body, 0, "")
+}
+
+// SendMessageAttempt binds a message to the exact run shown to the operator.
+func (m *Manager) SendMessageAttempt(ctx context.Context, taskID, kind, body string, attempt int, instance string) (Task, error) {
+	if attempt < 1 || instance == "" {
+		return Task{}, errors.New("manager: task attempt and worker instance are required")
+	}
+	return m.sendMessage(ctx, taskID, kind, body, attempt, instance)
+}
+
+func (m *Manager) sendMessage(ctx context.Context, taskID, kind, body string, attempt int, instance string) (Task, error) {
 	method, ok := map[string]string{"send": "worker.send", "advice": "task.advise", "evidence": "task.request_evidence"}[kind]
 	if !ok || strings.TrimSpace(body) == "" || len(body) > 4096 {
 		return Task{}, errors.New("manager: expected a nonempty message of at most 4096 bytes")
@@ -32,6 +44,9 @@ func (m *Manager) SendMessage(ctx context.Context, taskID, kind, body string) (T
 	task, ok := m.tasks.Get(taskID)
 	if !ok {
 		return Task{}, ErrTaskNotFound
+	}
+	if attempt != 0 && (task.Attempt != attempt || task.WorkerInstance != instance) {
+		return Task{}, errors.New("manager: task attempt changed; request fresh confirmation")
 	}
 	if task.Status != TaskRunning && task.Status != TaskBlocked && task.Status != TaskReview && task.Status != TaskChangesRequested {
 		return Task{}, errors.New("manager: task is not active")

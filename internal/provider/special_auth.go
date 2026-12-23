@@ -36,6 +36,25 @@ func IsSpecialAuthProvider(spec ProviderSpec) bool {
 	return strings.HasPrefix(spec.Name, "cloudflare-")
 }
 
+// WorkerProviderEnvNames is the only environment metadata a worker bootstrap
+// may consult. Values travel through the private control channel, never as a
+// general-purpose process environment or arbitrary model-provided variables.
+func WorkerProviderEnvNames(spec ProviderSpec) []string {
+	names := append([]string(nil), spec.EnvVars...)
+	names = append(names, BaseURLEnvVars(spec)...)
+	switch spec.Name {
+	case "azure-openai-responses":
+		names = append(names, "AZURE_OPENAI_RESOURCE_NAME", "AZURE_OPENAI_API_VERSION", "AZURE_OPENAI_DEPLOYMENT_NAME_MAP")
+	case "amazon-bedrock":
+		names = append(names, "AWS_REGION", "AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+	case "google-vertex":
+		names = append(names, "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS")
+	case "cloudflare-workers-ai", "cloudflare-ai-gateway":
+		names = append(names, "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID")
+	}
+	return names
+}
+
 // ResolveSpecialProvider validates the required parameters for a special-auth
 // provider and constructs the matching wire driver against the composed base
 // URL. flagBaseURL is the explicit --base-url override (highest precedence, wins

@@ -53,7 +53,7 @@ func (b *fakeBackend) CreateWorker(_ context.Context, req CreateWorkerRequest) (
 		ConversationID: "conv-" + req.Name, WorkerInstance: "inst-" + req.Name,
 		SessionID: "sess-" + req.Name, Project: req.Project, Provider: req.Provider,
 		Model: req.Model, Thinking: req.Thinking, Role: req.Role,
-		Capabilities: req.Capabilities, Status: WorkerReady, StartedAt: time.Now().UTC(),
+		Capabilities: req.Capabilities, Status: WorkerReady, ProviderState: ProviderReady, StartedAt: time.Now().UTC(),
 		GWPSocket: "socket-" + req.Name, GWPTokenFile: "token-" + req.Name,
 	}
 	b.workers[worker.ID] = worker
@@ -130,10 +130,10 @@ func TestManagerWorkerLifecycleAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AssignTask(ctx, second.ID, "ui"); !errors.Is(err, ErrLeaseBusy) {
-		t.Fatalf("second write assign error = %v, want ErrLeaseBusy", err)
+	if _, err := m.AssignTask(ctx, second.ID, "ui"); err != nil {
+		t.Fatalf("parallel write assignment: %v", err)
 	}
-	if got, _ := m.tasks.Get(second.ID); got.Status != TaskBlocked || got.BlockedReason != "lease_busy" {
+	if got, _ := m.tasks.Get(second.ID); got.Status != TaskRunning || got.WriteScope.LeaseID == "" {
 		t.Fatalf("second task = %+v", got)
 	}
 	if err := m.DestroyWorker(ctx, "auth", false); err == nil {
@@ -147,6 +147,12 @@ func TestManagerWorkerLifecycleAndLease(t *testing.T) {
 	}
 	if _, ok := m.registry.Get("auth"); ok {
 		t.Fatal("destroyed worker still registered")
+	}
+	if len(m.Leases()) != 1 {
+		t.Fatalf("other worker's authorization was lost: %+v", m.Leases())
+	}
+	if err := m.DestroyWorker(ctx, "ui", true); err != nil {
+		t.Fatal(err)
 	}
 	if len(m.Leases()) != 0 {
 		t.Fatalf("leases not released: %+v", m.Leases())

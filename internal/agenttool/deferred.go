@@ -19,19 +19,13 @@ var deferredBuiltinNames = map[string]bool{
 	"workspace":        true,
 	"webfetch":         true,
 	"websearch":        true,
+	"swarm":            true,
 	"session_search":   true,
 	"memory_search":    true,
 	"memory_core":      true,
 	"schedule_create":  true,
 	"schedule_list":    true,
 	"schedule_delete":  true,
-	"workers_list":     true,
-	"workers_status":   true,
-	"tasks_report":     true,
-	"tasks_status":     true,
-	"approvals_list":   true,
-	"paths_list":       true,
-	"project_context":  true,
 }
 
 // DeferredSchema reports whether tool's full schema should wait for load_tools.

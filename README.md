@@ -10,7 +10,7 @@
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
 [![Release](https://github.com/getan/golder/actions/workflows/release.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/release.yml)
 
-Golder is an open-source AI coding agent in Go. This page focuses on what other coding agents do not ship together: a native desktop workspace and a native Android app, an agent + shell + browser terminal workspace, Manager mode for multi-worker work, and an app ecosystem you can plug in. Standard capabilities (file edits, shell, sessions, providers, approvals, OS sandboxing, credential redaction) are built in; see `golder --help` for the full list.
+Golder is an open-source AI coding agent in Go. This page focuses on what other coding agents do not ship together: a native desktop workspace and a native Android app, an agent + shell + browser terminal workspace, session-scoped Swarm coordination, and an app ecosystem you can plug in. Standard capabilities (file edits, shell, sessions, providers, approvals, OS sandboxing, credential redaction) are built in; see `golder --help` for the full list.
 
 - Website (screenshots, demo, installers): <https://golder-cli.pages.dev/en/>
 - Plugin ecosystem and extra apps: [`golder-extras`](https://github.com/getan/golder-extras)
@@ -143,25 +143,14 @@ More on extensions: [extension guide](docs/extensions-usage.md) and [first-party
 - **Native desktop workspace, not a terminal wrapper.** Golder GUI brings projects, sessions, streamed conversations, diff cards, approvals, file and change views, a browser surface and an optional terminal into one app, plus **Desktop Computer Use** on a user-selected window. See the [GUI guide](gui/README.md).
 - **Native Android app.** Kotlin/Compose runs the shared Go Agent in-process over JNI. Projects, file and Git tools, sessions and approvals stay on the phone; it adds Keystore credentials, background keep-alive, structured Git, GitHub Actions APK build/download, an **Install APK** action and `android_use` app control. See [Android JNI](docs/android-jni.md) and [AndroidUse](docs/android-use.md).
 - **Terminal workspace with agent, shell and browser in one panel.** `golder workspace` keeps the agent, a shell and a browser side by side, with focus-as-input, presets (`debug-fullstack`, `data-analysis`, `review`), `snapshot` for all-pane context, and detached daemons (`Ctrl+b d`) per named session. It also runs as a first-class agent inside [tuios](https://github.com/Gaurav-Gosain/tuios) / [herdr](https://github.com/herdrdev/herdr) with rail/Inbox reporting via `golder host-compat install`.
-- **Manager mode.** `golder manager` opens a Manager session and TUI over the workspace control plane: it reviews workers' evidence, advises or requests changes, assigns tasks, tracks progress and enforces one write lease per repository. Workers are agent panes in `golder workspace`; the desktop `Mgr` panel shows a read-only snapshot.
+- **Swarm in the current session.** Open `/swarm` in the terminal UI and ask the current agent to delegate independent work. The coordinator and workers share the project tree; a compact activity strip and a dedicated view show worker progress and review state.
 - **Extensions and a ready app ecosystem.** `/extensions` manages declarative CLI tools, MCP services, legacy RPC plugins and Skills behind the same approval gate. First-party helpers cover Feishu/Lark + Meegle and Word documents; the third-party [`golder-extras`](https://github.com/getan/golder-extras) repo ships Telegram, NetEase Cloud Music, Bilibili, Weibo and Xueqiu clients.
 
-## Manager mode
+## Swarm
 
-`golder manager` opens a Manager session and TUI over the workspace control plane. Manager is itself a Golder session (defaulting to a stronger model): it reviews workers' evidence and advises or requests changes first, and shows every worker's task and progress second.
+Start `golder`, enter `/swarm`, then ask the existing agent to delegate the independent parts of your task. Press Esc to return to the conversation; `/swarm` reopens the worker tree. Select a worker with the arrow keys, and explicitly confirm a completed task's review with `a` (approve) or `x` (reject).
 
-```bash
-golder manager                 # interactive Manager TUI (default on a TTY)
-golder manager status          # workers, tasks and write leases
-golder manager create --name api --project ~/src/api
-golder manager assign --worker api --goal "fix the failing tests"
-golder manager review --task <id> --verdict approve|needs_changes|reject
-```
-
-- Reviews are not runtime approvals: Manager can advise, reopen or reject, but never auto-approves tool calls, merges or high-risk actions for you.
-- One repository has at most one writer lease; other workers read, review or run tests, and write tasks use `apply_patch` under that lease.
-- The desktop GUI `Mgr` panel shows a read-only snapshot (refresh and expand a worker).
-- Full command reference and boundaries: [docs/golder-manager.md](docs/golder-manager.md).
+Workers inherit the session's selected provider, model, endpoint and effective credential through a private control channel. They share the project tree, so assign non-overlapping file scopes and review their changes: concurrent writes are **not** conflict-free. A task verdict is not a runtime tool approval, and unattended workers stop when a person is required. Swarm is currently available in the terminal UI; closing its view does not stop its workers. See [the Swarm guide](docs/swarm.md) for lifecycle and security boundaries.
 
 ## Install
 

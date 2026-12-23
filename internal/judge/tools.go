@@ -126,6 +126,7 @@ var tools = map[string]toolInfo{
 	"tuios":     {paths: func(raw json.RawMessage) []string { return facadePaths("tuios", raw) }},
 	"terminal":  {paths: func(raw json.RawMessage) []string { return facadePaths("terminal", raw) }},
 	"workspace": {paths: func(raw json.RawMessage) []string { return facadePaths("workspace", raw) }},
+	"swarm":     {},
 }
 
 func facadePaths(tool string, raw json.RawMessage) []string {
@@ -165,6 +166,15 @@ func readOnlyAllowed(name string) bool {
 // read and control actions, so /permissions read-only must inspect its action
 // instead of treating the whole tool as writable.
 func readOnlyAllowedCall(name string, args json.RawMessage) bool {
+	if strings.EqualFold(strings.TrimSpace(name), "swarm") {
+		var a struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(args, &a) != nil {
+			return false
+		}
+		return a.Action == "status" || a.Action == "wait"
+	}
 	if strings.EqualFold(strings.TrimSpace(name), "tuios") || strings.EqualFold(strings.TrimSpace(name), "terminal") {
 		var a struct {
 			Action string `json:"action"`

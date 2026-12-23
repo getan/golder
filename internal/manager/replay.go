@@ -39,10 +39,11 @@ type WorkerHello struct {
 	Project  string `json:"project"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	Running  bool   `json:"running"`
 	// ProviderReady is the worker's own local configuration check (model
 	// resolved, provider known, credential present). It is not a network probe:
 	// a gateway outage still surfaces at dispatch time.
-	ProviderReady bool   `json:"providerReady"`
+	ProviderReady *bool  `json:"providerReady"`
 	ProviderIssue string `json:"providerIssue,omitempty"`
 }
 
@@ -146,7 +147,7 @@ func (m *Manager) SyncTask(ctx context.Context, taskID string) error {
 		}
 		latest.Progress = batch.Progress
 		latest.ReplayGap = true
-		if batch.Running && (latest.BlockedReason == "dispatch_unknown" || latest.BlockedReason == "worker_unreachable") {
+		if batch.Running && (latest.Status == TaskDispatching || latest.BlockedReason == "dispatch_unknown" || latest.BlockedReason == "worker_unreachable") {
 			latest.Status, latest.BlockedReason = TaskRunning, ""
 		}
 		latest = withReplayCursor(latest, replayCursor{sub.WorkerInstance, batch.LastSeq})
@@ -159,7 +160,7 @@ func (m *Manager) SyncTask(ctx context.Context, taskID string) error {
 	if err != nil {
 		return err
 	}
-	if batch.Running && (latest.BlockedReason == "dispatch_unknown" || latest.BlockedReason == "worker_unreachable") {
+	if batch.Running && (latest.Status == TaskDispatching || latest.BlockedReason == "dispatch_unknown" || latest.BlockedReason == "worker_unreachable") {
 		latest.Status, latest.BlockedReason = TaskRunning, ""
 		_, err = m.appendTaskLocked(EventTaskProgress, latest)
 		return err
@@ -214,7 +215,7 @@ func (m *Manager) markAttemptMissing(ctx context.Context, task Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current, err := m.taskAttemptLocked(task.ID, task.Attempt, task.WorkerInstance)
-	if err != nil || current.Status != TaskRunning && current.Status != TaskBlocked {
+	if err != nil || current.Status != TaskDispatching && current.Status != TaskRunning && current.Status != TaskBlocked {
 		return err
 	}
 	if current.BlockedReason == "worker_unreachable" {

@@ -34,7 +34,32 @@ func ProxySettings() (config.ProxyConfig, error) {
 	return cfg, nil
 }
 
+var processProxy struct {
+	sync.RWMutex
+	set   bool
+	value string
+}
+
+// SetProcessProxyURL pins the effective proxy address in a dedicated worker
+// process without placing proxy credentials in its inherited shell environment.
+// A nil value restores normal GOLDER_PROXY / saved-address precedence.
+func SetProcessProxyURL(value *string) {
+	processProxy.Lock()
+	defer processProxy.Unlock()
+	processProxy.set = value != nil
+	processProxy.value = ""
+	if value != nil {
+		processProxy.value = strings.TrimSpace(*value)
+	}
+}
+
 func effectiveProxyURL(cfg config.ProxyConfig) string {
+	processProxy.RLock()
+	set, value := processProxy.set, processProxy.value
+	processProxy.RUnlock()
+	if set {
+		return value
+	}
 	if v := strings.TrimSpace(os.Getenv("GOLDER_PROXY")); v != "" {
 		return v
 	}

@@ -1,16 +1,13 @@
 package manager
 
 import (
-	"errors"
 	"strconv"
 	"sync"
 	"time"
-
-	"github.com/getan/golder/internal/permissions"
 )
 
-var ErrLeaseBusy = errors.New("manager: repository write lease is busy")
-
+// Lease is an attempt-scoped write authorization, not an exclusive repository
+// lock. Multiple workers may edit the same project concurrently.
 type Lease struct {
 	ID             string    `json:"id"`
 	Repo           string    `json:"repo"`
@@ -45,11 +42,8 @@ func (s *LeaseStore) acquire(repo, taskID, workerID, instance string, ttl time.D
 		}
 	}
 	for _, lease := range s.leases {
-		if permissions.InsideResolved(lease.Repo, repo) || permissions.InsideResolved(repo, lease.Repo) {
-			if lease.Repo == repo && lease.TaskID == taskID && lease.WorkerID == workerID && lease.WorkerInstance == instance {
-				return lease, nil
-			}
-			return Lease{}, ErrLeaseBusy
+		if lease.Repo == repo && lease.TaskID == taskID && lease.WorkerID == workerID && lease.WorkerInstance == instance {
+			return lease, nil
 		}
 	}
 	s.nextID++

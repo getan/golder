@@ -31,7 +31,6 @@ import (
 	"github.com/getan/golder/internal/permissionruntime"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/privatepath"
-	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/workerproto"
@@ -52,6 +51,8 @@ func providerReadiness(model, baseURL, providerName string, credential launchcfg
 		return false, "no model resolved for this worker"
 	case baseURL == "" && providerName == "":
 		return false, "no provider or base URL configured"
+	case providerName == "ollama":
+		return true, ""
 	case !credential.Status.Available:
 		return false, "no credential resolved for provider " + providerName
 	}
@@ -72,20 +73,22 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 
 	fs := flag.NewFlagSet("manager-worker", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var socketPath, tokenFile, project, providerName, model, thinking string
+	var socketPath, tokenFile, project, home string
 	fs.StringVar(&socketPath, "socket", "", "GWP Unix socket or named-pipe key")
 	fs.StringVar(&tokenFile, "token-file", "", "file containing the GWP token")
 	fs.StringVar(&project, "project", "", "project directory")
-	fs.StringVar(&providerName, "provider", "", "provider name")
-	fs.StringVar(&model, "model", "", "model")
-	fs.StringVar(&thinking, "thinking-level", "", "thinking level")
+	fs.StringVar(&home, "home", "", "owner's Golder state directory")
 	capabilities := fs.String("capabilities", "read,write", "approved worker capabilities")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if socketPath == "" || tokenFile == "" || project == "" {
-		fmt.Fprintln(stderr, "golder manager-worker: --socket, --token-file and --project are required")
+	if socketPath == "" || tokenFile == "" || project == "" || home == "" {
+		fmt.Fprintln(stderr, "golder manager-worker: --socket, --token-file, --project and --home are required")
 		return 2
+	}
+	if err := os.Setenv(golderhome.EnvHome, home); err != nil {
+		fmt.Fprintln(stderr, "golder manager-worker: cannot select the owner's state directory")
+		return 1
 	}
 	tokenBytes, err := privatepath.ReadFile(tokenFile, 0o600, 256)
 	if err != nil {
@@ -98,35 +101,10 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
-	// Resolve the launch tuple the same way the main CLI does: explicit flags,
-	// then config.toml, then the provider's declared default model. A worker is
-	// a normal golder run, so it must not start on an empty model just because
-	// the manager passed no --model.
 	cfg, cfgErr := config.LoadFileConfig(config.FileConfigPath())
 	if cfgErr != nil {
-		fmt.Fprintln(stderr, "golder manager-worker:", cfgErr)
-	}
-	if providerName == "" {
-		providerName = cfg.Provider
-	}
-	if model == "" {
-		model = cfg.Model
-	}
-	if thinking == "" {
-		thinking = cfg.ThinkingLevel
-	}
-	if model == "" && providerName == "" && cfg.BaseURL == "" {
-		providerName = "opencode-go"
-	}
-	if model == "" {
-		if spec, ok := provider.LookupProviderSpec(providerName); ok {
-			model = spec.DefaultModel
-		}
-	}
-	model = provider.CanonicalizeModel(model)
-	credential := launchcfg.ResolveCredential(providerName, cfg.APIKey, cfg.Credential)
-	for _, warning := range credential.Warnings {
-		fmt.Fprintf(stderr, "golder manager-worker: %s\n", warning)
+		fmt.Fprintln(stderr, "golder manager-worker: invalid configuration; check config.toml")
+		return 1
 	}
 	// Evidence sent to the manager must actually be redacted. The worker gets
 	// its own process redactor (the manager CLI has no reason to install one),
@@ -149,9 +127,6 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "golder manager-worker:", rerr)
 			return 1
 		}
-		if key := credential.ResolvedValue(); key != "" {
-			r.AddKnown(key)
-		}
 		r.AddKnown(token)
 		for _, entry := range os.Environ() {
 			name, value, _ := strings.Cut(entry, "=")
@@ -161,40 +136,35 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		redact.SetDefault(r)
 	}
+	// A long-lived workspace daemon may carry credentials from a different
+	// session. They must not become either the worker's provider identity or
+	// ambient secrets inherited by its shell tools.
+	if err := scrubInheritedProviderSecrets(); err != nil {
+		fmt.Fprintln(stderr, "golder manager-worker: cannot isolate inherited provider credentials")
+		return 1
+	}
 
 	if _, err := permissionruntime.Initialize(os.Getenv); err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
 	}
-	baseGrants := grants.Process().Entries()
-	env, err := run.SetupEnv(model, cfg.BaseURL, cfg.Protocol, providerName, credential.ResolvedValue(), cfg.NoTools, cfg.NoSkills, cfg.SystemPrompt, nil, false, run.NewToolPolicy(cfg.AllowedTools, cfg.DisallowedTools), run.SetupOptions{Cwd: project, NoExtensions: true})
+	// The daemon may have unrelated session grants. Start with no inherited
+	// process grants; task-scoped grants are installed only after assignment.
+	baseGrants := grants.Entries{}
+	emptyGrants, err := grants.FromSnapshot(baseGrants)
 	if err != nil {
 		fmt.Fprintln(stderr, "golder manager-worker:", err)
 		return 1
 	}
-	if env.Extensions != nil {
-		defer env.Extensions.Close()
-	}
-	if env.Memory != nil {
-		defer env.Memory.Close()
-	}
-	// A worker that cannot build a request must not accept a task only to fail it
-	// minutes later.
-	providerReady, providerIssue := providerReadiness(model, cfg.BaseURL, providerName, credential)
+	grants.SetProcess(emptyGrants)
 	w := &worker{
-		env: env, model: model, thinking: thinking, project: env.Cwd, token: token,
-		writeEnabled:  strings.Contains(","+*capabilities+",", ",write,"),
-		baseGrants:    baseGrants,
-		providerReady: providerReady, providerIssue: providerIssue,
+		project: project, token: token, config: cfg,
+		writeEnabled: strings.Contains(","+*capabilities+",", ",write,"),
+		baseGrants:   baseGrants, providerIssue: "awaiting session bootstrap",
 		steering: make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
 		pane:  newPaneFeed(stderr),
 	}
-	w.tools = append(w.env.Tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})
-	for _, name := range []string{"task_progress", "task_evidence", "task_submit_review"} {
-		w.tools = append(w.tools, taskReportTool{worker: w, name: name})
-	}
-	w.env.Tools = w.tools
 	w.runTask = w.runRuntimeTask
 
 	listener, err := workerproto.Listen(socketPath)
@@ -219,6 +189,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "golder manager-worker: shutdown could not confirm task cleanup")
 			}
 		}
+		w.closeEnvironment()
 	}()
 
 	for {
@@ -236,6 +207,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 
 type worker struct {
 	env          run.Env
+	config       config.FileConfig
 	tools        []agentcore.AgentTool
 	baseGrants   grants.Entries
 	model        string
@@ -245,8 +217,11 @@ type worker struct {
 	writeEnabled bool
 	// providerReady is the local configuration check reported in worker.hello.
 	// providerIssue explains a false value to the manager.
-	providerReady bool
-	providerIssue string
+	providerReady  bool
+	providerIssue  string
+	allowAnonymous bool
+	configured     bool
+	configuring    bool
 	// pane is the operator's live view of this worker's body text. It is nil
 	// when the worker was not started behind a terminal, and every method on a
 	// nil feed is a no-op.
@@ -254,6 +229,7 @@ type worker struct {
 
 	mu           sync.Mutex
 	peers        map[*workerproto.Peer]struct{}
+	ownerPeer    *workerproto.Peer
 	current      manager.Task
 	running      bool
 	stopping     bool
@@ -278,8 +254,9 @@ func (w *worker) serveConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	peer := workerproto.NewPeer(session, workerproto.HandlerFunc(func(ctx context.Context, channel workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
-		return w.handle(ctx, channel, method, params)
+	var peer *workerproto.Peer
+	peer = workerproto.NewPeer(session, workerproto.HandlerFunc(func(ctx context.Context, channel workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
+		return w.handleFromPeer(ctx, peer, channel, method, params)
 	}))
 	w.mu.Lock()
 	w.peers[peer] = struct{}{}
@@ -288,14 +265,47 @@ func (w *worker) serveConn(conn net.Conn) {
 	_ = peer.Close()
 	w.mu.Lock()
 	delete(w.peers, peer)
+	if w.ownerPeer == peer {
+		w.ownerPeer = nil
+	}
 	w.mu.Unlock()
 }
 
-func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
+func (w *worker) handle(ctx context.Context, channel workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
+	return w.handleFromPeer(ctx, nil, channel, method, params)
+}
+
+func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, channel workerproto.Channel, method string, params json.RawMessage) (json.RawMessage, error) {
 	switch method {
 	case "ping":
 		return json.RawMessage(`{"pong":true}`), nil
+	case "worker.configure":
+		if channel != workerproto.ChannelControl {
+			return nil, errors.New("manager-worker: bootstrap requires the control channel")
+		}
+		if err := w.configure(params); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"configured":true}`), nil
+	case "worker.credential":
+		if channel != workerproto.ChannelControl {
+			return nil, errors.New("manager-worker: credential refresh requires the control channel")
+		}
+		if err := w.updateCredential(params); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"updated":true}`), nil
 	case "worker.subscribe":
+		if peer != nil {
+			var sub manager.Subscription
+			if json.Unmarshal(params, &sub) == nil {
+				w.mu.Lock()
+				if w.matches(sub.TaskID, sub.Attempt, sub.WorkerInstance) {
+					w.ownerPeer = peer
+				}
+				w.mu.Unlock()
+			}
+		}
 		return w.subscribe(params)
 	case "worker.cancel":
 		w.mu.Lock()
@@ -312,9 +322,11 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 		}
 		return json.RawMessage(`{"stopped":true}`), nil
 	case "worker.hello":
+		w.mu.Lock()
+		defer w.mu.Unlock()
 		return json.Marshal(manager.WorkerHello{PID: os.Getpid(), PaneID: os.Getenv("TUIOS_PANE_ID"),
 			Project: w.project, Provider: w.env.ProviderName, Model: w.model,
-			ProviderReady: w.providerReady, ProviderIssue: w.providerIssue})
+			Running: w.running, ProviderReady: &w.providerReady, ProviderIssue: w.providerIssue})
 	case "worker.status":
 		w.mu.Lock()
 		status := struct {
@@ -333,6 +345,10 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 			return nil, errors.New("manager-worker: task id is required")
 		}
 		w.mu.Lock()
+		if !w.providerReady {
+			w.mu.Unlock()
+			return nil, errors.New("manager-worker: provider not ready: " + w.providerIssue)
+		}
 		if w.running || w.stopping {
 			w.mu.Unlock()
 			return nil, errors.New("manager-worker: busy")
@@ -369,6 +385,7 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 		w.runDone = done
 		w.running = true
 		w.current = task
+		w.ownerPeer = peer
 		w.mu.Unlock()
 		go func() {
 			defer func() {
@@ -378,6 +395,7 @@ func (w *worker) handle(ctx context.Context, _ workerproto.Channel, method strin
 				w.mu.Lock()
 				w.running = false
 				w.cancel = nil
+				w.ownerPeer = nil
 				if result := w.settlement; result != nil {
 					w.recordEventLocked(result.Method, result.Params)
 					w.settlement = nil
@@ -525,7 +543,7 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	runCfg.GetSteeringMessages = func(context.Context) []agentcore.AgentMessage {
 		return w.drainSteering()
 	}
-	var needsOperator atomic.Bool
+	var needsOperator, ownerPolicyBlocked atomic.Bool
 	runCfg.ShouldStopAfterTurn = func(context.Context, *agentcore.AgentContext) bool {
 		return w.submitReview.Load() || needsOperator.Load()
 	}
@@ -543,7 +561,23 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		},
 	})
 	scopedGate := scopeGateForTask(task, w.project, gates.Chain())
+	initialMode := perms.Mode()
+	var policyMu sync.Mutex
 	gate := func(ctx context.Context, call agentcore.AgentToolCall) *agentcore.BeforeToolCallDecision {
+		// Serialize the owner-policy check and the normal gate, so parallel
+		// calls cannot restore an older, more permissive mode out of order.
+		policyMu.Lock()
+		defer policyMu.Unlock()
+		if needsOperator.Load() {
+			content := agentcore.ContentList{agentcore.NewTextContent("The worker is already waiting for a person.")}
+			return &agentcore.BeforeToolCallDecision{Block: true, Content: &content}
+		}
+		if err := w.checkOwnerPermission(ctx, task, initialMode); err != nil {
+			ownerPolicyBlocked.Store(true)
+			needsOperator.Store(true)
+			content := agentcore.ContentList{agentcore.NewTextContent("The owner session is unavailable or its permissions became stricter; this worker must pause.")}
+			return &agentcore.BeforeToolCallDecision{Block: true, Content: &content}
+		}
 		if call.RequireOperatorConfirmation || needsOperator.Load() {
 			needsOperator.Store(true)
 			content := agentcore.ContentList{agentcore.NewTextContent("This call requires a person; an unattended worker cannot approve it.")}
@@ -580,6 +614,9 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	cleanupErr := cleanupAttempt()
 	if needsOperator.Load() || errors.Is(cleanupErr, agenttool.ErrTaskBrowserPaused) {
 		reason := "operator_required"
+		if ownerPolicyBlocked.Load() {
+			reason = "owner_policy_changed_or_unavailable"
+		}
 		if cleanupErr != nil {
 			reason += ": " + workerText(cleanupErr.Error(), 140)
 		}
@@ -645,6 +682,23 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 	case agentcore.ToolExecutionStartEvent:
 		progress.Step = "Running " + e.ToolName
 		progress.LastTool = e.ToolName
+	case agentcore.MessageEndEvent:
+		// Publish completed answer text only: scanning incomplete deltas can
+		// expose a credential prefix before the full secret can be recognized.
+		if redact.Default() == nil {
+			return
+		}
+		var text string
+		switch message := e.Message.(type) {
+		case agentcore.AssistantMessage:
+			text = agentcore.ContentToText(message.Content)
+		case *agentcore.AssistantMessage:
+			text = agentcore.ContentToText(message.Content)
+		}
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		progress.OutputTail = workerText(text, 600)
 	case agentcore.ToolExecutionEndEvent:
 		if e.ToolName != "apply_patch" || e.IsError || redact.Default() == nil {
 			return

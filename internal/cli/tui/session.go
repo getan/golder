@@ -105,8 +105,6 @@ type runSession struct {
 	// our guide and environment come from this binary while the session's own
 	// user-authored inputs are preserved. See cli.ResumeSystemPrompt.
 	prompt runtime.PromptInputs
-	// Manager keeps its launch policy when adopting another conversation.
-	managerPrompt string
 	// trust persists project-trust decisions (US-018, #134). It is nil when
 	// trust is disabled (store could not be loaded / no cwd); when nil /status
 	// reports "disabled" and the trust-gated hook layer is skipped.
@@ -208,6 +206,9 @@ type runSession struct {
 	// nil when /remote-control is off. buildConfig reads it to install the remote
 	// confirm seam so risky tool calls route to the paired browser while connected.
 	remote *remoteSession
+	// swarm is owned by this conversation and detached when the session changes.
+	swarm           *swarmController
+	swarmLifeCancel context.CancelFunc
 
 	// perms is the live approval mode shared with the tool set; notes is the
 	// announcement sink the gates publish review decisions to. startRun
@@ -344,9 +345,6 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 	// cwd is the launch directory, captured once: it stamps fresh sessions, is
 	// the trust key, and feeds /status's environment section and the hook layer.
 	cwd, _ := os.Getwd()
-	if opts.Manager != nil && opts.Manager.Project != "" {
-		cwd = opts.Manager.Project
-	}
 
 	now := time.Now().UTC()
 	var (
@@ -369,9 +367,6 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		// The guide and environment are rebuilt from this binary; the session's
 		// own --system-prompt/--append-system-prompt inputs are carried over.
 		sysPrompt := cli.ResumeSystemPrompt(h, opts.Prompt)
-		if opts.Manager != nil {
-			sysPrompt = opts.SysPrompt
-		}
 		agentCtx = &agentcore.AgentContext{SystemPrompt: sysPrompt, Messages: msgs, Tools: opts.Tools}
 		history = session.TranscriptMessages(path)
 	} else {
@@ -430,7 +425,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		live:            live,
 		reg:             run.ToolRegistry(opts.Tools),
 		toolPolicy:      opts.ToolPolicy,
-		computerEnabled: opts.Manager == nil && (opts.EnableComputer || len(opts.Tools) > 0),
+		computerEnabled: opts.EnableComputer || len(opts.Tools) > 0,
 		reminders:       run.TodoReminders(opts.Tools),
 		schedule:        agenttool.ScheduleFromTools(opts.Tools),
 		shells:          run.ExecSessionsFromTools(opts.Tools),
@@ -460,9 +455,6 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 		// One timer per session. It is bound to Program.Send and armed by Run
 		// once the program exists; arming here would fire into no consumer.
 		s.wake = newScheduleWake(s.schedule)
-	}
-	if opts.Manager != nil {
-		s.managerPrompt = opts.SysPrompt
 	}
 	if s.perms == nil {
 		s.perms = permissions.New(permissions.Auto)
@@ -537,9 +529,6 @@ func (s *runSession) wireHooks(opts Options) {
 		return
 	}
 	s.hooksWired = true
-	if opts.Manager != nil {
-		return
-	}
 	start := time.Now()
 	if set, err := run.ResolveHookSet(s.hookDeps.ProjectDir, s.trusted); err != nil {
 		diagtrace.Event("session", "hooks resolve failed=true duration=%s", time.Since(start))
@@ -621,6 +610,7 @@ func sessionStartSource(opts Options) string {
 // delivered mid-run message into it so the transcript can show the message at
 // the moment it enters the conversation (see installSteerSeams).
 func (s *runSession) buildConfig(ch chan tea.Msg) runtime.RunConfig {
+	s.updateSwarmLaunch()
 	cfg := runtime.RunConfig{
 		LoopConfig: runtime.LoopConfig{
 			Model:         s.live.Model,
@@ -1298,13 +1288,13 @@ func (s *runSession) adopt(h session.SessionHeader, entries []session.Entry) ([]
 	// preserved (see cli.ResumeSystemPrompt) — a session resumed mid-flight gets
 	// the same treatment as one resumed at launch.
 	sysPrompt := cli.ResumeSystemPrompt(h, s.prompt)
-	if s.managerPrompt != "" {
-		sysPrompt = s.managerPrompt
-	}
 	// Re-resolve the context budget against the provider/model actually in use,
 	// so the gauge and the auto-compaction threshold follow the live config.
 	s.live.RefreshContextWindow()
 	s.stopComputer()
+	if h.ID != s.header.ID {
+		s.closeSwarm()
+	}
 	s.header = h
 	if nextWriter != nil {
 		old := s.writer

@@ -98,8 +98,6 @@ type App struct {
 	banner    string
 	bannerErr bool
 
-	managerDashboard managerDashboard
-
 	remoteOpen        bool
 	remoteBusy        bool
 	remoteErr         string

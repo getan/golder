@@ -164,7 +164,7 @@ func (s *TaskStore) Append(kind EventKind, task Task) (Task, error) {
 	}
 	// The lease and attempt must survive a crash before a worker can receive
 	// the dispatch. Frequent progress events do not force the disk to flush.
-	if kind == EventTaskAssigned {
+	if kind == EventTaskDispatching || kind == EventTaskAssigned {
 		if err := file.Sync(); err != nil {
 			_ = file.Close()
 			return Task{}, err
