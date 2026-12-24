@@ -43,6 +43,7 @@ type swarmController struct {
 	closed    bool
 	closeDone chan struct{}
 	closeErr  error
+	schedules *workerSchedules
 }
 
 func newSwarmController(sessionID, project string, backend manager.Backend) (*swarmController, error) {
@@ -74,7 +75,9 @@ func newSwarmController(sessionID, project string, backend manager.Backend) (*sw
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{})}, nil
+	c := &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{})}
+	c.schedules = newWorkerSchedules(c)
+	return c, nil
 }
 
 func (c *swarmController) Close() error {
@@ -91,6 +94,9 @@ func (c *swarmController) Close() error {
 	c.perms = nil
 	c.cancel()
 	c.mu.Unlock()
+	if c.schedules != nil {
+		<-c.schedules.done
+	}
 	err := c.core.Close()
 	c.mu.Lock()
 	c.closeErr = err
@@ -156,16 +162,26 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	var args struct {
-		Action, Name, Goal, Mode, TaskID, WorkerID, Instance, QuestionID, Message, Verdict string
-		Attempt                                                                            int
-		Comments                                                                           []string
+		Action, Name, Goal, Mode, TaskID, WorkerID, Instance, QuestionID, Message, Verdict, ScheduleID string
+		Attempt                                                                                        int
+		Comments                                                                                       []string
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid action")
 	}
 	switch args.Action {
 	case "status":
-		return c.core.View(time.Now()), nil
+		return c.scheduleView(), nil
+	case "schedule_list":
+		return c.schedules.snapshot(args.WorkerID), nil
+	case "schedule_delete":
+		if args.WorkerID == "" || args.ScheduleID == "" {
+			return nil, errors.New("schedule_delete requires workerId and scheduleId")
+		}
+		if !c.schedules.delete(args.WorkerID, args.ScheduleID) {
+			return nil, errors.New("schedule not found or dispatch is already in progress")
+		}
+		return map[string]string{"workerId": args.WorkerID, "scheduleId": args.ScheduleID, "status": "deleted"}, nil
 	case "spawn":
 		if strings.TrimSpace(args.Name) == "" || strings.TrimSpace(args.Goal) == "" || len(args.Goal) > 4096 {
 			return nil, errors.New("spawn requires a worker name and bounded goal")
@@ -193,6 +209,7 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		}
 		c.pending++
 		launch, creds, perms := c.launch, c.creds, c.perms
+		launch.OwnerSchedule = c.handleWorkerSchedule
 		launch.ProviderEnv, launch.AllowedTools = maps.Clone(c.launch.ProviderEnv), slices.Clone(c.launch.AllowedTools)
 		c.mu.Unlock()
 		defer func() { c.mu.Lock(); c.pending--; c.mu.Unlock() }()

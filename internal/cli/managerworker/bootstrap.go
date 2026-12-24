@@ -81,7 +81,12 @@ func (w *worker) configure(raw json.RawMessage) error {
 	tools := make([]agentcore.AgentTool, 0, len(env.Tools)+6)
 	for _, tool := range env.Tools {
 		if slices.Contains(launch.AllowedTools, tool.Name()) {
-			tools = append(tools, tool)
+			switch tool.Name() {
+			case "schedule_create", "schedule_list", "schedule_delete":
+				tools = append(tools, &workerScheduleTool{worker: w, template: tool})
+			default:
+				tools = append(tools, tool)
+			}
 		}
 	}
 	tools = append(tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})

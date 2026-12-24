@@ -33,6 +33,13 @@ type WorkerView struct {
 	Attempt, Files, Tokens                                       int
 	Usage                                                        agentcore.TokenTotals
 	TotalUsage                                                   agentcore.TokenTotals
+	Schedules                                                    []WorkerScheduleView `json:",omitempty"`
+}
+
+// WorkerScheduleView is an ephemeral, conversation-owned schedule projection.
+type WorkerScheduleView struct {
+	WorkerID, ID, Prompt, Mode, State, OriginTask, LastTaskID, Error string
+	NextFire                                                         time.Time
 }
 
 type WorkspaceView struct {

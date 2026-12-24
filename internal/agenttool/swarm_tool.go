@@ -31,10 +31,11 @@ func (*SwarmTool) Description() string {
 		"spawn needs name and goal; assign needs workerId, instance and goal; wait needs taskId; " +
 		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
 		"review needs taskId, attempt, instance and verdict; the coordinator inspects evidence and records ordinary task verdicts itself. Involve the user only for permission or security decisions. " +
-		"reopen needs taskId, attempt and instance; stop needs workerId and instance."
+		"reopen needs taskId, attempt and instance; stop needs workerId and instance. " +
+		"schedule_list lists worker schedules; schedule_delete needs workerId and scheduleId. Schedules are session-local and never grant permissions."
 }
 func (*SwarmTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","status","wait","send","answer","review","reopen","stop"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","status","wait","send","answer","review","reopen","stop","schedule_list","schedule_delete"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"scheduleId":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
 }
 func (*SwarmTool) ExecutionMode() agentcore.ToolExecutionMode { return agentcore.ToolExecutionParallel }
 
@@ -52,7 +53,7 @@ func (t *SwarmTool) RequiresOperatorConfirmationFor(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &args) != nil {
 		return true
 	}
-	if args.Action == "review" {
+	if args.Action == "review" || args.Action == "schedule_list" || args.Action == "schedule_delete" {
 		return false
 	}
 	t.mu.RLock()
@@ -72,7 +73,7 @@ func (t *SwarmTool) Execute(ctx context.Context, id string, raw json.RawMessage,
 	if json.Unmarshal(raw, &args) != nil {
 		return errorResult("swarm: invalid action"), nil
 	}
-	if mode != nil && mode.Mode() == permissions.ReadOnly && args.Action != "status" && args.Action != "wait" {
+	if mode != nil && mode.Mode() == permissions.ReadOnly && args.Action != "status" && args.Action != "wait" && args.Action != "schedule_list" && args.Action != "schedule_delete" {
 		return errorResult("swarm: this action is unavailable in read-only mode"), nil
 	}
 	if t.RequiresOperatorConfirmationFor(raw) && !agentcore.OperatorConfirmedFor(ctx, id, t.Name(), raw) {

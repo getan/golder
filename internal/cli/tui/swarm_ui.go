@@ -13,16 +13,20 @@ import (
 
 // swarmPanel is a session view, not a second conversation or manager mode.
 type swarmPanel struct {
-	open, opening bool
-	view          manager.WorkspaceView
-	selected      string
-	lastScan      time.Time
-	issue         string
-	confirmation  *swarmReviewConfirmation
-	reviewing     bool
-	pending       map[string]manager.Event
-	notified      map[string]bool
+	open, opening  bool
+	view           manager.WorkspaceView
+	selected       string
+	lastScan       time.Time
+	issue          string
+	confirmation   *swarmReviewConfirmation
+	reviewing      bool
+	pending        map[string]manager.Event
+	notified       map[string]bool
+	scheduleID     string
+	cancelSchedule *swarmScheduleTarget
 }
+
+type swarmScheduleTarget struct{ workerID, scheduleID string }
 
 type swarmReviewConfirmation struct {
 	taskID, instance, verdict string
@@ -173,7 +177,7 @@ func refreshSwarm(c *swarmController, scan, delay bool) tea.Cmd {
 		if c.ctx.Err() != nil {
 			return nil
 		}
-		return swarmRefreshMsg{controller: c, view: c.core.View(time.Now()), scanned: scan, err: first}
+		return swarmRefreshMsg{controller: c, view: c.scheduleView(), scanned: scan, err: first}
 	}
 }
 
@@ -207,6 +211,14 @@ func (m Model) updateSwarm(msg swarmRefreshMsg) (tea.Model, tea.Cmd) {
 			m.transcript.addSystem(fmt.Sprintf("Swarm update · %s · %s", manager.Brief(task.ID, 60), task.Status))
 			model, runCmd := m.startPrompt(prompt)
 			return model, tea.Batch(next, runCmd)
+		}
+		select {
+		case alert := <-msg.controller.schedules.events:
+			m.transcript.addSystem(manager.Brief(alert, 300))
+			prompt := "[Swarm schedule event] " + alert + ". Inspect the worker schedule and task state; do not automatically retry a dispatch whose outcome is unknown."
+			model, runCmd := m.startPrompt(prompt)
+			return model, tea.Batch(next, runCmd)
+		default:
 		}
 	}
 	return m, next
@@ -279,6 +291,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	if key == "ctrl+c" && m.swarm.open {
 		m.clearSelection()
 		m.swarm.open = false
+		m.swarm.cancelSchedule = nil
 		if !m.swarm.reviewing {
 			m.swarm.confirmation = nil
 		}
@@ -323,6 +336,22 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	if !m.swarm.open {
 		return false, nil
 	}
+	if target := m.swarm.cancelSchedule; target != nil {
+		switch key {
+		case "y":
+			if m.session.swarm.schedules.delete(target.workerID, target.scheduleID) {
+				m.swarm.issue = "Schedule cancelled: " + manager.Brief(target.scheduleID, 32)
+				m.swarm.view = m.session.swarm.scheduleView()
+				m.swarm.scheduleID = ""
+			} else {
+				m.swarm.issue = "Schedule was not cancelled; it may already be dispatching."
+			}
+			m.swarm.cancelSchedule = nil
+		case "esc", "n":
+			m.swarm.cancelSchedule = nil
+		}
+		return true, nil
+	}
 	switch key {
 	case "esc", "q", "f7":
 		m.clearSelection()
@@ -339,7 +368,33 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 				i = min(n-1, i+1)
 			}
 			m.swarm.selected = m.swarm.view.Workers[i].ID
+			m.swarm.scheduleID = ""
 		}
+		return true, nil
+	case "[", "]":
+		if idx := m.swarm.selectedIndex(); idx >= 0 {
+			items := m.swarm.view.Workers[idx].Schedules
+			if len(items) > 0 {
+				i := m.swarm.selectedSchedule(items)
+				if key == "[" {
+					i = max(0, i-1)
+				} else {
+					i = min(len(items)-1, i+1)
+				}
+				m.swarm.scheduleID = items[i].ID
+			}
+		}
+		return true, nil
+	case "d":
+		if idx := m.swarm.selectedIndex(); idx >= 0 {
+			worker := m.swarm.view.Workers[idx]
+			if len(worker.Schedules) > 0 {
+				item := worker.Schedules[m.swarm.selectedSchedule(worker.Schedules)]
+				m.swarm.cancelSchedule = &swarmScheduleTarget{workerID: worker.ID, scheduleID: item.ID}
+				return true, nil
+			}
+		}
+		m.swarm.issue = "No worker schedule selected."
 		return true, nil
 	case "a", "x":
 		idx := m.swarm.selectedIndex()
@@ -357,6 +412,15 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	default:
 		return true, nil
 	}
+}
+
+func (p swarmPanel) selectedSchedule(items []manager.WorkerScheduleView) int {
+	for i := range items {
+		if items[i].ID == p.scheduleID {
+			return i
+		}
+	}
+	return 0
 }
 
 // beginSwarmReview captures the exact evidence and task revision the person
@@ -481,7 +545,7 @@ func (m Model) finishSwarmReview(msg swarmReviewedMsg) (tea.Model, tea.Cmd) {
 		m.swarm.issue = "Review not recorded: " + manager.Brief(msg.err.Error(), 120)
 	} else {
 		m.swarm.issue = "Review recorded for " + manager.Brief(msg.taskID, 60)
-		m.swarm.view = msg.controller.core.View(time.Now())
+		m.swarm.view = msg.controller.scheduleView()
 	}
 	m.transcript.addSystem(m.swarm.issue)
 	m.relayout()
@@ -553,6 +617,9 @@ func (m Model) swarmView() string {
 	if m.swarm.confirmation != nil {
 		return m.swarmReviewView(width)
 	}
+	if target := m.swarm.cancelSchedule; target != nil {
+		return m.theme.Warn.Render(ansi.Truncate("  Cancel schedule "+manager.Brief(target.scheduleID, 32)+" for "+manager.Brief(target.workerID, 80)+"? [y/n]", width, "…"))
+	}
 	lines := []string{
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
 		m.theme.System.Render("  Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
@@ -576,6 +643,19 @@ func (m Model) swarmView() string {
 	if idx := m.swarm.selectedIndex(); idx >= 0 {
 		worker := m.swarm.view.Workers[idx]
 		lines = append(lines, "", m.theme.Accent.Render("  Worker · "+manager.Brief(worker.Name, 40)))
+		if len(worker.Schedules) > 0 {
+			i := m.swarm.selectedSchedule(worker.Schedules)
+			schedule := worker.Schedules[i]
+			next := "none"
+			if !schedule.NextFire.IsZero() {
+				next = schedule.NextFire.Local().Format("2006-01-02 15:04:05 MST")
+			}
+			lines = append(lines, m.theme.System.Render(fmt.Sprintf("  Schedule %d/%d · %s · %s · next %s · [/] select · d cancel", i+1, len(worker.Schedules), manager.Brief(schedule.ID, 32), schedule.State, next)))
+			lines = append(lines, m.theme.System.Render("    "+manager.Brief(schedule.Prompt, 200)))
+			if schedule.Error != "" {
+				lines = append(lines, m.theme.Warn.Render("    "+manager.Brief(schedule.Error, 160)))
+			}
+		}
 		route := strings.Trim(strings.Join([]string{worker.Provider, worker.Model}, " / "), " / ")
 		usage := delegatedTokenUsage(worker.TotalUsage) + " (all recorded attempts)"
 		if worker.TotalUsage.Responses > 0 && (worker.TotalUsage.CacheReadTokens > 0 || worker.TotalUsage.CacheWriteTokens > 0) {

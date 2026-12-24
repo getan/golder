@@ -655,10 +655,10 @@ func (b *WorkspaceBackend) ensurePeer(ctx context.Context, worker Worker) (*work
 	return peer, nil
 }
 
-// handleOwnerControl supplies only the live permission mode for the exact
-// bound worker instance. It does not transfer or approve any tool capability.
-func (b *WorkspaceBackend) handleOwnerControl(_ context.Context, worker Worker, channel workerproto.Channel, method string, raw json.RawMessage) (json.RawMessage, error) {
-	if channel != workerproto.ChannelControl || method != "owner.permissions" {
+// handleOwnerControl binds owner requests to the authenticated worker instance.
+// Neither policy inspection nor schedule management grants tool capabilities.
+func (b *WorkspaceBackend) handleOwnerControl(ctx context.Context, worker Worker, channel workerproto.Channel, method string, raw json.RawMessage) (json.RawMessage, error) {
+	if channel != workerproto.ChannelControl || (method != "owner.permissions" && method != "owner.schedule") {
 		return nil, errors.New("swarm: unsupported owner control request")
 	}
 	var sub manager.Subscription
@@ -670,6 +670,16 @@ func (b *WorkspaceBackend) handleOwnerControl(_ context.Context, worker Worker, 
 	b.mu.Unlock()
 	if closed || launch == nil {
 		return nil, errors.New("swarm: owner policy is unavailable")
+	}
+	if method == "owner.schedule" {
+		var request manager.ScheduleRequest
+		if json.Unmarshal(raw, &request) != nil || launch.OwnerSchedule == nil {
+			return nil, errors.New("swarm: owner scheduler is unavailable")
+		}
+		if !slices.Contains(launch.AllowedTools, request.Action) {
+			return nil, errors.New("swarm: schedule action is not admitted by the owner tool policy")
+		}
+		return launch.OwnerSchedule(ctx, worker, request)
 	}
 	mode := launch.Permissions
 	if launch.ResolvePermissions != nil {

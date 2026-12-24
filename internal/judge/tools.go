@@ -173,7 +173,7 @@ func readOnlyAllowedCall(name string, args json.RawMessage) bool {
 		if json.Unmarshal(args, &a) != nil {
 			return false
 		}
-		return a.Action == "status" || a.Action == "wait"
+		return a.Action == "status" || a.Action == "wait" || a.Action == "schedule_list" || a.Action == "schedule_delete"
 	}
 	if strings.EqualFold(strings.TrimSpace(name), "tuios") || strings.EqualFold(strings.TrimSpace(name), "terminal") {
 		var a struct {

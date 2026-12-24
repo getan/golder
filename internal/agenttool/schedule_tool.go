@@ -210,6 +210,26 @@ func (s *Schedule) TakeDue(now time.Time) []string {
 	return prompts
 }
 
+// MarkDue marks one due reminder delivered without consuming other reminders.
+// Controllers use it to reserve a single dispatch before making a call whose
+// outcome could become unknown; it never marks a future reminder as delivered.
+func (s *Schedule) MarkDue(id string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.reminders {
+		if r.ID != id || !s.dueLocked(r, now) {
+			continue
+		}
+		if r.OneShot {
+			r.Delivered = true
+		} else {
+			r.LastFired = now
+		}
+		return true
+	}
+	return false
+}
+
 // NextFire returns the earliest instant at which some reminder becomes due, and
 // whether one exists. The session arms one wake timer from it: delivery is
 // otherwise pull-based, so a reminder that comes due while no run is active

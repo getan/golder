@@ -131,6 +131,16 @@ type WorkerLaunch struct {
 	// credential before a later task. It is never encoded into the bootstrap.
 	ResolveAPIKey      func(context.Context) string `json:"-"`
 	ResolvePermissions func() string                `json:"-"`
+	// OwnerSchedule handles worker-scoped reminders in the owning conversation.
+	// It is a local callback, never sent with the worker bootstrap.
+	OwnerSchedule func(context.Context, Worker, ScheduleRequest) (json.RawMessage, error) `json:"-"`
+}
+
+// ScheduleRequest binds a worker reminder operation to one task attempt.
+type ScheduleRequest struct {
+	Subscription
+	Action string          `json:"action"`
+	Args   json.RawMessage `json:"args"`
 }
 
 func (WorkerLaunch) String() string   { return "[worker launch configuration]" }
