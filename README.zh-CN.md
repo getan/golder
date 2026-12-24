@@ -85,38 +85,6 @@ golder workspace
 
 `Ctrl+b d` 脱离客户端；再次在项目目录运行 `golder workspace` 即可接回。每个命名会话都有自己的 daemon 和 pane。
 
-## 扩展、应用与插件生态
-
-<table>
-  <tr>
-    <td width="100%" valign="top">
-      <img src="docs/assets/golder-workspace-masked.png" width="100%" alt="四个 golder-extras 应用并排运行在同一个 golder workspace：X 推荐流、网易云音乐、雪球和哔哩哔哩">
-    </td>
-  </tr>
-  <tr>
-    <td><sub><b>插件生态实景</b><br>X 推荐流、网易云音乐、雪球与哔哩哔哩作为普通 MCP 来源，并排跑在同一个 <code>golder workspace</code>。</sub></td>
-  </tr>
-</table>
-
-**第一方 helper**（MCP stdio 可执行程序，随 Golder 校验并发布）：
-
-| Helper | 能力 |
-|---|---|
-| [`golder-lark`](extension/plugins/lark/README.md) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
-| [`golder-docx`](extension/plugins/docx/README.md) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化。 |
-
-**第三方应用**都在 [`golder-extras`](https://github.com/getan/golder-extras)。每个程序首先是一个正常的终端应用（自带 daemon、TUI 和 MCP adapter），用 `<app> connect` 即可作为普通 MCP 来源注册进 Golder；来源信任和审批照常生效。`golder-extras` 里的程序不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装。
-
-| 应用 | 是什么 |
-|---|---|
-| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | 终端哔哩哔哩查看器：热门、搜索、终端内播放 |
-| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | 网易云音乐播放器：我喜欢的音乐、漫游、搜索、歌单与播放队列 |
-| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram 客户端：聊天、联系人、搜索、图片/语音/文件，发送需审批 |
-| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | 微博阅读器：首页推荐、热搜，游客会话或扫码登录 |
-| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | 雪球客户端：行情、信息流与扫码登录 |
-
-更多扩展说明：[扩展指南](docs/extensions-usage.md) 与 [第一方扩展包](extension/plugins/README.md)。
-
 ## 产品展示
 
 <table>
@@ -256,6 +224,38 @@ golder host-compat status     # 当前宿主与缺失项
 ```
 
 `golder update` 的版本检查优先走站点接口、失败回退 GitHub API；下载与安装脚本共用“直连 → 公益镜像”回退链，并按 `checksums.txt` 校验。完整工具与斜杠命令列表见 `/help` 和 `golder --help`。
+
+## 扩展、应用与插件生态
+
+<table>
+  <tr>
+    <td width="100%" valign="top">
+      <img src="docs/assets/golder-workspace-masked.png" width="100%" alt="四个 golder-extras 应用并排运行在同一个 golder workspace：X 推荐流、网易云音乐、雪球和哔哩哔哩">
+    </td>
+  </tr>
+  <tr>
+    <td><sub><b>插件生态实景</b><br>X 推荐流、网易云音乐、雪球与哔哩哔哩作为普通 MCP 来源，并排跑在同一个 <code>golder workspace</code>。</sub></td>
+  </tr>
+</table>
+
+**第一方 helper**（MCP stdio 可执行程序，随 Golder 校验并发布）：
+
+| Helper | 能力 |
+|---|---|
+| [`golder-lark`](extension/plugins/lark/README.md) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
+| [`golder-docx`](extension/plugins/docx/README.md) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化。 |
+
+**第三方应用**都在 [`golder-extras`](https://github.com/getan/golder-extras)。每个程序首先是一个正常的终端应用（自带 daemon、TUI 和 MCP adapter），用 `<app> connect` 即可作为普通 MCP 来源注册进 Golder；来源信任和审批照常生效。`golder-extras` 里的程序不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装。
+
+| 应用 | 是什么 |
+|---|---|
+| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | 终端哔哩哔哩查看器：热门、搜索、终端内播放 |
+| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | 网易云音乐播放器：我喜欢的音乐、漫游、搜索、歌单与播放队列 |
+| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram 客户端：聊天、联系人、搜索、图片/语音/文件，发送需审批 |
+| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | 微博阅读器：首页推荐、热搜，游客会话或扫码登录 |
+| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | 雪球客户端：行情、信息流与扫码登录 |
+
+更多扩展说明：[扩展指南](docs/extensions-usage.md) 与 [第一方扩展包](extension/plugins/README.md)。
 
 ## 整体架构
 

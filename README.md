@@ -85,38 +85,6 @@ golder workspace
 
 `Ctrl+b d` detaches; run `golder workspace` in the project again to reattach. Each named session has its own daemon and panes.
 
-## Extensions, apps and plugin ecosystem
-
-<table>
-  <tr>
-    <td width="100%" valign="top">
-      <img src="docs/assets/golder-workspace-masked.png" width="100%" alt="Four golder-extras apps side by side in one golder workspace: X feed, NetEase Cloud Music, Xueqiu and Bilibili">
-    </td>
-  </tr>
-  <tr>
-    <td><sub><b>golder-extras apps in one workspace</b><br>X feed, NetEase Cloud Music, Xueqiu and Bilibili as ordinary MCP sources in <code>golder workspace</code>.</sub></td>
-  </tr>
-</table>
-
-**First-party helpers** (MCP stdio executables, checksum-verified and shipped with Golder):
-
-| Helper | What it does |
-|---|---|
-| [`golder-lark`](extension/plugins/lark/README.md) | Feishu/Lark documents, chats, Sheets, Base and Meegle Project requirements/tasks, wrapping the official `lark-cli` and `meegle` CLIs. See [Lark MCP setup](docs/lark-mcp-setup.md). |
-| [`golder-docx`](extension/plugins/docx/README.md) | Read, create and edit `.docx` files inside the current workspace, with workspace-confined paths and atomic output. |
-
-**Third-party apps** live in [`golder-extras`](https://github.com/getan/golder-extras). Each is a normal terminal application first — with its own daemon, TUI and MCP adapter — and `<app> connect` registers it with Golder as an ordinary MCP source. Source trust and approval still apply, and nothing in `golder-extras` ships with, appears in the first-party list of, or is installed by Golder.
-
-| App | What it is |
-|---|---|
-| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | Terminal Bilibili (哔哩哔哩) viewer: popular feed, search and in-terminal playback |
-| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | NetEase Cloud Music player: liked songs, personal FM/漫游, search, playlists and play queue |
-| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram client: chats, contacts, search, photos/voice/files, and approval-gated sending |
-| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | Weibo reader: home feed, hot search, visitor session or QR login |
-| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | Xueqiu (雪球) client: quotes, feed and QR login |
-
-More on extensions: [extension guide](docs/extensions-usage.md) and [first-party packages](extension/plugins/README.md).
-
 ## Product tour
 
 <table>
@@ -256,6 +224,38 @@ golder host-compat status     # which host was found and what is missing
 ```
 
 `golder update` resolves the latest tag via the site endpoint with GitHub API fallback; release downloads use the same direct → mirror chain as the installer and verify `checksums.txt`. Full tool and slash-command lists: `/help` and `golder --help`.
+
+## Extensions, apps and plugin ecosystem
+
+<table>
+  <tr>
+    <td width="100%" valign="top">
+      <img src="docs/assets/golder-workspace-masked.png" width="100%" alt="Four golder-extras apps side by side in one golder workspace: X feed, NetEase Cloud Music, Xueqiu and Bilibili">
+    </td>
+  </tr>
+  <tr>
+    <td><sub><b>golder-extras apps in one workspace</b><br>X feed, NetEase Cloud Music, Xueqiu and Bilibili as ordinary MCP sources in <code>golder workspace</code>.</sub></td>
+  </tr>
+</table>
+
+**First-party helpers** (MCP stdio executables, checksum-verified and shipped with Golder):
+
+| Helper | What it does |
+|---|---|
+| [`golder-lark`](extension/plugins/lark/README.md) | Feishu/Lark documents, chats, Sheets, Base and Meegle Project requirements/tasks, wrapping the official `lark-cli` and `meegle` CLIs. See [Lark MCP setup](docs/lark-mcp-setup.md). |
+| [`golder-docx`](extension/plugins/docx/README.md) | Read, create and edit `.docx` files inside the current workspace, with workspace-confined paths and atomic output. |
+
+**Third-party apps** live in [`golder-extras`](https://github.com/getan/golder-extras). Each is a normal terminal application first — with its own daemon, TUI and MCP adapter — and `<app> connect` registers it with Golder as an ordinary MCP source. Source trust and approval still apply, and nothing in `golder-extras` ships with, appears in the first-party list of, or is installed by Golder.
+
+| App | What it is |
+|---|---|
+| [`golder-bili`](https://github.com/getan/golder-extras/tree/main/bilibili) | Terminal Bilibili (哔哩哔哩) viewer: popular feed, search and in-terminal playback |
+| [`golder-netease`](https://github.com/getan/golder-extras/tree/main/netease) | NetEase Cloud Music player: liked songs, personal FM/漫游, search, playlists and play queue |
+| [`golder-telegram`](https://github.com/getan/golder-extras/tree/main/telegram) | Telegram client: chats, contacts, search, photos/voice/files, and approval-gated sending |
+| [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | Weibo reader: home feed, hot search, visitor session or QR login |
+| [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | Xueqiu (雪球) client: quotes, feed and QR login |
+
+More on extensions: [extension guide](docs/extensions-usage.md) and [first-party packages](extension/plugins/README.md).
 
 ## Architecture
 
