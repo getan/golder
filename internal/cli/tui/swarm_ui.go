@@ -8,7 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/swarmlease"
 )
 
 // swarmPanel is a session view, not a second conversation or manager mode.
@@ -83,12 +85,27 @@ func (m Model) openSwarm() (tea.Model, tea.Cmd) {
 		m.transcript.addSystem("Swarm is disabled by the current tool policy.")
 		return m, nil
 	}
+	if m.session.swarmOwner == nil {
+		owner, err := swarmlease.New(golderhome.File("swarm/owners"))
+		if err != nil {
+			m.transcript.addSystem("Swarm could not establish its owner lifetime: " + manager.Brief(err.Error(), 180))
+			return m, nil
+		}
+		m.session.swarmOwner = owner
+	}
 	m.swarm.opening = true
 	lifetime, cancel := context.WithCancel(context.Background())
 	m.session.swarmLifeCancel = cancel
 	id, project, version, factory := m.session.header.ID, m.session.cwd, m.opts.Version, m.opts.NewSwarmBackend
+	owner := m.session.swarmOwner
 	return m, func() tea.Msg {
-		controller, err := newSwarmController(id, project, factory(version))
+		backend := factory(version)
+		if owned, ok := backend.(interface {
+			SetSwarmOwner(*swarmlease.Lease, string)
+		}); ok {
+			owned.SetSwarmOwner(owner, id)
+		}
+		controller, err := newSwarmController(id, project, backend)
 		if controller != nil {
 			context.AfterFunc(lifetime, func() { _ = controller.Close() })
 		}

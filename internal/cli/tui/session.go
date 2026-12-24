@@ -51,6 +51,7 @@ import (
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/session"
+	"github.com/getan/golder/internal/swarmlease"
 	"github.com/getan/golder/internal/trust"
 )
 
@@ -210,6 +211,8 @@ type runSession struct {
 	swarm           *swarmController
 	swarmMode       bool
 	swarmLifeCancel context.CancelFunc
+	// The process-lifetime owner proof survives conversation switches.
+	swarmOwner *swarmlease.Lease
 
 	// perms is the live approval mode shared with the tool set; notes is the
 	// announcement sink the gates publish review decisions to. startRun

@@ -113,6 +113,10 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
+	if err := m.ReconcileOrphanReceipts(context.Background()); err != nil {
+		unlock()
+		return nil, err
+	}
 	// Bounded history: settled tasks past the retention policy are forgotten
 	// here, before any worker can observe them. Pruning is housekeeping, so a
 	// failure is not worth refusing to start over — the next open retries.
@@ -328,6 +332,9 @@ func (m *Manager) RequireRevalidation() error {
 // SyncRegistry refreshes only workers explicitly created and registered by the
 // manager. Ordinary panes discovered by the workspace backend are never adopted.
 func (m *Manager) SyncRegistry(ctx context.Context) error {
+	if err := m.ReconcileOrphanReceipts(ctx); err != nil {
+		return err
+	}
 	if m.backend == nil {
 		return nil
 	}
@@ -553,6 +560,19 @@ func (m *Manager) StopWorker(ctx context.Context, id string) error {
 // StopWorkerInstance binds an operator's stop to the worker instance shown at
 // approval time, rather than a replacement that later reused the same id.
 func (m *Manager) StopWorkerInstance(ctx context.Context, id, instance string) error {
+	return m.stopWorkerInstance(ctx, id, instance, false)
+}
+
+// StopOwnedWorkerInstance is for automatic owner shutdown. The backend must
+// independently protect operator-claimed panes; absence of that support fails closed.
+func (m *Manager) StopOwnedWorkerInstance(ctx context.Context, id, instance string) error {
+	if instance == "" {
+		return errors.New("manager: automatic stop requires an exact worker instance")
+	}
+	return m.stopWorkerInstance(ctx, id, instance, true)
+}
+
+func (m *Manager) stopWorkerInstance(ctx context.Context, id, instance string, automatic bool) error {
 	if m.backend == nil {
 		return errors.New("manager: no backend")
 	}
@@ -565,15 +585,34 @@ func (m *Manager) StopWorkerInstance(ctx context.Context, id, instance string) e
 	if instance != "" && worker.WorkerInstance != instance {
 		return errors.New("manager: worker instance changed; request fresh confirmation")
 	}
-	if err := m.backend.StopWorker(ctx, worker); err != nil {
+	if worker.Status == WorkerStopped {
+		return nil
+	}
+	stop := m.backend.StopWorker
+	if automatic {
+		guarded, ok := m.backend.(interface {
+			StopOwnedWorker(context.Context, Worker) error
+		})
+		if !ok {
+			return errors.New("manager: backend cannot safely stop an owned worker automatically")
+		}
+		stop = guarded.StopOwnedWorker
+	}
+	if err := stop(ctx, worker); err != nil {
 		return err
 	}
 	worker.Status = WorkerStopped
 	if err := m.registry.Upsert(ctx, worker); err != nil {
 		return err
 	}
-	if err := m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked); err != nil {
-		return err
+	var taskErr error
+	if automatic {
+		taskErr = m.blockUnsettledWorkerTasksLocked(id, worker.WorkerInstance, "worker_stopped")
+	} else {
+		taskErr = m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked)
+	}
+	if taskErr != nil {
+		return taskErr
 	}
 	m.audit("worker.stop", id, "", nil)
 	m.publish(EventWorkerStopped, "", id, 0, worker.WorkerInstance, worker)
@@ -1405,7 +1444,7 @@ func (m *Manager) taskAttemptLocked(id string, attempt int, instance string) (Ta
 	if worker, ok := m.registry.Get(task.Assignee); !ok || worker.WorkerInstance != instance {
 		return Task{}, errors.New("manager: worker changed since task dispatch")
 	}
-	if task.BlockedReason == "lease_expired" || task.BlockedReason == "worker_stopped" || task.BlockedReason == "worker_destroyed" {
+	if task.BlockedReason == "lease_expired" || task.BlockedReason == "worker_stopped" || task.BlockedReason == "worker_destroyed" || task.BlockedReason == "owner_exited" {
 		return Task{}, errors.New("manager: task attempt is no longer active")
 	}
 	return task, nil
@@ -1439,11 +1478,46 @@ func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind
 	return nil
 }
 
+// Automatic shutdown preserves completed reviews while releasing any write
+// lease; only unfinished attempts become blocked.
+func (m *Manager) blockUnsettledWorkerTasksLocked(workerID, instance, reason string) error {
+	for _, task := range m.activeWorkerTasksLocked(workerID) {
+		if task.WorkerInstance != instance {
+			continue
+		}
+		leaseID := task.WriteScope.LeaseID
+		kind := EventTaskBlocked
+		switch task.Status {
+		case TaskReview, TaskChangesRequested:
+			if leaseID == "" {
+				continue
+			}
+			if task.Status == TaskReview {
+				kind = EventTaskReview
+			} else {
+				kind = EventTaskChangesRequested
+			}
+		default:
+			if task.Status == TaskBlocked && task.BlockedReason == reason && leaseID == "" {
+				continue
+			}
+			task.Status, task.BlockedReason = TaskBlocked, reason
+		}
+		task.WriteScope.LeaseID = ""
+		task.WriteScope.LeaseExpiresAt = time.Time{}
+		if _, err := m.appendTaskLocked(kind, task); err != nil {
+			return err
+		}
+		m.leases.Release(leaseID)
+	}
+	return nil
+}
+
 func (m *Manager) setWorkerIdleLocked(workerID string) {
 	if workerID == "" {
 		return
 	}
-	if worker, ok := m.registry.Get(workerID); ok {
+	if worker, ok := m.registry.Get(workerID); ok && worker.Status != WorkerStopped && worker.Status != WorkerDestroyed && worker.Status != WorkerUnknown && worker.Status != WorkerFailed {
 		worker.Status = WorkerIdle
 		_ = m.registry.Upsert(context.Background(), worker)
 	}

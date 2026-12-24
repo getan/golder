@@ -78,6 +78,11 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs.StringVar(&tokenFile, "token-file", "", "file containing the GWP token")
 	fs.StringVar(&project, "project", "", "project directory")
 	fs.StringVar(&home, "home", "", "owner's Golder state directory")
+	// The workspace daemon consumes these non-secret bootstrap identities; the
+	// worker itself does not make liveness decisions from command-line data.
+	fs.String("owner-lease", "", "owner lifetime proof")
+	fs.String("owner-session", "", "owner conversation")
+	fs.String("owner-pipe", "", "daemon bootstrap proof")
 	capabilities := fs.String("capabilities", "read,write", "approved worker capabilities")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -164,6 +169,7 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 		steering: make(chan agentcore.AgentMessage, 32), pending: make(map[string]chan manager.Question),
 		peers: make(map[*workerproto.Peer]struct{}),
 		pane:  newPaneFeed(stderr),
+		exit:  stop,
 	}
 	w.runTask = w.runRuntimeTask
 
@@ -233,8 +239,10 @@ type worker struct {
 	current      manager.Task
 	running      bool
 	stopping     bool
+	exitArmed    bool
 	runDone      chan struct{}
 	cancel       context.CancelFunc
+	cleanupErr   error
 	messages     agentcore.MessageList
 	pending      map[string]chan manager.Question
 	events       []manager.WorkerEvent
@@ -246,6 +254,7 @@ type worker struct {
 	questionID   atomic.Uint64
 	submitReview atomic.Bool
 	runTask      func(context.Context, manager.Task, bool)
+	exit         context.CancelFunc
 }
 
 func (w *worker) serveConn(conn net.Conn) {
@@ -320,7 +329,31 @@ func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, cha
 				return nil, errors.New("manager-worker: run has not stopped")
 			}
 		}
+		w.mu.Lock()
+		cleanupErr := w.cleanupErr
+		w.mu.Unlock()
+		if cleanupErr != nil {
+			return nil, fmt.Errorf("manager-worker: task cleanup was not confirmed: %w", cleanupErr)
+		}
 		return json.RawMessage(`{"stopped":true}`), nil
+	case "worker.exit":
+		if channel != workerproto.ChannelControl {
+			return nil, errors.New("manager-worker: exit requires the control channel")
+		}
+		w.mu.Lock()
+		ready, exit := w.stopping && !w.running && w.cleanupErr == nil && !w.exitArmed, w.exit
+		if ready && exit != nil && peer != nil {
+			w.exitArmed = true
+		}
+		w.mu.Unlock()
+		if !ready || exit == nil || peer == nil {
+			return nil, errors.New("manager-worker: task cleanup has not been confirmed")
+		}
+		// Keep the process alive until the authenticated caller receives this
+		// acknowledgement and closes the connection. Closing the listener first
+		// could race the response and leave the stop outcome unknown.
+		go func() { <-peer.Done(); exit() }()
+		return json.RawMessage(`{"exiting":true}`), nil
 	case "worker.hello":
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -377,6 +410,7 @@ func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, cha
 		}
 		w.events, w.critical, w.seq = nil, nil, 0
 		w.settlement = nil
+		w.cleanupErr = nil
 		w.progress = manager.TaskProgress{}
 		w.submitReview.Store(false)
 		w.drainSteering()
@@ -534,7 +568,12 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		defer cancel()
 		return agenttool.CloseTaskPanes(cleanup, tools)
 	})
-	defer cleanupAttempt() // also unwind if the run panics
+	defer func() { // also record the cleanup result if the run panics
+		err := cleanupAttempt()
+		w.mu.Lock()
+		w.cleanupErr = err
+		w.mu.Unlock()
+	}()
 	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(tools), run.TodoReminders(tools), nil, w.env.Budget)
 	runCfg.ContextWindow = cli.ResolveContextWindow(w.env.ProviderName, w.model)
 	// A worker is not a resumable golder session; scope its checkpoint keys to

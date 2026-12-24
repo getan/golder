@@ -54,6 +54,7 @@ func TestIsStreamCutErrClassifiesUpstreamFailuresByCode(t *testing.T) {
 	}{
 		{"server_error", true},
 		{"upstream_http2_stream_error", true},
+		{"upstream_stream_read_error", true},
 		{"rate_limit_exceeded", true},
 		{"overloaded_error", true},
 		{"invalid_prompt", false},

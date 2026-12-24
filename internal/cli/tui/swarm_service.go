@@ -25,9 +25,8 @@ import (
 	"github.com/getan/golder/internal/seatbelt"
 )
 
-// swarmController belongs to one conversation, not to a workspace or a global
-// manager. Closing it detaches its control connections; it does not stop any
-// worker pane the person has not explicitly asked to stop.
+// swarmController belongs to one conversation. Close detaches it for a session
+// switch; Shutdown additionally stops workers created by this controller.
 type swarmController struct {
 	core      *manager.Manager
 	project   string
@@ -39,6 +38,8 @@ type swarmController struct {
 	creds     *provider.CredentialStore
 	perms     *permissions.State
 	observed  map[string]bool
+	created   map[string]string
+	calls     sync.WaitGroup
 	pending   int
 	closed    bool
 	closeDone chan struct{}
@@ -81,6 +82,14 @@ func newSwarmController(sessionID, project string, backend manager.Backend) (*sw
 }
 
 func (c *swarmController) Close() error {
+	return c.close(false)
+}
+
+func (c *swarmController) Shutdown() error {
+	return c.close(true)
+}
+
+func (c *swarmController) close(stopWorkers bool) error {
 	c.mu.Lock()
 	if c.closed {
 		done := c.closeDone
@@ -97,7 +106,19 @@ func (c *swarmController) Close() error {
 	if c.schedules != nil {
 		<-c.schedules.done
 	}
-	err := c.core.Close()
+	c.calls.Wait()
+	var err error
+	if stopWorkers {
+		for id, instance := range c.created {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			stopErr := c.core.StopOwnedWorkerInstance(ctx, id, instance)
+			cancel()
+			if stopErr != nil {
+				err = errors.Join(err, fmt.Errorf("swarm worker %s: %w", id, stopErr))
+			}
+		}
+	}
+	err = errors.Join(err, c.core.Close())
 	c.mu.Lock()
 	c.closeErr = err
 	close(c.closeDone)
@@ -155,9 +176,14 @@ func (s *runSession) updateSwarmLaunch() {
 }
 
 func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := c.ctx.Err(); err != nil {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
 		return nil, errors.New("session closed")
 	}
+	c.calls.Add(1)
+	c.mu.Unlock()
+	defer c.calls.Done()
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer func() { stop(); cancel() }()
@@ -253,6 +279,12 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if err != nil {
 			return nil, err
 		}
+		c.mu.Lock()
+		if c.created == nil {
+			c.created = make(map[string]string)
+		}
+		c.created[worker.ID] = worker.WorkerInstance
+		c.mu.Unlock()
 		out := map[string]any{"workerId": worker.ID, "instance": worker.WorkerInstance, "status": worker.Status,
 			"providerReadiness": worker.ProviderState, "providerIssue": worker.ProviderIssue, "dispatchable": worker.Dispatchable()}
 		if !worker.Dispatchable() {
@@ -412,6 +444,23 @@ func (s *runSession) attachSwarm(c *swarmController) error {
 	}
 	s.agentCtx.ActivatedTools["swarm"] = true
 	return nil
+}
+
+// shutdownSwarm is only used when this TUI exits, not when switching sessions.
+func (s *runSession) shutdownSwarm() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	if s.swarm != nil {
+		err = s.swarm.Shutdown()
+	}
+	s.closeSwarm()
+	if s.swarmOwner != nil {
+		s.swarmOwner.Close()
+		s.swarmOwner = nil
+	}
+	return err
 }
 
 func (s *runSession) closeSwarm() {

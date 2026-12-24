@@ -50,21 +50,25 @@ type ownerReply struct {
 }
 
 type ownerRequest struct {
-	Action string `json:"action"`
-	Token  string `json:"token"`
+	Action string      `json:"action"`
+	Token  string      `json:"token"`
+	Watch  *SwarmWatch `json:"watch,omitempty"`
 }
 
 type ownerServer struct {
-	listener net.Listener
-	record   ownerRecord
-	file     string
-	cancel   context.CancelFunc
-	once     sync.Once
-	wg       sync.WaitGroup
-	mu       sync.Mutex
-	conns    map[net.Conn]struct{}
-	done     chan struct{}
-	stopping atomic.Bool
+	listener  net.Listener
+	record    ownerRecord
+	file      string
+	home      string
+	cancel    context.CancelFunc
+	once      sync.Once
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	conns     map[net.Conn]struct{}
+	watches   map[string]*orphanWatch
+	bootstrap *os.File
+	done      chan struct{}
+	stopping  atomic.Bool
 }
 
 // ownerPaths uses a hash rather than appending to the daemon socket: a custom
@@ -139,7 +143,7 @@ func startOwner(ctx context.Context, opts workspacecmd.Options, version string, 
 		_ = ln.Close()
 		return nil, err
 	}
-	s := &ownerServer{listener: ln, record: record, file: file, cancel: cancel, conns: make(map[net.Conn]struct{}), done: make(chan struct{})}
+	s := &ownerServer{listener: ln, record: record, file: file, home: opts.Home, cancel: cancel, conns: make(map[net.Conn]struct{}), done: make(chan struct{})}
 	s.wg.Add(1)
 	go s.serve()
 	go func() {
@@ -238,9 +242,28 @@ func (s *ownerServer) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(ownerReply{Error: "workspace ownership proof refused"})
 		return
 	}
-	if request.Action != "status" && request.Action != "stop" {
+	if request.Action != "status" && request.Action != "stop" && request.Action != "swarm-watch" && request.Action != "swarm-disarm" && request.Action != "swarm-forget" {
 		_ = json.NewEncoder(conn).Encode(ownerReply{Error: "unknown lifecycle action"})
 		return
+	}
+	if request.Action == "swarm-watch" || request.Action == "swarm-disarm" || request.Action == "swarm-forget" {
+		if request.Watch == nil {
+			_ = json.NewEncoder(conn).Encode(ownerReply{Error: "missing worker watch"})
+			return
+		}
+		var err error
+		switch request.Action {
+		case "swarm-watch":
+			err = s.registerSwarmWatch(*request.Watch, true, nil)
+		case "swarm-disarm":
+			err = s.disarmSwarmWatch(request.Watch.Endpoint, request.Watch.OwnerLease)
+		case "swarm-forget":
+			err = s.forgetSwarmWatch(request.Watch.Endpoint, request.Watch.OwnerLease)
+		}
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(ownerReply{Error: err.Error()})
+			return
+		}
 	}
 	if request.Action == "stop" {
 		record := s.record
@@ -264,10 +287,15 @@ func (s *ownerServer) Close() {
 		close(s.done)
 		_ = s.listener.Close()
 		s.mu.Lock()
+		bootstrap := s.bootstrap
+		s.bootstrap = nil
 		for conn := range s.conns {
 			_ = conn.Close()
 		}
 		s.mu.Unlock()
+		if bootstrap != nil {
+			_ = bootstrap.Close()
+		}
 		s.wg.Wait()
 		// A later run may have replaced a stale record; never delete its proof.
 		data, err := privatepath.ReadFile(s.file, 0o600, ownerFrameLimit)
@@ -279,6 +307,10 @@ func (s *ownerServer) Close() {
 }
 
 func callOwner(ctx context.Context, record ownerRecord, action string) (ownerReply, error) {
+	return callOwnerRequest(ctx, record, ownerRequest{Action: action})
+}
+
+func callOwnerRequest(ctx context.Context, record ownerRecord, request ownerRequest) (ownerReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var d net.Dialer
@@ -291,14 +323,18 @@ func callOwner(ctx context.Context, record ownerRecord, action string) (ownerRep
 	_ = conn.SetDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
-	if err := json.NewEncoder(conn).Encode(ownerRequest{Action: action, Token: record.Token}); err != nil {
+	request.Token = record.Token
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return ownerReply{}, err
 	}
 	var reply ownerReply
 	if err := json.NewDecoder(io.LimitReader(conn, ownerFrameLimit)).Decode(&reply); err != nil {
 		return ownerReply{}, err
 	}
-	if !reply.OK || reply.Instance != record.Instance || reply.PID != record.PID {
+	if !reply.OK {
+		return ownerReply{}, fmt.Errorf("workspace: lifecycle request refused: %s", reply.Error)
+	}
+	if reply.Instance != record.Instance || reply.PID != record.PID {
 		return ownerReply{}, errors.New("workspace: lifecycle endpoint refused the ownership proof or answered for a different instance")
 	}
 	return reply, nil

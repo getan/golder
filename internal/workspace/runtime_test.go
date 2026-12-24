@@ -21,7 +21,7 @@ func runtimeOptions(t *testing.T) workspacecmd.Options {
 	t.Helper()
 	t.Setenv("SHELL", "/bin/sh")
 	root := t.TempDir()
-	runtime, err := os.MkdirTemp("/tmp", "gws-")
+	runtime, err := os.MkdirTemp(os.TempDir(), "gws-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 // Session multiplexes GWP channels over one reliable ordered net.Conn.
 type Session struct {
 	mux   *smux.Session
+	conn  net.Conn
 	done  chan struct{}
 	once  sync.Once
 	token string
@@ -68,7 +69,7 @@ func newSession(conn net.Conn, server bool, token string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{mux: mux, done: make(chan struct{}), token: token}
+	s := &Session{mux: mux, conn: conn, done: make(chan struct{}), token: token}
 	// A dropped connection closes mux's close channel; without this the Done
 	// channel would only close on an explicit Close, leaving peers and their
 	// watcher goroutines waiting on a dead session.

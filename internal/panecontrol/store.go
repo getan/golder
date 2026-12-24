@@ -287,6 +287,29 @@ func (s *Store) Get(session, window string) (Lease, bool, error) {
 	return lease, ok, err
 }
 
+// WithUnclaimed serializes an automatic pane cleanup against new claims. It
+// never grants control: even a stale claim or an unreadable registry prevents fn.
+func (s *Store) WithUnclaimed(session, window string, fn func() error) error {
+	if s == nil || strings.TrimSpace(s.path) == "" || session == "" || window == "" || fn == nil {
+		return errors.New("pane control: incomplete automatic cleanup identity")
+	}
+	unlock, err := acquireLock(s.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := s.load()
+	if err != nil {
+		return err
+	}
+	// Do not prune stale owners here: expired heartbeat is not proof that a
+	// person has abandoned a pane they previously claimed.
+	if _, ok := st.Leases[leaseKey(session, window)]; ok {
+		return errors.New("pane control: pane is claimed; automatic cleanup refused")
+	}
+	return fn()
+}
+
 func (s *Store) Authorize(session, window, agentID, conversationID string, consume bool) (Lease, error) {
 	var out Lease
 	err := s.withState(consume, func(st *state) error {

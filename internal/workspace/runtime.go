@@ -165,6 +165,31 @@ func (b *Backend) Start(ctx context.Context, opts workspacecmd.Options) (workspa
 		lease.Close()
 		return workspacecmd.StartResult{}, err
 	}
+	initialWatch, err := initialSwarmWatch(opts.AgentArgs)
+	if err == nil && initialWatch != nil {
+		var parentDone <-chan bool
+		parentDone, err = bootstrapOwnerPipe(os.Stdin, initialWatch.OwnerLease)
+		if err == nil {
+			owner.mu.Lock()
+			select {
+			case <-owner.done:
+				err = errors.New("workspace: lifecycle server closed during startup")
+			default:
+				owner.bootstrap = os.Stdin
+			}
+			owner.mu.Unlock()
+			if err == nil {
+				err = owner.registerSwarmWatch(*initialWatch, false, parentDone)
+			}
+		}
+	}
+	if err != nil {
+		cancel()
+		srv.Stop()
+		owner.Close()
+		lease.Close()
+		return workspacecmd.StartResult{}, err
+	}
 	if opts.ManifestPath != "" {
 		if err := workspacecmd.SaveSession(opts); err != nil {
 			cancel()

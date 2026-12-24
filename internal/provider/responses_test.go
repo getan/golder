@@ -1578,6 +1578,46 @@ func TestResponsesHTTP2StreamErrorIsRetriedBeforeContent(t *testing.T) {
 	}
 }
 
+// A server-declared upstream read interruption uses the same bounded recovery
+// as an HTTP/2 reset, while preserving the original code in the retry notice.
+func TestResponsesUpstreamReadErrorIsRetriedBeforeContent(t *testing.T) {
+	fastRetryBackoff(t)
+	var calls int32
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return sseResponse(`{"type":"response.failed","sequence_number":1,"response":{"id":"resp-read","error":{"code":"upstream_stream_read_error","message":"Upstream response stream was interrupted"}}}`), nil
+		}
+		return sseResponse(completedFrame("recovered", "resp-2", "gpt-4o", 3, 4)), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+	stream, err := withStreamRetry(d, WireResponses).StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, errText string
+	var notices []StreamNoticeEvent
+	for ev := range stream.Events() {
+		switch e := ev.(type) {
+		case StreamDoneEvent:
+			text = agentcore.ContentToText(e.Message.Content)
+		case StreamErrorEvent:
+			errText = e.Message.ErrorMessage
+		case StreamNoticeEvent:
+			notices = append(notices, e)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 || text != "recovered" || errText != "" {
+		t.Fatalf("calls=%d text=%q error=%q", got, text, errText)
+	}
+	if len(notices) != 1 || notices[0].Reason != StreamCutUpstream || !strings.Contains(notices[0].Detail, "upstream_stream_read_error") {
+		t.Fatalf("retry notices = %+v", notices)
+	}
+}
+
 // A deterministic failure code is not retryable: the wrapper must leave it
 // terminal even though response.failed is the same event the server_error path
 // uses.

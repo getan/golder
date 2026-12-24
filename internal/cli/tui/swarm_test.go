@@ -30,6 +30,8 @@ type swarmTestBackend struct {
 	release <-chan struct{}
 	workers []manager.Worker
 	sent    []manager.Task
+	stopped []manager.Worker
+	stopErr error
 	unready bool
 }
 
@@ -66,6 +68,12 @@ func (b *swarmTestBackend) StartWorker(_ context.Context, w manager.Worker) (man
 }
 func (b *swarmTestBackend) StopWorker(context.Context, manager.Worker) error          { return nil }
 func (b *swarmTestBackend) DestroyWorker(context.Context, manager.Worker, bool) error { return nil }
+func (b *swarmTestBackend) StopOwnedWorker(_ context.Context, w manager.Worker) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopped = append(b.stopped, w)
+	return b.stopErr
+}
 func (b *swarmTestBackend) Send(_ context.Context, _ manager.Worker, method string, raw json.RawMessage) error {
 	if method == "task.assign" {
 		var task manager.Task
@@ -89,6 +97,64 @@ func newTestSwarm(t *testing.T, backend manager.Backend) *swarmController {
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+func TestSwarmShutdownStopsOnlyWorkersCreatedByThisController(t *testing.T) {
+	backend := &swarmTestBackend{}
+	c := newTestSwarm(t, backend)
+	launch := manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus", Permissions: "auto", Sandbox: "auto"}
+	c.updateLaunch(launch, nil)
+	if _, err := c.core.CreateWorker(t.Context(), manager.CreateWorkerRequest{Name: "prior", Project: c.project, Launch: &launch}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CallSwarm(t.Context(), json.RawMessage(`{"action":"spawn","name":"current","goal":"inspect"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if len(backend.stopped) != 1 || backend.stopped[0].ID != "current" || backend.stopped[0].WorkerInstance != "instance-current" {
+		t.Fatalf("automatic stops = %+v", backend.stopped)
+	}
+	tasks := c.core.Tasks()
+	if len(tasks) != 1 || tasks[0].Status != manager.TaskBlocked || tasks[0].BlockedReason != "worker_stopped" {
+		t.Fatalf("shutdown task = %+v", tasks)
+	}
+}
+
+func TestSwarmSwitchDetachesWithoutStoppingWorkers(t *testing.T) {
+	backend := &swarmTestBackend{}
+	c := newTestSwarm(t, backend)
+	c.updateLaunch(manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus", Permissions: "auto", Sandbox: "auto"}, nil)
+	if _, err := c.CallSwarm(t.Context(), json.RawMessage(`{"action":"spawn","name":"worker","goal":"inspect"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if len(backend.stopped) != 0 {
+		t.Fatalf("session switch stopped workers: %+v", backend.stopped)
+	}
+}
+
+func TestSwarmShutdownDoesNotMarkUnconfirmedWorkerStopped(t *testing.T) {
+	backend := &swarmTestBackend{stopErr: fmt.Errorf("cancellation not confirmed")}
+	c := newTestSwarm(t, backend)
+	c.updateLaunch(manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus", Permissions: "auto", Sandbox: "auto"}, nil)
+	if _, err := c.CallSwarm(t.Context(), json.RawMessage(`{"action":"spawn","name":"worker","goal":"inspect"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Shutdown(); err == nil || !strings.Contains(err.Error(), "cancellation not confirmed") {
+		t.Fatalf("shutdown error = %v", err)
+	}
+	worker, _ := c.core.WorkersByID("worker")
+	if worker.Status == manager.WorkerStopped {
+		t.Fatalf("unconfirmed worker marked stopped: %+v", worker)
+	}
 }
 
 func TestSwarmKeepsTheOwnersNestedWorkingDirectoryBoundary(t *testing.T) {

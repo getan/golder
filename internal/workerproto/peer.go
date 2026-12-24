@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 )
@@ -55,6 +56,10 @@ func NewPeer(session *Session, handler Handler) *Peer {
 
 // Done is closed when the underlying session ends.
 func (p *Peer) Done() <-chan struct{} { return p.session.Done() }
+
+// Conn exposes the transport solely for kernel peer-identity checks. Protocol
+// data must continue to go through the multiplexed session.
+func (p *Peer) Conn() net.Conn { return p.session.conn }
 
 // Serve accepts channels initiated by the remote peer until the session ends.
 func (p *Peer) Serve() {

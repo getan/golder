@@ -23,8 +23,10 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/hostcompat"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/panecontrol"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/privatepath"
+	"github.com/getan/golder/internal/swarmlease"
 	"github.com/getan/golder/internal/tuiosctl"
 	"github.com/getan/golder/internal/workerproto"
 	workspacehost "github.com/getan/golder/internal/workspace"
@@ -57,11 +59,21 @@ type WorkspaceBackend struct {
 	processes map[string]*exec.Cmd
 	peers     map[string]*workerproto.Peer
 	launches  map[string]*manager.WorkerLaunch
+	owner     *swarmlease.Lease
+	ownerID   string
 	closed    bool
 }
 
 func NewWorkspaceBackend(version string) *WorkspaceBackend {
 	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), peers: make(map[string]*workerproto.Peer), launches: make(map[string]*manager.WorkerLaunch)}
+}
+
+// SetSwarmOwner binds newly created workers to the owning TUI process. The
+// same process lease is reused when the user switches conversations.
+func (b *WorkspaceBackend) SetSwarmOwner(owner *swarmlease.Lease, sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.owner, b.ownerID = owner, sessionID
 }
 
 // Close releases persistent GWP connections.
@@ -201,6 +213,28 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		}
 	}()
 	agentArgs := workerAgentArgs(req, socketPath, tokenFile)
+	b.mu.Lock()
+	owner, ownerID := b.owner, b.ownerID
+	b.mu.Unlock()
+	ownerPath := owner.Path()
+	if ownerPath != "" {
+		agentArgs = append(agentArgs, "--owner-lease", ownerPath, "--owner-session", ownerID)
+		if status.Running {
+			watch := workspacehost.SwarmWatch{OwnerLease: ownerPath, SessionID: ownerID, Endpoint: socketPath, TokenFile: tokenFile, Project: req.Project}
+			if err := workspacehost.RegisterSwarmWatch(ctx, statusOpts, watch); err != nil {
+				return Worker{}, fmt.Errorf("swarm: cannot register owner cleanup: %w", err)
+			}
+		} else {
+			agentArgs = append(agentArgs, "--owner-pipe", "1")
+		}
+		defer func() {
+			if !ok {
+				cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = workspacehost.ForgetSwarmWatch(cleanup, statusOpts, socketPath, ownerPath)
+			}
+		}()
+	}
 	var paneID string
 	if !status.Running {
 		// Bootstrap the named workspace with the worker as its first pane.
@@ -272,6 +306,12 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 	if worker.GWPSocket == "" || worker.PaneID == "" {
 		return Worker{}, errors.New("manager: discovered panes are read-only; create an opted-in worker")
 	}
+	b.mu.Lock()
+	owned := b.owner != nil
+	b.mu.Unlock()
+	if owned && worker.Status == WorkerStopped {
+		return Worker{}, errors.New("swarm: stopped workers are not restarted; create a new worker")
+	}
 	workspace, paneID := worker.Workspace, worker.PaneID
 	opts, err := workspacecmd.Prepare([]string{"status", workspace}, workspacecmd.Deps{})
 	if err != nil {
@@ -291,6 +331,11 @@ func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Work
 				return b.bindWorker(ctx, worker, status, nil)
 			}
 		}
+	}
+	if owned {
+		// A replacement pane needs a fresh owner watch and credential binding;
+		// never launch an unmonitored process under a stopped worker identity.
+		return Worker{}, errors.New("swarm: worker pane is no longer available; create a new worker")
 	}
 	b.mu.Lock()
 	launch := cloneLaunch(b.launches[worker.ID])
@@ -450,6 +495,29 @@ func (b *WorkspaceBackend) RefreshWorker(ctx context.Context, worker Worker) (Wo
 	return b.bindWorker(ctx, worker, status, nil)
 }
 
+// StopOwnedWorker refuses to interfere with a pane claimed by another agent.
+// Hold the shared claim lock through cancellation and close so a claim cannot
+// race the check. Explicit operator stops use StopWorker instead.
+func (b *WorkspaceBackend) StopOwnedWorker(ctx context.Context, worker Worker) error {
+	if worker.Workspace == "" || worker.PaneID == "" || worker.WorkerInstance == "" {
+		return errors.New("manager: incomplete worker identity for automatic stop")
+	}
+	b.mu.Lock()
+	_, createdHere := b.launches[worker.ID]
+	ownerPath := b.owner.Path()
+	b.mu.Unlock()
+	if !createdHere || ownerPath == "" {
+		return errors.New("manager: automatic stop requires this process's worker ownership")
+	}
+	opts, err := workspacecmd.Prepare([]string{"status", worker.Workspace}, workspacecmd.Deps{})
+	if err != nil {
+		return err
+	}
+	return panecontrol.New(opts.Socket).WithUnclaimed(opts.Session, worker.PaneID, func() error {
+		return b.StopWorker(ctx, worker)
+	})
+}
+
 func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error {
 	if worker.GWPSocket == "" || worker.PaneID == "" {
 		return errors.New("manager: discovered panes are read-only")
@@ -472,6 +540,9 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 	if err := json.Unmarshal(status.Panes, &listed); err != nil {
 		return err
 	}
+	if listed.Total > len(listed.Windows) {
+		return errors.New("manager: incomplete pane listing; worker stop refused")
+	}
 	present := false
 	for _, window := range listed.Windows {
 		present = present || window.WindowID == worker.PaneID
@@ -479,8 +550,45 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 	if !present {
 		return nil
 	}
+	b.mu.Lock()
+	_, createdHere := b.launches[worker.ID]
+	ownerPath := b.owner.Path()
+	ownerID := b.ownerID
+	b.mu.Unlock()
+	if createdHere && ownerPath != "" {
+		peer, err := b.ensurePeer(ctx, worker)
+		if err != nil {
+			return err
+		}
+		if err := workspacehost.VerifySwarmWorker(ctx, opts, peer, worker); err != nil {
+			return fmt.Errorf("manager: worker process identity could not be verified: %w", err)
+		}
+		// Disarm before the first mutating request: an uncertain cancellation
+		// must not be replayed by the daemon after this process exits.
+		if err := workspacehost.DisarmSwarmWatch(ctx, opts, worker.GWPSocket, ownerPath); err != nil {
+			return fmt.Errorf("manager: worker owner watch could not be disarmed: %w", err)
+		}
+	}
 	if err := b.Send(ctx, worker, "worker.cancel", nil); err != nil {
 		return fmt.Errorf("manager: worker cancellation not confirmed: %w", err)
+	}
+	if createdHere && ownerPath != "" {
+		root := filepath.Join(opts.Home, "swarm", ownerID)
+		if err := manager.RecordShutdownReceipt(root, worker.ID, worker.WorkerInstance, worker.GWPSocket, false); err != nil {
+			return fmt.Errorf("manager: worker stopped but its task record could not be saved: %w", err)
+		}
+		peer, err := b.ensurePeer(ctx, worker)
+		if err != nil {
+			return err
+		}
+		err = workspacehost.FinishSwarmWorker(ctx, opts, peer, worker.PaneID, func() error {
+			return manager.RecordShutdownReceipt(root, worker.ID, worker.WorkerInstance, worker.GWPSocket, true)
+		})
+		b.closePeer(worker.ID)
+		if err != nil {
+			return err
+		}
+		return workspacehost.ForgetSwarmWatch(ctx, opts, worker.GWPSocket, ownerPath)
 	}
 	b.closePeer(worker.ID)
 	return b.closePane(ctx, opts, worker.PaneID)
@@ -738,7 +846,18 @@ func createWorkerEndpoint(opts workspacecmd.Options) (socketPath, tokenFile stri
 	}
 	name := hex.EncodeToString(nonce[:])
 	socketPath = filepath.Join(dir, "gw-"+name+".sock")
-	tokenDir := filepath.Join(golderhome.Dir(), "swarm", "workers")
+	home := opts.Home
+	if home == "" {
+		home = golderhome.Dir()
+		if home == "" {
+			return "", "", errors.New("manager: worker state directory is unavailable")
+		}
+		home, err = filepath.Abs(home)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	tokenDir := filepath.Join(home, "swarm", "workers")
 	if err := privatepath.EnsureDir(tokenDir); err != nil {
 		return "", "", err
 	}
@@ -854,7 +973,17 @@ func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts works
 		args = append(args, agentArgs...)
 	}
 	cmd := exec.Command(b.executable(), args...)
-	cmd.Stdin = nil
+	b.mu.Lock()
+	owner := b.owner
+	b.mu.Unlock()
+	if owner != nil {
+		pipe, err := owner.BootstrapPipe()
+		if err != nil {
+			return err
+		}
+		defer pipe.Close()
+		cmd.Stdin = pipe
+	}
 	// The daemon outlives this command. It must not inherit the caller's
 	// stderr pipe, otherwise a caller collecting output waits for daemon exit.
 	cmd.Stderr = nil
