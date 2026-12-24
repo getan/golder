@@ -31,6 +31,10 @@ func TestSwarmRoutingSurvivesCatalogRefreshAndBlocksStaleTaskCalls(t *testing.T)
 			t.Fatalf("mode not applied after refresh: %+v %q", ac.Tools, ac.SystemPrompt)
 		}
 	}
+	if !strings.Contains(ac.SystemPrompt, "Review every worker result yourself") ||
+		!strings.Contains(ac.SystemPrompt, "only for permission or security decisions") {
+		t.Fatalf("swarm guide does not delegate review to the coordinator: %q", ac.SystemPrompt)
+	}
 	if dec := cfg.Batch.BeforeToolCall(t.Context(), agentcore.AgentToolCall{Name: "task"}); dec == nil || !dec.Block {
 		t.Fatal("stale task call was not blocked")
 	}

@@ -16,29 +16,38 @@ func (h *countingSwarmHandler) CallSwarm(context.Context, json.RawMessage) (any,
 	return map[string]bool{"ok": true}, nil
 }
 
-func TestSwarmRequiresExactConfirmationForReviewAndAskMutations(t *testing.T) {
+func TestSwarmReviewIsCoordinatorDecisionAndAskStillGatesMutations(t *testing.T) {
 	h := &countingSwarmHandler{}
 	tool := &SwarmTool{}
 	mode := permissions.New(permissions.Auto)
 	tool.Bind(h, mode)
 	review := json.RawMessage(`{"action":"review","taskId":"t","attempt":1,"instance":"one","verdict":"approve"}`)
 	changed := json.RawMessage(`{"action":"review","taskId":"t","attempt":1,"instance":"two","verdict":"approve"}`)
-	confirmed := agentcore.WithOperatorConfirmation(t.Context(), "call", tool.Name(), review)
-	if _, err := tool.Execute(t.Context(), "call", review, nil); err == nil {
-		t.Fatal("review succeeded without human confirmation")
+	if tool.RequiresOperatorConfirmationFor(review) {
+		t.Fatal("review requested operator confirmation in auto mode")
 	}
-	if _, err := tool.Execute(confirmed, "call", changed, nil); err == nil {
-		t.Fatal("confirmation for another worker instance was accepted")
+	if _, err := tool.Execute(t.Context(), "call", review, nil); err != nil || h.calls != 1 {
+		t.Fatalf("review calls=%d err=%v", h.calls, err)
 	}
-	if _, err := tool.Execute(confirmed, "call", review, nil); err != nil || h.calls != 1 {
-		t.Fatalf("confirmed review calls=%d err=%v", h.calls, err)
+	if _, err := tool.Execute(t.Context(), "call-2", changed, nil); err != nil || h.calls != 2 {
+		t.Fatalf("second review calls=%d err=%v", h.calls, err)
 	}
 	mode.Set(permissions.Ask)
-	if tool.RequiresOperatorConfirmationFor(json.RawMessage(`{"action":"status"}`)) || !tool.RequiresOperatorConfirmationFor(json.RawMessage(`{"action":"spawn"}`)) {
+	if tool.RequiresOperatorConfirmationFor(json.RawMessage(`{"action":"status"}`)) ||
+		tool.RequiresOperatorConfirmationFor(review) ||
+		!tool.RequiresOperatorConfirmationFor(json.RawMessage(`{"action":"spawn"}`)) {
 		t.Fatal("ask mode did not distinguish reads from mutations")
+	}
+	if _, err := tool.Execute(t.Context(), "review-ask", review, nil); err != nil || h.calls != 3 {
+		t.Fatalf("ask-mode review calls=%d err=%v", h.calls, err)
 	}
 	if _, err := tool.Execute(t.Context(), "spawn", json.RawMessage(`{"action":"spawn"}`), nil); err == nil {
 		t.Fatal("ask-mode spawn succeeded without confirmation")
+	}
+	// Keep the confirmation helper exercised for the permission-gated actions.
+	confirmed := agentcore.WithOperatorConfirmation(t.Context(), "spawn-confirmed", tool.Name(), json.RawMessage(`{"action":"spawn"}`))
+	if _, err := tool.Execute(confirmed, "spawn-confirmed", json.RawMessage(`{"action":"spawn"}`), nil); err != nil || h.calls != 4 {
+		t.Fatalf("confirmed spawn calls=%d err=%v", h.calls, err)
 	}
 }
 

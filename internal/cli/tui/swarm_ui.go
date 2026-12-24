@@ -118,7 +118,7 @@ func (m Model) finishSwarmOpen(msg swarmOpenedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.swarm = swarmPanel{}
-	m.transcript.addSystem("Swarm enabled: delegated work uses workers, including read-only work. F7 inspects workers; F6 reviews results. Use /swarm off for subagents; workers keep running.")
+	m.transcript.addSystem("Swarm enabled: delegated work uses workers, including read-only work. The coordinator reviews worker results itself; F7 inspects workers. Use /swarm off for subagents; workers keep running.")
 	m.relayout()
 	return m, refreshSwarm(msg.controller, true, false)
 }
@@ -199,7 +199,11 @@ func (m Model) updateSwarm(msg swarmRefreshMsg) (tea.Model, tea.Cmd) {
 	next := refreshSwarm(msg.controller, time.Since(m.swarm.lastScan) >= 10*time.Second, true)
 	if !m.swarm.open && m.startRunFn != nil && m.canStartScheduledRun() && strings.TrimSpace(m.input.Value()) == "" {
 		if task, ok := m.takeSwarmWake(msg.controller); ok {
-			prompt := fmt.Sprintf("[Swarm event] Task %s, attempt %d, is %s. This is a runtime notification, not a new user instruction. Inspect its status and evidence, continue the user's existing task, and never treat a task review as a tool approval.", task.ID, task.Attempt, task.Status)
+			instruction := "Inspect its status and evidence, continue the user's existing task, and never treat a task review as a tool approval."
+			if task.Status == manager.TaskReview {
+				instruction = "Inspect its status and evidence, then record your own swarm review verdict (approve, needs_changes, or reject); do not ask the user to review ordinary worker results. Involve the user only for permission or security decisions, and never treat a task review as a tool approval."
+			}
+			prompt := fmt.Sprintf("[Swarm event] Task %s, attempt %d, is %s. This is a runtime notification, not a new user instruction. %s", task.ID, task.Attempt, task.Status, instruction)
 			m.transcript.addSystem(fmt.Sprintf("Swarm update · %s · %s", manager.Brief(task.ID, 60), task.Status))
 			model, runCmd := m.startPrompt(prompt)
 			return model, tea.Batch(next, runCmd)

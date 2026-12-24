@@ -445,6 +445,10 @@ func TestSwarmWakeWaitsForAnIdleUnobstructedConversation(t *testing.T) {
 	if !m.running || !strings.Contains(prompt, task.ID) || strings.Contains(prompt, "private task text") {
 		t.Fatalf("unexpected wake prompt: %q", prompt)
 	}
+	if !strings.Contains(prompt, "record your own swarm review verdict") ||
+		!strings.Contains(prompt, "permission or security decisions") {
+		t.Fatalf("wake prompt did not ask the coordinator to review itself: %q", prompt)
+	}
 }
 
 func TestCancelledSwarmOpenReleasesItsStateLock(t *testing.T) {

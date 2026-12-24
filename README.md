@@ -149,12 +149,12 @@ More on extensions: [extension guide](docs/extensions-usage.md) and [first-party
 ## Swarm
 
 <p align="center">
-  <a href="https://golder-cli.pages.dev/en/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm demo: enable /swarm, spawn a real tester worker, inspect the worker tree and confirm the review"></a>
+  <a href="https://golder-cli.pages.dev/en/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm demo: enable /swarm, spawn a real tester worker and inspect the worker tree and review state"></a>
 </p>
 
 <p><b>▶ <a href="https://golder-cli.pages.dev/en/#swarm">Watch the short Swarm demo on the site</a></b> · <a href="docs/assets/swarm-demo.mp4">MP4</a> · <a href="docs/assets/swarm-demo.webm">WebM</a></p>
 
-Start `golder` and enter `/swarm` to enable it, then ask the existing agent to delegate the independent parts of your task. Enter `/swarm` again or press F7 to open the worker tree; Esc, Ctrl+C or F7 returns to the conversation without interrupting the run. Select a worker with the arrow keys, and explicitly confirm a completed task's review with `a` (approve) or `x` (reject).
+Start `golder` and enter `/swarm` to enable it, then ask the existing agent to delegate the independent parts of your task. Enter `/swarm` again or press F7 to open the worker tree; Esc, Ctrl+C or F7 returns to the conversation without interrupting the run. Select a worker with the arrow keys. The coordinator reviews each worker result itself and records the verdict, for read and write tasks alike; the user is involved only for permission or security decisions. The worker tree keeps `a` (approve) / `x` (reject) as a manual override for a pending result.
 
 Workers inherit the session's selected provider, model, endpoint and effective credential through a private control channel. They share the project tree, so assign non-overlapping file scopes and review their changes: concurrent writes are **not** conflict-free. A task verdict is not a runtime tool approval, and unattended workers stop when a person is required. Swarm is currently available in the terminal UI; closing its view does not stop its workers. See [the Swarm guide](docs/swarm.md) for lifecycle and security boundaries.
 

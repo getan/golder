@@ -8,7 +8,7 @@ import (
 	"github.com/getan/golder/internal/runtime"
 )
 
-const swarmRoutingGuide = "\n\n# Swarm delegation mode\nSwarm is enabled for this conversation. Route delegated work to a Swarm worker using swarm spawn or assign, including read-only work (mode=read). Do not use the task subagent tool in this mode. Workers are separate managed processes; task subagents are short-lived child runs outside Swarm mode. Delegate only when the user or applicable instructions authorize delegation. A worker result requires task review; that review is not a tool-capability approval."
+const swarmRoutingGuide = "\n\n# Swarm delegation mode\nSwarm is enabled for this conversation. Route delegated work to a Swarm worker using swarm spawn or assign, including read-only work (mode=read). Do not use the task subagent tool in this mode. Workers are separate managed processes; task subagents are short-lived child runs outside Swarm mode. Delegate only when the user or applicable instructions authorize delegation. Review every worker result yourself with swarm review after inspecting its evidence; use approve, needs_changes, or reject. Do not hand ordinary task review to the user: ask the user only for permission or security decisions. A task verdict is not a tool-capability approval."
 
 // installSwarmRouting applies the mode at each catalog refresh, including after
 // extensions rebuild the system prompt. The execution guard also rejects stale

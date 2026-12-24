@@ -30,7 +30,7 @@ func (*SwarmTool) Description() string {
 		"and review its result. Workers share the project tree and retain the normal security gates. " +
 		"spawn needs name and goal; assign needs workerId, instance and goal; wait needs taskId; " +
 		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
-		"review needs taskId, attempt, instance and verdict and requires a person's confirmation. " +
+		"review needs taskId, attempt, instance and verdict; the coordinator inspects evidence and records ordinary task verdicts itself. Involve the user only for permission or security decisions. " +
 		"reopen needs taskId, attempt and instance; stop needs workerId and instance."
 }
 func (*SwarmTool) Schema() json.RawMessage {
@@ -44,16 +44,16 @@ func (t *SwarmTool) Bind(handler SwarmHandler, mode *permissions.State) {
 	t.mu.Unlock()
 }
 
-// A task verdict is a person's decision in every permission mode. The exact
-// validated arguments are bound to the confirmation by the normal gate. Other
-// changes follow the live ask mode; status and wait are read-only controls.
+// Review records the coordinator's verdict on worker evidence; it grants no
+// capability and never bypasses permissions or security gates. Only mutations
+// that change the session/worker setup follow the live ask permission mode.
 func (t *SwarmTool) RequiresOperatorConfirmationFor(raw json.RawMessage) bool {
 	var args struct{ Action string }
 	if json.Unmarshal(raw, &args) != nil {
 		return true
 	}
 	if args.Action == "review" {
-		return true
+		return false
 	}
 	t.mu.RLock()
 	mode := t.mode
