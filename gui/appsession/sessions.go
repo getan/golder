@@ -37,7 +37,7 @@ func (c *Controller) persist() error {
 		}
 		c.persisted = len(msgs)
 		c.curLeaf = ""
-		if _, entries, err := c.store.LoadEntries(c.header.ID); err == nil && len(entries) > 0 {
+		if _, entries, err := c.store.LoadEntriesStreaming(c.header.ID); err == nil && len(entries) > 0 {
 			c.curLeaf = entries[len(entries)-1].ID
 		}
 		c.compacted = false
@@ -160,7 +160,7 @@ func (c *Controller) Resume(ctx context.Context, id string) error {
 	if id == current {
 		return fmt.Errorf("already on session %s", id)
 	}
-	h, entries, err := store.LoadEntries(id)
+	h, entries, err := store.LoadEntriesStreaming(id)
 	if err != nil {
 		return err
 	}

@@ -301,7 +301,7 @@ func verifySignature(header, secret string, body []byte) bool {
 // produced messages are appended back to the same session.
 func (s *Server) DefaultRunner() Runner {
 	return func(ctx context.Context, req ReviewRequest) error {
-		_, entries, err := s.Store.LoadEntries(req.SessionID)
+		_, entries, err := s.Store.LoadEntriesStreaming(req.SessionID)
 		if err != nil {
 			return err
 		}

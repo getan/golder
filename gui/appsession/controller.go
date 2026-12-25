@@ -275,7 +275,7 @@ func (c *Controller) Open(ctx context.Context) error {
 		curLeaf  string
 	)
 	if c.opt.ResumeID != "" {
-		h, entries, err := store.LoadEntries(c.opt.ResumeID)
+		h, entries, err := store.LoadEntriesStreaming(c.opt.ResumeID)
 		if err != nil {
 			return err
 		}

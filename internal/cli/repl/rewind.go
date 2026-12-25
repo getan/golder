@@ -103,7 +103,7 @@ func rewindConversation(out io.Writer, deps *replDeps, leafID string) bool {
 		deps.persisted = 0
 		return true
 	}
-	_, entries, err := deps.store.LoadEntries(deps.header.ID)
+	_, entries, err := deps.store.LoadEntriesStreaming(deps.header.ID)
 	if err != nil {
 		fmt.Fprintf(out, "golder: cannot read session tree: %v\n", err)
 		return false

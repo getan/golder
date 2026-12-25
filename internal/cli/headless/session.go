@@ -138,7 +138,7 @@ func openHeadlessSessionWithWriter(resumeID, model, providerName, sysPrompt stri
 				return nil, headlessSession{}, err
 			}
 		}
-		h, entries, err := store.LoadEntries(resumeID)
+		h, entries, err := store.LoadEntriesStreaming(resumeID)
 		if err != nil {
 			writer.Release()
 			return nil, headlessSession{}, err

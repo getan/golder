@@ -14,16 +14,12 @@ import (
 	"github.com/getan/golder/internal/redact"
 )
 
-// LoadEntriesLenient is LoadEntries for resume. A line above the scanner's
-// cap, or a file above SessionMaxLoadBytes, does not fail the load: the
-// oversized line becomes a placeholder message in memory, the file is left
-// untouched, and the count of skipped messages is returned so the caller can
-// say so. The strict LoadEntries remains for export, import and repair.
-//
-// A file above SessionMaxLoadBytes is still streamed, not read whole. Its
-// normal entries are returned; the read is linear and the caller runs it away
-// from the UI.
-func (s *Store) LoadEntriesLenient(id string) (SessionHeader, []Entry, int, error) {
+// loadEntriesStreaming reads the session tree without checking the total file
+// size. A line above the scanner's cap becomes a placeholder that preserves its
+// tree metadata, while the file itself is left untouched. This is the loader
+// for resume and all runtime write paths; strict LoadEntries is intentionally
+// limited to operations such as export and repair that need the complete file.
+func (s *Store) loadEntriesStreaming(id string) (SessionHeader, []Entry, int, error) {
 	if id == "" {
 		return SessionHeader{}, nil, 0, errors.New("session: empty id")
 	}
@@ -160,4 +156,21 @@ func (s *Store) LoadEntriesLenient(id string) (SessionHeader, []Entry, int, erro
 	redactHeader(&header)
 	applyEntryUpdates(entries, updates)
 	return header, entries, skipped, nil
+}
+
+// LoadEntriesLenient is the diagnostic form of the streaming loader. Resume
+// callers can report how many oversized lines were replaced in memory without
+// rewriting the session.
+func (s *Store) LoadEntriesLenient(id string) (SessionHeader, []Entry, int, error) {
+	return s.loadEntriesStreaming(id)
+}
+
+// LoadEntriesStreaming loads the session tree for runtime use. Unlike
+// LoadEntries, it does not reject a file merely because its total size exceeds
+// SessionMaxLoadBytes; individual oversized lines are represented by metadata
+// preserving placeholders. The skipped count is intentionally omitted for
+// callers that only need the tree.
+func (s *Store) LoadEntriesStreaming(id string) (SessionHeader, []Entry, error) {
+	header, entries, _, err := s.loadEntriesStreaming(id)
+	return header, entries, err
 }

@@ -59,7 +59,7 @@ func SeedFromSessions(store *session.Store, path string) {
 			headers = headers[:maxSeedSessions]
 		}
 		for _, h := range headers {
-			_, entries, err := store.LoadEntries(h.ID)
+			_, entries, err := store.LoadEntriesStreaming(h.ID)
 			if err != nil {
 				continue
 			}

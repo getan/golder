@@ -18,7 +18,7 @@ func (c *Controller) newPeer(ctx context.Context, resumeID, project string) (*Co
 	currentProject, approvedProject := c.cwd, c.approvedCwd
 	c.mu.Unlock()
 	if resumeID != "" {
-		header, _, err := store.LoadEntries(resumeID)
+		header, _, err := store.LoadEntriesStreaming(resumeID)
 		if err != nil {
 			return nil, err
 		}

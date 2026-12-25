@@ -74,7 +74,7 @@ func messagesOf(entries []Entry) agentcore.MessageList {
 // LoadTranscript reads the most recently written branch's actual conversation,
 // not the compacted model context or a mix of sibling branches.
 func (s *Store) LoadTranscript(id string) (SessionHeader, agentcore.MessageList, error) {
-	h, entries, err := s.LoadEntries(id)
+	h, entries, err := s.LoadEntriesStreaming(id)
 	if err != nil {
 		return SessionHeader{}, nil, err
 	}
@@ -88,7 +88,7 @@ func (s *Store) AppendCompaction(header SessionHeader, leaf string, persisted in
 	if err := ValidateID(header.ID); err != nil {
 		return "", err
 	}
-	storedHeader, entries, err := s.LoadEntries(header.ID)
+	storedHeader, entries, err := s.LoadEntriesStreaming(header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}

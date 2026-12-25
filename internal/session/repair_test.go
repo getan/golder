@@ -193,3 +193,84 @@ func TestLoadEntriesLenientStreamsAFileOverTheLoadLimit(t *testing.T) {
 		t.Fatalf("skipped=%d entries=%d", skipped, len(entries))
 	}
 }
+
+func TestRuntimeWritesStreamAnOversizedSession(t *testing.T) {
+	store := newStore(t)
+	now := time.Now().UTC()
+	h := SessionHeader{ID: "runtime-huge", CreatedAt: now, UpdatedAt: now}
+	user := func(text string) agentcore.Message {
+		return agentcore.UserMessage{
+			RoleField: agentcore.RoleUser,
+			Content:   agentcore.ContentList{agentcore.NewTextContent(text)},
+		}
+	}
+	assistant := agentcore.AssistantMessage{
+		RoleField: agentcore.RoleAssistant,
+		Content:   agentcore.ContentList{agentcore.NewTextContent("answer")},
+	}
+	leaf, err := store.AppendBranch(h, "", agentcore.MessageList{user("question"), assistant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := store.path(h.ID)
+	if err := os.Truncate(path, SessionMaxLoadBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the synthetic oversized line newline-terminated so the write-path
+	// recovery check sees a complete append log, not a torn transaction.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte{'\n'}, SessionMaxLoadBytes); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.LoadEntries(h.ID); !errors.Is(err, ErrSessionTooLarge) {
+		t.Fatalf("strict LoadEntries = %v, want ErrSessionTooLarge", err)
+	}
+
+	marker, err := store.AppendCompaction(h, leaf, 2, nil, agentcore.CompactionMessage{
+		RoleField: agentcore.RoleCompaction,
+		Summary:   "summary",
+		KeptCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+	if err := store.Append(h.ID, time.Now().UTC(), agentcore.MessageList{user("follow-up")}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := store.UpdateEntryMessage(h.ID, leaf, agentcore.AssistantMessage{
+		RoleField: agentcore.RoleAssistant,
+		Content:   agentcore.ContentList{agentcore.NewTextContent("updated")},
+	}); err != nil {
+		t.Fatalf("UpdateEntryMessage: %v", err)
+	}
+
+	_, entries, skipped, err := store.LoadEntriesLenient(h.ID)
+	if err != nil {
+		t.Fatalf("LoadEntriesLenient: %v", err)
+	}
+	if skipped != 1 {
+		t.Fatalf("skipped = %d, want 1", skipped)
+	}
+	var markerEntry *Entry
+	for i := range entries {
+		if entries[i].ID == marker {
+			markerEntry = &entries[i]
+			break
+		}
+	}
+	if markerEntry == nil {
+		t.Fatalf("compaction marker %q not found", marker)
+	}
+	compacted := ContextMessages(PathToLeaf(entries, marker))
+	if len(compacted) != 2 || compacted[0].Role() != agentcore.RoleCompaction ||
+		agentcore.ContentToText(compacted[1].(agentcore.AssistantMessage).Content) != "updated" {
+		t.Fatalf("compacted context = %#v", compacted)
+	}
+}

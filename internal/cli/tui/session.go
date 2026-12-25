@@ -359,7 +359,7 @@ func newRunSessionWithStore(store *session.Store, opts Options) (*runSession, []
 	)
 	if opts.ResumeID != "" {
 		step := time.Now()
-		h, entries, err := store.LoadEntries(opts.ResumeID)
+		h, entries, err := store.LoadEntriesStreaming(opts.ResumeID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1267,7 +1267,7 @@ func (s *runSession) switchTo(id string) ([]agentcore.Message, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	h, entries, err := s.store.LoadEntries(id)
+	h, entries, err := s.store.LoadEntriesStreaming(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1345,7 +1345,7 @@ func (s *runSession) cloneSession() ([]agentcore.Message, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -1370,7 +1370,7 @@ func (s *runSession) forkCandidates() ([]string, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -1390,7 +1390,7 @@ func (s *runSession) forkAt(n int) ([]agentcore.Message, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -1416,7 +1416,7 @@ func (s *runSession) treeLines() ([]session.TreeLine, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -1429,7 +1429,7 @@ func (s *runSession) switchBranchIndex(n int) ([]agentcore.Message, error) {
 	if err := s.persist(); err != nil {
 		return nil, fmt.Errorf("save current session: %w", err)
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

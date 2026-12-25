@@ -297,7 +297,7 @@ func openMobileStore(cfg Config) (*session.Store, session.SessionHeader, agentco
 	var leaf string
 	path := filepath.Join(store.Dir(), session.FileName(id))
 	if _, statErr := os.Stat(path); statErr == nil {
-		loaded, entries, loadErr := store.LoadEntries(id)
+		loaded, entries, loadErr := store.LoadEntriesStreaming(id)
 		if loadErr != nil {
 			lock.Release()
 			return nil, session.SessionHeader{}, nil, "", nil, fmt.Errorf("mobilebridge: load session: %w", loadErr)

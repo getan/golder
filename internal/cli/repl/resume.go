@@ -68,7 +68,7 @@ func runResume(out io.Writer, deps *replDeps, arg string) {
 		return
 	}
 	cli.PersistTurn(out, deps)
-	h, entries, err := deps.store.LoadEntries(id)
+	h, entries, err := deps.store.LoadEntriesStreaming(id)
 	if err != nil {
 		if nextWriter != nil {
 			nextWriter.Release()

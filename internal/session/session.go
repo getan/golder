@@ -835,7 +835,7 @@ func (s *Store) ensureWritableSchema(id string) (SessionHeader, bool, error) {
 	if header.Version == SchemaVersion {
 		return header, true, nil
 	}
-	legacyHeader, entries, err := s.LoadEntries(id)
+	legacyHeader, entries, _, err := s.loadEntriesStreaming(id)
 	if err != nil {
 		return SessionHeader{}, true, err
 	}
@@ -889,7 +889,7 @@ func writeSessionEntries(w io.Writer, header SessionHeader, entries []Entry) err
 // Old v1/v2 files (bare message lines) are migrated transparently. Load is the
 // linear view; LoadEntries exposes the id/parentId tree metadata.
 func (s *Store) Load(id string) (SessionHeader, agentcore.MessageList, error) {
-	header, entries, err := s.LoadEntries(id)
+	header, entries, err := s.LoadEntriesStreaming(id)
 	if err != nil {
 		return SessionHeader{}, nil, err
 	}
@@ -1278,7 +1278,7 @@ func readLastMetaRecord(f *os.File, size int64) (metaRecord, bool) {
 // v5 appends only the new entries and a small meta record. Updating UpdatedAt
 // no longer rewrites the previous transcript.
 func (s *Store) Append(id string, updatedAt time.Time, messages agentcore.MessageList) error {
-	header, entries, err := s.LoadEntries(id)
+	header, entries, err := s.LoadEntriesStreaming(id)
 	if err != nil {
 		return err
 	}
@@ -1337,7 +1337,7 @@ func (s *Store) AppendBranch(header SessionHeader, parentLeafID string, messages
 // assistant message; touching a tool result or user turn would corrupt the
 // conversation.
 func (s *Store) UpdateEntryMessage(id, entryID string, message agentcore.Message) error {
-	header, entries, err := s.LoadEntries(id)
+	header, entries, err := s.LoadEntriesStreaming(id)
 	if err != nil {
 		return err
 	}
@@ -1428,7 +1428,7 @@ func extendEntries(entries []Entry, parent string, messages agentcore.MessageLis
 // source), which is the correct behavior for forking before the very first
 // message.
 func (s *Store) Fork(sourceID, leafID string, now time.Time) (SessionHeader, []Entry, error) {
-	srcHeader, entries, err := s.LoadEntries(sourceID)
+	srcHeader, entries, err := s.LoadEntriesStreaming(sourceID)
 	if err != nil {
 		return SessionHeader{}, nil, err
 	}

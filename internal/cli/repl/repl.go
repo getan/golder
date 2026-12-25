@@ -855,7 +855,7 @@ func runForkClone(out io.Writer, deps *replDeps, line string) {
 	// without flattening any existing branches (a plain Save would rewrite the
 	// file linearly and drop siblings).
 	cli.PersistTurn(out, deps)
-	_, entries, err := deps.store.LoadEntries(deps.header.ID)
+	_, entries, err := deps.store.LoadEntriesStreaming(deps.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(out, "golder: cannot read session tree: %v\n", err)
 		return
@@ -969,7 +969,7 @@ func runForkClone(out io.Writer, deps *replDeps, line string) {
 func runTree(out io.Writer, deps *replDeps, line string) {
 	// Persist any un-saved turn first so the tree reflects the live conversation.
 	cli.PersistTurn(out, deps)
-	_, entries, err := deps.store.LoadEntries(deps.header.ID)
+	_, entries, err := deps.store.LoadEntriesStreaming(deps.header.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(out, "golder: cannot read session tree: %v\n", err)
 		return

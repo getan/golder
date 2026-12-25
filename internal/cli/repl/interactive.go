@@ -164,7 +164,7 @@ func Run(opts Options) error {
 		// Interactive resume always appends a fresh user message before running,
 		// so a session that ended normally (trailing assistant reply) is resumable
 		// here. Restore the model window and the visible transcript separately.
-		h, entries, err := store.LoadEntries(opts.ResumeID)
+		h, entries, err := store.LoadEntriesStreaming(opts.ResumeID)
 		if err != nil {
 			writer.Release()
 			return err

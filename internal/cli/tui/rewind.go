@@ -77,7 +77,7 @@ func (s *runSession) rewindConversation(leafID string) ([]agentcore.Message, boo
 		s.persisted = 0
 		return nil, true
 	}
-	_, entries, err := s.store.LoadEntries(s.header.ID)
+	_, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
 	if err != nil {
 		return nil, false
 	}
