@@ -112,7 +112,9 @@ jobs:
               actual=$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')
             fi
             actual="${actual#\\}"
-            if [[ "${actual,,}" != "${want,,}" ]]; then
+            actual=$(printf '%s' "$actual" | tr 'A-F' 'a-f')
+            want=$(printf '%s' "$want" | tr 'A-F' 'a-f')
+            if [[ "$actual" != "$want" ]]; then
               echo "::error::checksum mismatch for $asset: got $actual, want $want" >&2
               exit 1
             fi
