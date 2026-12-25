@@ -73,6 +73,9 @@ func (a *App) view(c *ui.Context) {
 	if !c.Root().FocusWithin() && c.Shortcut(ui.Ctrl, ui.KeyT) {
 		a.toggleLatestToolCard()
 	}
+	if !c.Root().FocusWithin() && c.Shortcut(ui.Ctrl, ui.KeyL) {
+		a.focusLatestTodo()
+	}
 	if !a.remoteOpen && a.remoteRelease != nil {
 		a.stopRemoteControl()
 	}
@@ -254,8 +257,11 @@ func (a *App) titleBar(c *ui.Context) {
 				}
 			}
 		}
-		scope := a.currentTerminalScope()
-		terminalExists := a.terminals != nil && a.terminals[scope] != nil && a.terminals[scope].root != nil
+		terminalExists := false
+		if len(a.terminals) != 0 {
+			project := a.terminals[a.currentTerminalScope()]
+			terminalExists = project != nil && project.root != nil
+		}
 		if titleIconButton(c, "terminal", terminalMonochromeIcon, "Terminal", "Show or hide conversation terminals", a.rightPanelVisible(rightPanelTerminal), a.terminalOpen || terminalExists).Clicked() {
 			if !a.revealRequestedPanel(rightPanelTerminal) {
 				a.filesOpen = false
@@ -288,15 +294,31 @@ func (a *App) sidebar(c *ui.Context) {
 				}
 			})
 		})
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(0, 8, 12, 8).Gap(3).Children(func() {
-				projects := a.projects
+		// Snapshot both slices before building: a click can switch project or
+		// conversation while the list is still laying out more rows.
+		sessions, projects := a.visibleSessions(), a.projects
+		paths := a.sidebarData
+		ui.List(c.Key("sidebar:"+a.selectedProject), nil, 1+len(sessions)).Grow(1).MinHeight(0).ItemKey(func(i int) any {
+			if i == 0 {
+				return "projects"
+			}
+			return "chat:" + sessions[i-1].ID
+		}).Rows(func(r ui.ListRow) {
+			c := r.Context
+			ui.Column(c).Padding(0, 8, 3, 8).Gap(3).Children(func() {
+				if r.Index > 0 {
+					session := sessions[r.Index-1]
+					if a.status.SessionID != "" {
+						session.Current = session.ID == a.status.SessionID
+					}
+					a.sessionRow(c, session)
+					return
+				}
 				if len(projects) == 0 {
 					ui.Text(c, "Add a folder to start a project.").FontSize(12).TextColor(t.TextMuted).Padding(8)
 				}
 				for _, project := range projects {
-					project := project
-					selected := sameProjectPath(project.Path, a.selectedProject)
+					selected := paths.path(project.Path) == paths.path(paths.selected)
 					row := ui.Row(c.Key("project:"+project.Path)).Padding(6, 7).Gap(7).Radius(6).
 						AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(project.Path)
 					a.attachProjectMenu(row, project)
@@ -312,7 +334,7 @@ func (a *App) sidebar(c *ui.Context) {
 						}
 						ui.Text(c, marker).FontSize(13).TextColor(t.TextMuted).Width(12)
 						ui.Text(c, project.Name).FontSize(13).FontWeight(500).SingleLine().Ellipsis("…").Grow(1)
-						if sameProjectPath(project.Path, a.project) {
+						if paths.path(project.Path) == paths.path(paths.active) {
 							ui.Text(c, "●").FontSize(7).TextColor(t.Accent).Tooltip("Current session project")
 						}
 						add := subtleButton(c, "+").Label("Create session in " + project.Name).Tooltip("New session in " + project.Name)
@@ -329,12 +351,10 @@ func (a *App) sidebar(c *ui.Context) {
 					}
 				}
 				ui.Text(c, "Chats").FontSize(11).FontWeight(600).TextColor(t.TextMuted).Padding(12, 8, 4, 8)
-				sessions := a.visibleSessions()
-				if len(sessions) == 0 {
+				if len(sessions) == 0 && a.sessionsCancel != nil {
+					ui.Text(c, "Loading sessions…").FontSize(12).TextColor(t.TextMuted).Padding(8)
+				} else if len(sessions) == 0 {
 					ui.Text(c, "No sessions in this project.").FontSize(12).TextColor(t.TextMuted).Padding(8)
-				}
-				for _, session := range sessions {
-					a.sessionRow(c, session)
 				}
 			})
 		})
@@ -406,6 +426,7 @@ func (a *App) center(c *ui.Context) {
 	rows := a.projectedTranscriptRows()
 	waiting := a.awaitingFirstOutput()
 	a.list.sync(rows, waiting)
+	a.list.configureList()
 	if a.list.remeasure {
 		a.list.remeasure = false
 		c.Invalidate()
@@ -427,13 +448,44 @@ func (a *App) center(c *ui.Context) {
 		a.toggleLatestToolCard()
 		c.Services().Invalidate()
 	})
-	center.Children(func() {
-		scroll := ui.Scroll(c.Key("transcript:"+a.status.SessionID)).Selectable().TrackScroll(&window.scroll).Grow(1).MinHeight(0).
-			Padding(18, 24).Gap(14).Justify(ui.End).CopyData(func(parts []ui.SelectedText) transfer.Data {
-			if !window.copyReady(parts) {
-				a.banner, a.bannerErr = "The selection is still loading. Copy again when it finishes.", true
+	center.OnShortcut(ui.Cmd, ui.KeyA, func() { window.copyAll = true })
+	if a.latestTodoKey != "" {
+		center.OnShortcut(ui.Ctrl, ui.KeyL, func() {
+			if a.list == window && a.focusLatestTodo() {
 				c.Services().Invalidate()
-				return transfer.TextData("[Selection is still loading; copy again.]")
+			}
+		})
+	}
+	center.Children(func() {
+		window.menuHits = window.menuHits[:0]
+		window.applyExternalScroll()
+		list := ui.List(c.Key("transcript:"+a.status.SessionID), &window.state, len(window.keys), func(i int) {
+			key := window.keys[i]
+			row := ui.Column(c.Key("transcript-row:" + key)).FillWidth().Shrink(0)
+			hit := transcriptMenuHit{box: row.Bounds()}
+			if i < len(rows) {
+				if item, ok := a.transcriptRowItem(rows[i]); ok && item.Kind == appsession.ItemAssistant {
+					hit.source, hit.assistant = item.Text, true
+				}
+			}
+			window.menuHits = append(window.menuHits, hit)
+			row.Children(func() {
+				if i < len(rows) {
+					a.transcriptRowView(c, rows[i])
+				} else if waiting {
+					ui.Text(c.Key("awaiting-first-output"), "正在思考…").FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+		})
+		list.Fill().MinHeight(0).Padding(18, 24).Gap(14).Justify(ui.End).Selectable().CopyData(func(parts []ui.SelectedText) transfer.Data {
+			selectAll := window.copyAll
+			if !selectAll && len(window.keys) > 0 {
+				first, last := window.state.Visible()
+				selectAll = last >= first && len(window.keys) > len(parts) && len(parts) >= last-first+1
+			}
+			if selectAll {
+				window.copyAll = false
+				return transfer.TextData(a.allTranscriptText(rows))
 			}
 			text, hasObjects := window.copyText(parts)
 			if hasObjects {
@@ -442,8 +494,7 @@ func (a *App) center(c *ui.Context) {
 			}
 			return transfer.TextData(text)
 		})
-		scroll.HandleInput(window.handleScrollInput)
-		scroll.ContextMenu(func(m *ui.Menu) {
+		list.ContextMenu(func(m *ui.Menu) {
 			m.EditItems()
 			m.Separator()
 			item := m.Item("Copy response as Markdown")
@@ -456,88 +507,28 @@ func (a *App) center(c *ui.Context) {
 				}
 				window.menuSource, window.menuValid = "", false
 			} else {
-				x, y, over := scroll.PointerPosition()
-				bounds := scroll.Bounds()
+				x, y, over := list.PointerPosition()
+				bounds := list.Bounds()
 				window.menuSource, window.menuValid = window.markdownAt(bounds.X+x, bounds.Y+y)
 				window.menuValid = over && window.menuValid
 				item.Disabled(!window.menuValid)
 			}
 		})
-		if !scroll.FocusWithin() {
+		window.refreshListMetrics(list)
+		if !list.FocusWithin() {
 			window.focusKey = ""
 		}
-		ranges := window.plan(scroll.LayoutBounds().H, scroll.SelectedTexts())
-		window.ranges = append(window.ranges[:0], ranges...)
-		scroll.Children(func() {
-			window.startMarker = ui.Text(c.Key("transcript-select-start"), "").Absolute().Width(0).Height(0).Selectable().ID()
-			defer func() {
-				window.endMarker = ui.Text(c.Key("transcript-select-end"), "").Absolute().Width(0).Height(0).Selectable().ID()
-			}()
-			if len(window.keys) == 0 {
-				window.menuHits = nil
-				a.emptyState(c)
-				return
-			}
-			previous := 0
-			rendered := make(map[string]bool)
-			hits := make([]transcriptMenuHit, 0)
-			for _, visible := range ranges {
-				if visible.lo > previous {
-					space := window.prefix(visible.lo) - window.prefix(previous) - transcriptRowGap
-					ui.Box(c.Key(fmt.Sprintf("transcript-space:%d", previous))).Height(float32(max(space, 0))).Shrink(0)
-				}
-				for i := visible.lo; i < visible.hi; i++ {
-					i, key := i, window.keys[i]
-					rendered[key] = true
-					row := ui.Column(c.Key("transcript-row:" + key)).FillWidth().Shrink(0)
-					hit := transcriptMenuHit{box: row.Bounds()}
-					if i < len(rows) {
-						if item, ok := a.transcriptRowItem(rows[i]); ok && item.Kind == appsession.ItemAssistant {
-							hit.source, hit.assistant = item.Text, true
-						}
-					}
-					hits = append(hits, hit)
-					if row.FocusWithin() {
-						window.focusKey = key
-					}
-					height := row.LayoutBounds().H
-					if height > 0 {
-						delete(window.measuring, key)
-						if window.measure(i, height) {
-							c.Invalidate()
-						}
-					} else if !window.measuring[key] {
-						window.measuring[key] = true
-						c.Invalidate()
-					}
-					row.Children(func() {
-						if i < len(rows) {
-							a.transcriptRowView(c, rows[i])
-						} else if waiting {
-							ui.Text(c.Key("awaiting-first-output"), "正在思考…").FontSize(12).TextColor(t.TextMuted)
-						}
-					})
-				}
-				previous = visible.hi
-			}
-			window.menuHits = hits
-			for key := range window.measuring {
-				if !rendered[key] {
-					delete(window.measuring, key)
-				}
-			}
-			if previous < len(window.keys) {
-				space := window.prefix(len(window.keys)) - window.prefix(previous) - transcriptRowGap
-				ui.Box(c.Key("transcript-trailing-space")).Height(float32(max(space, 0))).Shrink(0)
-			}
-		})
-		if !window.follow && window.unseen > 0 && scroll.LayoutBounds().H > 0 {
+		if len(window.keys) == 0 {
+			window.menuHits = nil
+			a.emptyState(c)
+		}
+		if !window.follow && window.unseen > 0 && list.LayoutBounds().H > 0 {
 			word := "lines"
 			if window.unseen == 1 {
 				word = "line"
 			}
 			label := fmt.Sprintf("↓ %d new %s · Ctrl+E to jump", window.unseen, word)
-			bounds, parent := scroll.LayoutBounds(), center.LayoutBounds()
+			bounds, parent := list.LayoutBounds(), center.LayoutBounds()
 			bottom := max(parent.Y+parent.H-(bounds.Y+bounds.H), 0) + 8
 			accessible := fmt.Sprintf("Jump to latest (%d new %s)", window.unseen, word)
 			if subtleButton(c, label).Absolute().Right(24).Bottom(bottom).Label(accessible).
@@ -555,7 +546,8 @@ func (a *App) awaitingFirstOutput() bool {
 		return false
 	}
 	prefix := a.status.RunID + "-"
-	for _, item := range a.items {
+	for i := len(a.items) - 1; i >= 0; i-- {
+		item := &a.items[i]
 		if !strings.HasPrefix(item.ID, prefix) {
 			continue
 		}

@@ -56,7 +56,15 @@ func (a *App) assistantBlock(c *ui.Context, it appsession.Item) {
 		state.project = a.project
 		state.options = transcriptMarkdownOptions(a.project)
 	}
+	state.options.Theme = a.transcriptTheme(c.Theme())
 	root.Children(func() {
+		// Keep short plain streaming fragments as one selectable paragraph. This
+		// avoids asking the Markdown tree to split a row that has no markup while
+		// ListState is measuring a newly appended tail row.
+		if !strings.ContainsAny(it.Text, "*_`#$[]()>|") {
+			ui.Text(c, it.Text).Selectable().Wrap()
+			return
+		}
 		if it.Done {
 			markdown.View(c, it.Text, state.options)
 			return
@@ -67,7 +75,12 @@ func (a *App) assistantBlock(c *ui.Context, it appsession.Item) {
 
 func (a *App) thinkingBlock(c *ui.Context, it appsession.Item) {
 	t := c.Theme()
-	open := a.thinkingOpen[it.ID]
+	open, known := a.thinkingOpen[it.ID]
+	// Alma keeps the currently streaming reasoning visible, but folds it as
+	// soon as the turn settles. A manual choice is sticky until run end.
+	if !known && !it.Done {
+		open = true
+	}
 	ui.Collapsible(c.Key(it.ID), "Thinking", &open, func() {
 		ui.Text(c, it.Text).FontSize(12).TextColor(t.TextMuted).Selectable()
 	})
@@ -77,6 +90,10 @@ func (a *App) thinkingBlock(c *ui.Context, it appsession.Item) {
 // toolCard renders a tool call, collapsed to its headline by default.
 func (a *App) toolCard(c *ui.Context, it appsession.Item) {
 	a.toolCardDetails(c, it, nil, nil)
+}
+
+func toolIsLive(it appsession.Item) bool {
+	return it.Tool != nil && (it.Tool.Running || !it.Done)
 }
 
 func (a *App) toolCardDetails(c *ui.Context, it appsession.Item, notes, approvals []int) {
@@ -90,6 +107,7 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 		return
 	}
 	head := toolHeadline(*st)
+	base := head
 	if defaultOpen {
 		if marker := exploreEnvelopeMarker(exploreEnvelope(st)); marker != "" {
 			head += " " + marker
@@ -109,22 +127,39 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 		head += " · " + strings.Join(outcomes, ", ")
 	}
 	open, known := a.toolOpen[it.ID]
-	if !known && (defaultOpen || len(approvals) > 0) {
+	if !known && (defaultOpen || len(approvals) > 0 || toolIsLive(it)) {
 		open = true
 	}
-	ui.Collapsible(c.Key(it.ID), head, &open, func() {
+	wasOpen := open
+	toolDisclosure(c, it, base, head, &open, func() {
 		for _, index := range approvals {
 			a.approvalCard(c, a.pending[index])
 		}
 		for _, index := range notes {
 			a.noteLine(c, a.items[index])
 		}
+		if st.Name == "todo" && !it.Failed && !st.Error && strings.HasPrefix(st.Output, "Todos:") {
+			ui.RichText(c, todoSpans(truncate(st.Output, 12000), t)...).FontSize(13).Selectable().Wrap()
+			return
+		}
 		patchRendered, patchComplete := false, false
 		if st.Name == "apply_patch" {
 			patchRendered, patchComplete = renderApplyPatch(c, st.Input)
 		}
 		if len(st.Input) > 0 && !patchRendered {
-			ui.Text(c, formatInput(st.Input)).FontSize(11.5).TextColor(t.TextMuted).Selectable().Wrap()
+			input := formatInput(st.Input)
+			if cmd, ok := st.Input["command"].(string); ok && (st.Name == "bash" || st.Name == "shell") && cmd != "" && len(cmd) <= syntaxMaxLineBytes {
+				if before, after, found := strings.Cut(input, "command: "+cmd); found {
+					spans := []ui.Span{{Text: before + "command: ", Color: t.TextMuted}}
+					spans = append(spans, syntaxTokens("bash", cmd, t.Dark)...)
+					spans = append(spans, ui.Span{Text: after, Color: t.TextMuted})
+					ui.RichText(c, spans...).Font("monospace").FontSize(11.5).Selectable().Wrap()
+				} else {
+					ui.Text(c, input).FontSize(11.5).TextColor(t.TextMuted).Selectable().Wrap()
+				}
+			} else {
+				ui.Text(c, input).FontSize(11.5).TextColor(t.TextMuted).Selectable().Wrap()
+			}
 		}
 		if st.Output != "" {
 			output := st.Output
@@ -173,6 +208,12 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 			}
 		}
 	})
+	if wasOpen != open && a.list != nil {
+		// Alma uses ListState.HoldPlace for a disclosure whose height changes
+		// during this layout. Keep the clicked header stable; FollowEnd remains
+		// enabled and can resume when the user returns to the tail.
+		a.list.state.HoldPlace()
+	}
 	a.toolOpen[it.ID] = open
 }
 

@@ -99,6 +99,9 @@ func (a *App) composer(c *ui.Context) {
 					a.list.jumpToBottom()
 					return true
 				}
+				if k.Mods == ui.Ctrl && k.Key == ui.KeyL {
+					return a.focusLatestTodo()
+				}
 				if k.Mods == 0 && (k.Key == ui.KeyUp || k.Key == ui.KeyDown) {
 					text := k.Text()
 					// TextKey does not expose the live caret; the selection read at

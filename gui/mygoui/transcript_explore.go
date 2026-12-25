@@ -100,6 +100,10 @@ func (a *App) exploreGroupView(c *ui.Context, row transcriptRow) {
 		}
 	}
 	key := "explore:" + row.key
+	// Keep activity runs compact even while they stream. The summary and any
+	// pending approval remain visible; the reader can open the rail when they
+	// need individual calls. This matches Alma's activity segment more closely
+	// than expanding every read/search in the middle of a turn.
 	open := a.toolOpen[key]
 	ui.Column(c.Key(key)).Gap(4).Children(func() {
 		disclosure := ui.Collapsible(c.Key("header"), head, &open, func() {

@@ -110,8 +110,8 @@ github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkp
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=
 github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
-github.com/egoist/mygo v0.10.0 h1:HpLUrlh6WES+4VYbz5K0TvUSw/v8PSdjT/ttiUYrBFM=
-github.com/egoist/mygo v0.10.0/go.mod h1:Hw9sxdSQ4tHuehHw5Q6alR1qTS8kgv3oSFxEejg+7qo=
+github.com/egoist/mygo v0.11.1 h1:rbPpwg532rFy+ZMYJq8OsY/2W1b9UdVi/zhCBJSyArU=
+github.com/egoist/mygo v0.11.1/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
 github.com/elazarl/goproxy v1.7.2 h1:Y2o6urb7Eule09PjlhQRGNsqRfPmYI3KKQLFpCAV3+o=
 github.com/elazarl/goproxy v1.7.2/go.mod h1:82vkLNir0ALaW14Rc399OTTjyNREgmdL2cVoIbS6XaE=
 github.com/emirpasic/gods v1.18.1 h1:FXtiHYKDGKCW2KzwZKx0iC0PQmdlorYgdFG9jPXJ1Bc=
@@ -134,12 +134,6 @@ github.com/getan/kitty-browse v0.2.22 h1:bQD8f+EppjxNTHABiG2u49QM2zEtyQ17/MhvOga
 github.com/getan/kitty-browse v0.2.22/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
 github.com/getan/kitty-browse v0.2.23 h1:eJCIg93BsChK6VCTtQz/yE+z4eTlO0yWEXb1F1FLd5I=
 github.com/getan/kitty-browse v0.2.23/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
-github.com/getan/mygo v0.10.1 h1:18V5DxYgMDl8mDUJ5VI0oeLY+/ztSEcfWHcqP/HpZVI=
-github.com/getan/mygo v0.10.1/go.mod h1:dVav53PwF2xEotjf4oA5lTY2Jp2exgzyjLhbSXhbMwE=
-github.com/getan/mygo v0.10.2 h1:hbqGHEseGB92WIMKVmBefIYpn6rSCu5CAPC0AZ+mmbA=
-github.com/getan/mygo v0.10.2/go.mod h1:M9l8H3dNtckOTlEpDp8JrLNL5mXOYMpYqv3tLuyPylI=
-github.com/getan/mygo v0.10.3 h1:4l03fwIxwx16VlraM6E2KQt2S6prOX1TalHs74mllr8=
-github.com/getan/mygo v0.10.3/go.mod h1:M9l8H3dNtckOTlEpDp8JrLNL5mXOYMpYqv3tLuyPylI=
 github.com/getan/tuios-mini v0.10.47 h1:jg5nKm35w/og6lrWyiJeboaN1ladDCRhogHH8ha6nH8=
 github.com/getan/tuios-mini v0.10.47/go.mod h1:LkQhwbjEeC0Gn7+0OLQgCQkdUdLYwrjyQFM7VmNSOQY=
 github.com/getan/tuios-mini v0.10.48 h1:WwyDFsjDJBgxmh+tZ0727Ez1Xkro6IdoLP0zKE2S+Ao=

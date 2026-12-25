@@ -58,12 +58,15 @@ func syntaxLexerName(path string) string {
 // syntaxFileLine highlights one line, as the TUI does for diff rows. An
 // unknown file, oversized line, or lexer that changes the source stays plain.
 func syntaxFileLine(path, text string, dark bool) []ui.Span {
-	plain := func() []ui.Span { return []ui.Span{{Text: text}} }
 	if path == "" || len(text) > syntaxMaxLineBytes {
-		return plain()
+		return []ui.Span{{Text: text}}
 	}
-	name := syntaxLexerName(path)
-	if name == "" {
+	return syntaxTokens(syntaxLexerName(path), text, dark)
+}
+
+func syntaxTokens(name, text string, dark bool) []ui.Span {
+	plain := func() []ui.Span { return []ui.Span{{Text: text}} }
+	if name == "" || len(text) > syntaxMaxLineBytes {
 		return plain()
 	}
 	key := syntaxCacheKey{lexer: name, text: text, dark: dark}
@@ -80,16 +83,13 @@ func syntaxFileLine(path, text string, dark bool) []ui.Span {
 	if err != nil || len(tokens) == 0 {
 		return plain()
 	}
-	styleName := "catppuccin-latte"
-	if dark {
-		styleName = "catppuccin-mocha"
-	}
-	style := styles.Get(styleName)
+	style := transcriptStyle(dark)
 	if style == nil {
 		return plain()
 	}
 	spans := make([]ui.Span, 0, len(tokens))
 	var rendered strings.Builder
+	command := true
 	for _, token := range tokens {
 		if token.Type == chroma.EOFType || token.Value == "" {
 			continue
@@ -102,7 +102,14 @@ func syntaxFileLine(path, text string, dark bool) []ui.Span {
 		if entry.Colour.IsSet() {
 			span.Color = ui.RGB(entry.Colour.Red(), entry.Colour.Green(), entry.Colour.Blue())
 		}
-		spans = append(spans, span)
+		if name == "bash" && token.Type == chroma.Text {
+			spans, command = shellWords(spans, span, command, dark)
+		} else {
+			spans = append(spans, span)
+			if name == "bash" && strings.TrimSpace(span.Text) != "" {
+				command = token.Type == chroma.Operator && strings.ContainsAny(span.Text, "|;&(")
+			}
+		}
 		rendered.WriteString(token.Value)
 	}
 	// Some lexers append a newline. Remove only that synthetic suffix; never
@@ -135,6 +142,13 @@ func syntaxFileLine(path, text string, dark bool) []ui.Span {
 		syntaxCache.Unlock()
 	}
 	return spans
+}
+
+func transcriptStyle(dark bool) *chroma.Style {
+	if dark {
+		return styles.Get("catppuccin-mocha")
+	}
+	return styles.Get("catppuccin-latte")
 }
 
 // numberedReadSpans preserves the exact read output, including line numbers,

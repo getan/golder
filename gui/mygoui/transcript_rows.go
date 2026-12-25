@@ -79,6 +79,7 @@ func (a *App) projectedTranscriptRows() []transcriptRow {
 		tools[key] = index
 		return index
 	}
+	a.latestTodoKey = ""
 	for i, item := range a.items {
 		if item.Kind == appsession.ItemNote && item.Note != nil {
 			note := item.Note
@@ -91,6 +92,9 @@ func (a *App) projectedTranscriptRows() []transcriptRow {
 		if item.Kind == appsession.ItemTool && item.Tool != nil {
 			index := ensureTool(item.ID, item.Tool.Name, item.Tool.ID)
 			rows[index].itemIndex, rows[index].placeholder = i, nil
+			if item.Tool.Name == "todo" {
+				a.latestTodoKey = item.ID
+			}
 			continue
 		}
 		rows = append(rows, transcriptRow{key: item.ID, itemIndex: i, approvalIndex: -1})

@@ -33,7 +33,8 @@ type App struct {
 	hub  *appsession.SessionHub
 	win  *mygo.Window
 
-	md markdown.Options
+	mdTheme *markdown.Theme
+	mdBase  ui.Theme
 
 	items                 []appsession.Item
 	index                 map[string]int
@@ -42,6 +43,7 @@ type App struct {
 	transcriptRowsItems   int
 	transcriptRowsPending int
 	transcriptRowsDirty   bool
+	latestTodoKey         string
 
 	thinkingOpen   map[string]bool
 	toolOpen       map[string]bool
@@ -66,6 +68,9 @@ type App struct {
 	selectedProject   string
 	projects          []appsession.ProjectFolder
 	sessions          []appsession.SessionSummary
+	sidebarData       sidebarSnapshot
+	sessionsCancel    context.CancelFunc
+	sessionsAgain     bool
 	pending           []appsession.ApprovalView
 	showArchived      bool
 	sidebarClosed     bool
@@ -295,7 +300,6 @@ func New(ctrl *appsession.Controller) *App {
 		fileLoading:  map[string]bool{},
 		display:      display,
 		sidebarSize:  sidebarWidth,
-		md:           markdown.Options{},
 	}
 	if displayErr != nil {
 		a.displayErr = displayErr.Error()
@@ -349,6 +353,10 @@ func (a *App) Run() error {
 			}
 		})
 		a.win.OnClosed(func() {
+			if a.sessionsCancel != nil {
+				a.sessionsCancel()
+				a.sessionsCancel = nil
+			}
 			a.stopGUIUpdateMonitor()
 			a.cancelGUIUpdate()
 			a.stopRemoteControl()
@@ -396,7 +404,18 @@ func (a *App) pump() {
 		case ev := <-a.hub.Events():
 			win := a.win
 			if win != nil {
-				win.Update(func() { a.applySessionEvent(ev) })
+				// Drain only events already waiting. Never delay the first token
+				// for a timer or drop intermediate approval and session events.
+				batch := make([]appsession.SessionEvent, 1, 1+min(len(a.hub.Events()), 63))
+				batch[0] = ev
+				for len(batch) < cap(batch) {
+					batch = append(batch, <-a.hub.Events())
+				}
+				win.Update(func() {
+					for _, message := range batch {
+						a.applySessionEvent(message)
+					}
+				})
 			}
 		}
 	}
@@ -570,7 +589,9 @@ func (a *App) replaceItem(it appsession.Item) {
 			(previous.Tool.ID != it.Tool.ID || previous.Tool.Name != it.Tool.Name || previous.Tool.SkillName() != it.Tool.SkillName()) {
 			a.transcriptRowsDirty = true
 		}
-		if a.list != nil {
+		// The live tail is already bottom-aligned by TrackScroll. Read its
+		// new height on the next token, and settle once when it completes.
+		if a.list != nil && !(a.list.follow && it.Kind == appsession.ItemAssistant && i == len(a.items)-1 && !it.Done) {
 			a.list.remeasure = true
 		}
 		a.items[i] = it
@@ -586,7 +607,10 @@ func (a *App) replaceItem(it appsession.Item) {
 // fighting the user while commands are still producing output.
 func (a *App) collapseFinishedToolCards() {
 	for _, it := range a.items {
-		if it.Kind == appsession.ItemTool && it.Tool != nil && it.Done {
+		switch {
+		case it.Kind == appsession.ItemThinking && it.Done:
+			a.thinkingOpen[it.ID] = false
+		case it.Kind == appsession.ItemTool && it.Tool != nil && it.Done && it.Tool.Name != "todo":
 			a.toolOpen[it.ID] = false
 		}
 	}
@@ -699,22 +723,56 @@ func (a *App) respond(id string, answer appsession.Answer) {
 }
 
 func (a *App) refreshSessions() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var sessions []appsession.SessionSummary
-	var err error
-	if a.hub != nil {
-		sessions, err = a.hub.ListSessions(ctx)
-	} else if a.ctrl != nil {
-		sessions, err = a.ctrl.ListSessions(ctx)
-	} else {
+	if a.sessionsCancel != nil {
+		a.sessionsAgain = true
 		return
 	}
+	ctrl, hub, win := a.ctrl, a.hub, a.win
+	if ctrl == nil {
+		return
+	}
+	load := ctrl.ListSessions
+	if hub != nil {
+		load = hub.ListSessions
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if win == nil {
+		defer cancel()
+		a.setSessions(load(ctx))
+		return
+	}
+	// Listing history reads headers and previews from disk. Keep at most
+	// one scan in flight and one trailing refresh across a burst of events.
+	a.sessionsCancel = cancel
+	go func() {
+		defer cancel()
+		sessions, err := load(ctx)
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		win.Update(func() {
+			if a.sessionsCancel == nil {
+				return
+			}
+			a.sessionsCancel = nil
+			if a.ctrl == ctrl && a.hub == hub {
+				a.setSessions(sessions, err)
+			}
+			if a.sessionsAgain {
+				a.sessionsAgain = false
+				a.refreshSessions()
+			}
+		})
+	}()
+}
+
+func (a *App) setSessions(sessions []appsession.SessionSummary, err error) {
 	if err != nil {
 		log.Printf("golder-gui: list sessions: %v", err)
 		return
 	}
 	a.sessions = sessions
+	a.sidebarData = sidebarSnapshot{}
 }
 
 func (a *App) refreshProjects() {
@@ -724,6 +782,7 @@ func (a *App) refreshProjects() {
 		return
 	}
 	a.projects = projects
+	a.sidebarData = sidebarSnapshot{}
 	if selected != "" {
 		a.selectedProject = selected
 	} else {
@@ -1020,6 +1079,9 @@ func (a *App) activateSession(peer *appsession.Controller) {
 		a.drafts = make(map[string]sessionDraft)
 	}
 	if a.status.SessionID != "" {
+		if a.list != nil {
+			a.list.wheel = 0
+		}
 		draft := sessionDraft{text: a.draft, attachments: append([]appsession.UserAttachment(nil), a.attachments...), list: a.list, historyNav: a.historyNav}
 		draft.tail = transcriptTail(a.items)
 		a.drafts[a.status.SessionID] = draft

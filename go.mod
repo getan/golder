@@ -23,7 +23,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v0.11.1
 	github.com/getan/kitty-browse v0.2.23
 	github.com/getan/tuios-mini v0.10.58
 	github.com/go-git/go-git/v5 v5.19.3
@@ -145,8 +145,3 @@ require (
 // One input decoder for the workspace client, agent TUI and embedded browser.
 // See third_party/ultraviolet/GOLDER_PATCHES.md for provenance and removal criteria.
 replace github.com/charmbracelet/ultraviolet => ./third_party/ultraviolet
-
-// Golder's fork adds ScrollState.AnchorBy and constant-speed precise scroll
-// travel, which keep a wheel glide alive and move a flick no more than a line
-// a frame.
-replace github.com/egoist/mygo => github.com/getan/mygo v0.10.3

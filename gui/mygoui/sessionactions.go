@@ -15,19 +15,50 @@ import (
 	"github.com/getan/golder/gui/appsession"
 )
 
+// Presentation only: never use these cached path comparisons for access checks.
+// A new history or project snapshot discards the cache, including symlink aliases.
+type sidebarSnapshot struct {
+	selected string
+	active   string
+	archived bool
+	first    *appsession.SessionSummary
+	count    int
+	chats    []appsession.SessionSummary
+	paths    map[string]string
+}
+
+func (s *sidebarSnapshot) path(p string) string {
+	p = strings.TrimSpace(p)
+	if resolved, ok := s.paths[p]; ok {
+		return resolved
+	}
+	resolved := canonicalTerminalProject(p)
+	s.paths[p] = resolved
+	return resolved
+}
+
 func (a *App) visibleSessions() []appsession.SessionSummary {
 	selected := strings.TrimSpace(a.selectedProject)
-	out := make([]appsession.SessionSummary, 0, len(a.sessions))
+	var first *appsession.SessionSummary
+	if len(a.sessions) > 0 {
+		first = &a.sessions[0]
+	}
+	s := &a.sidebarData
+	if s.paths != nil && s.first == first && s.count == len(a.sessions) && s.selected == selected && s.active == a.project && s.archived == a.showArchived {
+		return s.chats
+	}
+	*s = sidebarSnapshot{first: first, count: len(a.sessions), selected: selected, active: a.project, archived: a.showArchived, paths: make(map[string]string)}
+	selectedPath := s.path(selected)
 	for _, session := range a.sessions {
 		if session.Archived && !a.showArchived {
 			continue
 		}
-		if selected != "" && !sameProjectPath(session.Cwd, selected) {
+		if selected != "" && s.path(session.Cwd) != selectedPath {
 			continue
 		}
-		out = append(out, session)
+		s.chats = append(s.chats, session)
 	}
-	return out
+	return s.chats
 }
 
 func sameProjectPath(left, right string) bool {

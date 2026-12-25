@@ -93,7 +93,9 @@ platforms can reject inputs their backend cannot safely perform.
 Computer/browser snapshot cards start completely folded, like thinking blocks:
 only the headline is visible, with no output preview or extra expand button.
 Click the headline to expand/collapse, or use **Ctrl+T** in the conversation area
-to toggle the most recent tool card. GUI window previews reuse an unchanged
+to toggle the most recent tool card. **Ctrl+L** opens and centers the latest
+Todo in the current chat, pausing automatic follow. **Ctrl+E** returns to the
+live tail. GUI window previews reuse an unchanged
 bitmap instead of decoding/replacing it on every capture tick.
 
 The GUI release targets macOS 14.0 or later. A GUI built without CGO cannot

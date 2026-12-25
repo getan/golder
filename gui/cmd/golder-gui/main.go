@@ -15,7 +15,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/getan/golder/gui/appsession"
 	"github.com/getan/golder/gui/mygoui"
 	"github.com/getan/golder/internal/agentcore"
@@ -63,9 +62,6 @@ func main() {
 		}
 		return
 	}
-	// A transcript flicked with a trackpad moves by a line or more in one
-	// frame, which reads as a trail; glide fast flicks over a few frames.
-	ui.SetSmoothFlicks(true)
 	if err := configureTerminalLauncher(); err != nil {
 		fmt.Fprintf(os.Stderr, "golder-gui: terminal sandbox launcher: %v\n", err)
 	}

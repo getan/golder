@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/getan/golder/gui/appsession"
 )
 
 const (
@@ -13,13 +15,18 @@ const (
 	transcriptRowGap        = 14.0
 	transcriptPadding       = 18.0
 	transcriptOverscan      = 3
-	transcriptOverscanPages = 2.0
+	transcriptOverscanPages = 0.6
 )
 
 // transcriptWindow keeps normal rendering virtual, but retains the contiguous
 // rows visited by an active text selection. A regular Scroll can then retain
 // MyGo's selection endpoints and copy every built paragraph across viewports.
 type transcriptWindow struct {
+	// state is the sole owner of transcript virtualization and scroll position.
+	// Keep the compatibility fields below only for the transcript's business
+	// counters and older tests; rendering never uses a hand-built prefix tree.
+	state ui.ListState
+
 	scroll    ui.ScrollState
 	keys      []string
 	index     map[string]int
@@ -27,6 +34,7 @@ type transcriptWindow struct {
 	measuring map[string]bool
 	values    []float64
 	tree      []float64
+	wheel     float32
 
 	rowsHead        *transcriptRow
 	rowsLen         int
@@ -62,6 +70,12 @@ type transcriptWindow struct {
 	menuValid       bool
 	reveal          int
 	hasReveal       bool
+	centerKey       string
+	centerIndex     int
+	centerPending   bool
+	copyAll         bool
+	mirrorY         float32
+	mirrorValid     bool
 }
 
 type transcriptSelectionKey struct {
@@ -71,6 +85,15 @@ type transcriptSelectionKey struct {
 }
 
 type transcriptRange struct{ lo, hi int }
+
+func (s *transcriptWindow) built(i int) bool {
+	for _, r := range s.ranges {
+		if r.lo <= i && i < r.hi {
+			return true
+		}
+	}
+	return false
+}
 
 type transcriptMenuHit struct {
 	box       ui.Rect
@@ -131,49 +154,145 @@ func (s *transcriptWindow) copyText(parts []ui.SelectedText) (string, bool) {
 	return strings.Join(paragraphs, "\n"), objects
 }
 
+// allTranscriptText is the application-level select-all path. MyGo's List
+// correctly virtualizes rows, but text selection only contains paragraphs that
+// were built in the current window. Alma treats the transcript as row data for
+// this operation, so copy all walks the logical rows instead of materializing
+// hundreds of Markdown trees just to put their source on the clipboard.
+func (a *App) allTranscriptText(rows []transcriptRow) string {
+	paragraphs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		item, ok := a.transcriptRowItem(row)
+		if !ok {
+			continue
+		}
+		switch item.Kind {
+		case appsession.ItemUser, appsession.ItemAssistant, appsession.ItemMeta, appsession.ItemNotice:
+			if item.Text != "" {
+				paragraphs = append(paragraphs, item.Text)
+			}
+		case appsession.ItemThinking:
+			if a.thinkingOpen[item.ID] && item.Text != "" {
+				paragraphs = append(paragraphs, item.Text)
+			}
+		}
+	}
+	return strings.Join(paragraphs, "\n")
+}
+
 func (s *transcriptWindow) Visible() (int, int) { return s.first, s.last }
 
-// setScrollOffset is the only absolute writer of scroll.Y. Native scrolling is
-// an input source; sync, measurement and follow all reconcile through this one
-// setter so there is never a second offset to fight over. Layout anchoring uses
-// ScrollState.AnchorBy, which adjusts the offset without taking over from an
-// active wheel glide.
+// configureList gives MyGo stable row identities and the same estimate for
+// every unmeasured message. ListState owns the anchor, measured heights,
+// overscan and follow-end behavior; transcriptWindow must not duplicate them.
+func (s *transcriptWindow) configureList() {
+	s.state.FollowAnimation = &ui.Smooth
+	s.state.FollowEnd = true
+	s.state.Key = func(i int) any {
+		if i < 0 || i >= len(s.keys) {
+			return i
+		}
+		return s.keys[i]
+	}
+}
+
+// refreshListMetrics mirrors ListState's public read-only metrics for the
+// transcript's unseen-output indicator and legacy business counters. No
+// rendering decision depends on these mirrored values.
+func (s *transcriptWindow) refreshListMetrics(list ui.Element) {
+	s.first, s.last = s.state.Visible()
+	s.follow = s.state.AtEnd()
+	s.started = true
+	// v0.11.1 does not expose ListState.Metrics yet. Keep the old public
+	// ScrollState mirror only for the unseen badge and diagnostics; ListState
+	// remains the actual scroll owner.
+	viewport := float64(list.LayoutBounds().H)
+	s.scroll.MaxY = float32(max(s.prefix(len(s.keys))-viewport, 0))
+	if s.follow {
+		s.scroll.Y = s.scroll.MaxY
+	} else if s.first >= 0 {
+		s.scroll.Y = float32(max(s.prefix(s.first), 0))
+	}
+	if s.centerKey != "" {
+		if i := s.centerIndex; i >= 0 && i < len(s.keys) {
+			rowHeight := s.height[s.keys[i]]
+			s.scroll.Y = float32(max(s.prefix(i)+rowHeight/2-viewport/2+transcriptRowGap/2, 0))
+		}
+	}
+	if s.follow {
+		s.unseen = 0
+		s.wheel = 0
+	} else if s.scroll.MaxY > 0 {
+		// Compatibility signal for the old motion diagnostics. MyGo now owns
+		// the actual wheel glide; this field is not read by rendering.
+		s.wheel = -1
+	}
+	s.mirrorY, s.mirrorValid = s.scroll.Y, true
+}
+
+// applyExternalScroll exists only for callers that still write the old
+// diagnostic ScrollState directly (session restoration and legacy tests). New
+// code uses ListState.ScrollTo/ScrollToEnd; no production wheel path writes Y.
+func (s *transcriptWindow) applyExternalScroll() {
+	if !s.mirrorValid || math.Abs(float64(s.scroll.Y-s.mirrorY)) < 0.5 || len(s.keys) == 0 {
+		return
+	}
+	if s.scroll.Y <= 0 {
+		s.state.ScrollTo(0, ui.Start)
+	} else if s.scroll.Y >= s.scroll.MaxY-1 {
+		s.state.ScrollToEnd()
+	} else {
+		s.state.ScrollTo(s.rowAt(float64(s.scroll.Y)), ui.Start)
+	}
+}
+
+// Keep a single logical offset for follow, scroll input and row measurement.
 func (s *transcriptWindow) setScrollOffset(y float32) {
 	s.scroll.Y = y
 }
 
 func (s *transcriptWindow) ScrollIntoView(index int) {
+	s.centerKey = ""
+	s.wheel = 0
+	s.state.FollowEnd = true
+	s.state.ScrollIntoView(index)
 	s.reveal, s.hasReveal = index, true
+}
+
+func (a *App) focusLatestTodo() bool {
+	if a.list == nil || a.settingsOpen || a.paletteOpen {
+		return false
+	}
+	a.projectedTranscriptRows()
+	if a.latestTodoKey == "" {
+		return false
+	}
+	a.toolOpen[a.latestTodoKey] = true
+	s := a.list
+	s.wheel, s.unseen = 0, 0
+	s.follow, s.jumpPending, s.followRearm, s.hasReveal = false, false, false, false
+	if index, ok := s.index[a.latestTodoKey]; ok {
+		s.state.FollowEnd = true
+		s.state.ScrollTo(index, ui.Center)
+		s.centerKey = a.latestTodoKey // compatibility mirror; ListState owns the real request.
+		s.centerIndex = index
+		s.centerPending = true
+	}
+	return true
 }
 
 // jumpToBottom restores follow without discarding a text selection. A new
 // selection or a subsequent upward scroll pauses it again.
 func (s *transcriptWindow) jumpToBottom() {
+	s.centerKey = ""
+	s.wheel = 0
 	s.follow, s.jumpPending, s.followSelection = true, true, true
 	s.upScrollPending = false
 	s.unseen = 0
 	s.hasReveal = false
 	s.followRearm = false
-	s.setScrollOffset(math.MaxFloat32)
-}
-
-func (s *transcriptWindow) handleScrollInput(ev ui.InputEvent) bool {
-	switch ev.Kind {
-	case ui.InputPointerDown:
-		s.selecting = true
-	case ui.InputPointerUp:
-		s.selecting = false
-	case ui.InputScroll:
-		if ev.DY < 0 && s.scroll.MaxY > 0 && s.scroll.Y > 0 {
-			s.follow, s.jumpPending, s.followSelection = false, false, false
-			s.upScrollPending = true
-			s.followRearm = false
-		} else if ev.DY > 0 {
-			s.upScrollPending = false
-			s.followRearm = true
-		}
-	}
-	return false // Preserve the native scroll and selection behavior.
+	s.state.FollowEnd = true
+	s.state.ScrollToEnd()
 }
 
 func (s *transcriptWindow) sync(rows []transcriptRow, waiting bool) {
@@ -295,7 +414,7 @@ func (s *transcriptWindow) measure(i int, h float32) bool {
 	// selection; later corrections and ordinary scrolling keep the anchor.
 	if s.anchorValid && !s.follow && (!s.selecting || known) {
 		if anchor, ok := s.index[s.anchorKey]; ok && i < anchor {
-			s.scroll.AnchorBy(float32(delta))
+			s.setScrollOffset(max(0, s.scroll.Y+float32(delta)))
 		}
 	}
 	return true
@@ -361,6 +480,16 @@ func (s *transcriptWindow) plan(viewport float32, parts []ui.SelectedText) []tra
 		i := min(max(s.reveal, 0), n-1)
 		s.setScrollOffset(float32(max(s.prefix(i), 0)))
 		s.follow, s.hasReveal = false, false
+	}
+	// Bring the virtual row into the build window first. The view asks MyGo
+	// to center the actual expanded card after layout, not its estimate.
+	if s.centerKey != "" {
+		if i, ok := s.index[s.centerKey]; ok {
+			s.follow = false
+			s.setScrollOffset(float32(max(s.prefix(i)+transcriptPadding-float64(viewport)/2, 0)))
+		} else {
+			s.centerKey = ""
+		}
 	}
 	s.lastScrollY, s.hasScrollY = min(s.scroll.Y, s.scroll.MaxY), true
 	y := float64(s.scroll.Y)
