@@ -94,7 +94,7 @@ jobs:
             curl --fail --location --retry 3 -o "$tmp/checksums.txt" "$release/checksums.txt"
             local want actual
             want=""
-            while IFS= read -r sum file || [[ -n "${sum:-}" ]]; do
+            while read -r sum file || [[ -n "${sum:-}" ]]; do
               file="${file#\*}"
               file="${file#./}"
               if [[ "$file" == "$asset" ]]; then
