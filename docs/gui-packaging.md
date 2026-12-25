@@ -183,7 +183,6 @@ None of them are required for a local build.
 | Runner | Target | Notes |
 |---|---|---|
 | `macos-15` | `darwin/arm64` | Apple Silicon DMG; release tags require signing and notarization |
-| `macos-15-intel` | `darwin/amd64` | Intel DMG; release tags require signing and notarization |
 | `windows-2022` | `windows/amd64` | NSIS installer; needs NSIS, which MyGo installs |
 | `ubuntu-22.04` | `linux/amd64,linux/arm64` | tarball + `install.sh`, `.deb`, `PKGBUILD` |
 

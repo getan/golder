@@ -19,7 +19,9 @@ concurrency:
 
 jobs:
   binaries:
-    runs-on: ${{ matrix.os == 'darwin' && 'macos-15' || 'ubuntu-latest' }}
+    # Build the Intel CLI natively on the x64 pool; Apple Silicon builds and
+    # the arm64-only GUI stay on the macOS arm64 pool.
+    runs-on: ${{ matrix.os == 'darwin' && (matrix.arch == 'amd64' && 'macos-15-intel' || 'macos-15') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
