@@ -191,7 +191,11 @@ func larkChecksumFor(checksums []byte, archive string) (string, error) {
 	want := ""
 	for _, line := range strings.Split(string(checksums), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == archive {
+		name := ""
+		if len(fields) == 2 {
+			name = strings.TrimPrefix(strings.TrimPrefix(fields[1], "*"), "./")
+		}
+		if len(fields) == 2 && name == archive {
 			if want != "" {
 				return "", errors.New("duplicate Lark release checksum")
 			}

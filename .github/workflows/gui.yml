@@ -80,8 +80,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          lark_version=$(sed -n 's/^\s*LarkMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
-          docx_version=$(sed -n 's/^\s*DocxMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
+          lark_version=$(sed -n 's/^[[:space:]]*LarkMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
+          docx_version=$(sed -n 's/^[[:space:]]*DocxMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
           [[ -n "$lark_version" && -n "$docx_version" ]]
           download_helper() {
             local id=$1 version=$2 goos=$3 arch=$4 dir=$5 name="golder-$1"
@@ -93,7 +93,7 @@ jobs:
             curl --fail --location --retry 3 -o "$tmp/$asset" "$release/$asset"
             curl --fail --location --retry 3 -o "$tmp/checksums.txt" "$release/checksums.txt"
             local want actual
-            want=$(awk -v asset="$asset" '$2 == asset {print $1}' "$tmp/checksums.txt")
+            want=$(awk -v asset="$asset" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == asset) { print $1; exit } }' "$tmp/checksums.txt")
             [[ "$want" =~ ^[0-9a-fA-F]{64}$ ]]
             if command -v sha256sum >/dev/null 2>&1; then
               actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')

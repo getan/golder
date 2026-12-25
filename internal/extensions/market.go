@@ -31,7 +31,7 @@ const marketSchemaVersion = 1
 const (
 	MarketCatalogURL          = "https://github.com/getan/golder-extras/releases/latest/download/market.json"
 	MarketCatalogSignatureURL = "https://github.com/getan/golder-extras/releases/latest/download/market.json.sig"
-	marketPublicKeyBase64     = "fWFkJkBql6VI6qqt7YWp2W4m9XvkKL17F128JaelnHg="
+	marketPublicKeyBase64     = "K7K7SssGwb1tiKcec5oJrfrBfFWOzXBrtyof89At9Os="
 )
 
 // DefaultMarketPublicKey is compiled into Golder. A market release cannot
