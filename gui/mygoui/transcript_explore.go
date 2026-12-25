@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -16,6 +17,11 @@ type explorePresentation struct {
 	mixed           bool
 	summary         []explore.Row
 	moreCalls       int
+}
+
+type explorePresentationCache struct {
+	signature string
+	present   explorePresentation
 }
 
 func exploreEnvelope(st *appsession.ToolState) string {
@@ -41,6 +47,23 @@ func exploreEnvelopeMarker(env string) string {
 }
 
 func (a *App) explorePresentation(row transcriptRow) explorePresentation {
+	if a.exploreCache == nil {
+		a.exploreCache = map[string]explorePresentationCache{}
+	}
+	var signature strings.Builder
+	signature.WriteString(row.key)
+	for _, member := range row.members {
+		item, ok := a.transcriptRowItem(member)
+		if !ok || item.Tool == nil {
+			continue
+		}
+		st := item.Tool
+		fmt.Fprintf(&signature, "\x00%s:%s:%t:%t:%t:%d:%s:%v", item.ID, st.Name, st.Running, st.Error, item.Done, len(member.approvals), exploreEnvelope(st), st.Input)
+	}
+	sig := signature.String()
+	if cached, ok := a.exploreCache[row.key]; ok && cached.signature == sig {
+		return cached.present
+	}
 	var result explorePresentation
 	var summary explore.Builder
 	shown := 0
@@ -71,6 +94,10 @@ func (a *App) explorePresentation(row transcriptRow) explorePresentation {
 		}
 	}
 	result.summary = summary.Finish()
+	if len(a.exploreCache) >= 1024 {
+		a.exploreCache = map[string]explorePresentationCache{}
+	}
+	a.exploreCache[row.key] = explorePresentationCache{signature: sig, present: result}
 	return result
 }
 
@@ -110,10 +137,14 @@ func (a *App) exploreGroupView(c *ui.Context, row transcriptRow) {
 			if !open {
 				return
 			}
-			for _, member := range row.members {
+			for i, member := range row.members {
 				item, ok := a.transcriptRowItem(member)
 				if ok {
-					a.toolCardDetailsWithDefault(c, item, member.notes, member.approvals, true)
+					// A long settled activity rail keeps its headers cheap. Only
+					// live/approval members and the newest few details are built;
+					// older completed output remains available by opening its card.
+					defaultOpen := len(row.members) <= 12 || toolIsLive(item) || len(member.approvals) > 0 || i >= len(row.members)-4
+					a.toolCardDetailsWithDefault(c, item, member.notes, member.approvals, defaultOpen)
 				}
 			}
 		})
@@ -143,6 +174,9 @@ func (a *App) exploreGroupView(c *ui.Context, row transcriptRow) {
 			}
 			if group.moreCalls > 0 {
 				ui.Text(c, fmt.Sprintf("… %d more calls", group.moreCalls)).FontSize(11).TextColor(t.TextMuted)
+			}
+			if group.running {
+				ui.Text(c, "◌ Following the thread").FontSize(11).TextColor(t.TextMuted)
 			}
 			for _, member := range row.members {
 				for _, index := range member.notes {

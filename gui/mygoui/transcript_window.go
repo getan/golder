@@ -295,6 +295,47 @@ func (s *transcriptWindow) jumpToBottom() {
 	s.state.ScrollToEnd()
 }
 
+// toggleAllTranscriptDetails is the GUI equivalent of Alma's turn fold
+// control. It changes disclosure state only; tool execution and transcript
+// data remain untouched. Approval-pinned cards are never folded by it.
+func (a *App) toggleAllTranscriptDetails() {
+	anyOpen := false
+	for id, open := range a.toolOpen {
+		if open && !a.toolPinned[id] {
+			anyOpen = true
+			break
+		}
+	}
+	if !anyOpen {
+		for _, open := range a.thinkingOpen {
+			if open {
+				anyOpen = true
+				break
+			}
+		}
+	}
+	open := !anyOpen
+	for _, item := range a.items {
+		switch item.Kind {
+		case appsession.ItemThinking:
+			a.thinkingOpen[item.ID] = open
+		case appsession.ItemTool:
+			if item.Tool != nil && (!a.toolPinned[item.ID] || open) {
+				a.toolOpen[item.ID] = open
+			}
+		}
+	}
+	for _, row := range a.projectedTranscriptRows() {
+		if len(row.members) > 0 {
+			a.toolOpen["explore:"+row.key] = open
+		}
+	}
+	if a.list != nil {
+		a.list.state.HoldPlace()
+		a.list.remeasure = true
+	}
+}
+
 func (s *transcriptWindow) sync(rows []transcriptRow, waiting bool) {
 	var head *transcriptRow
 	if len(rows) > 0 {

@@ -48,3 +48,20 @@ func BenchmarkConversation(b *testing.B) {
 		}
 	})
 }
+
+func TestSettledToolOutputUsesStableFormattedCache(t *testing.T) {
+	a := testApp()
+	st := &appsession.ToolState{ID: "cached-read", Name: "read"}
+	raw := `{"path":"main.go","lines":[1,2,3]}`
+	first := a.prettyToolOutput(st, raw)
+	entry, ok := a.toolOutputCache[st.ID]
+	if !ok || entry.source != raw || entry.display != first {
+		t.Fatal("read output was not cached")
+	}
+	if got := a.prettyToolOutput(st, raw); got != first {
+		t.Fatal("settled tool output changed across cached renders")
+	}
+	if got := a.prettyToolOutput(st, raw+" "); got == first {
+		t.Fatal("changed tool output reused stale formatted text")
+	}
+}

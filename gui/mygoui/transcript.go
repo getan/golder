@@ -75,15 +75,23 @@ func (a *App) assistantBlock(c *ui.Context, it appsession.Item) {
 
 func (a *App) thinkingBlock(c *ui.Context, it appsession.Item) {
 	t := c.Theme()
+	if a.thinkingAuto == nil {
+		a.thinkingAuto = map[string]bool{}
+	}
 	open, known := a.thinkingOpen[it.ID]
 	// Alma keeps the currently streaming reasoning visible, but folds it as
 	// soon as the turn settles. A manual choice is sticky until run end.
 	if !known && !it.Done {
 		open = true
+		a.thinkingAuto[it.ID] = true
 	}
+	wasOpen := open
 	ui.Collapsible(c.Key(it.ID), "Thinking", &open, func() {
 		ui.Text(c, it.Text).FontSize(12).TextColor(t.TextMuted).Selectable()
 	})
+	if wasOpen != open {
+		delete(a.thinkingAuto, it.ID)
+	}
 	a.thinkingOpen[it.ID] = open
 }
 
@@ -96,6 +104,37 @@ func toolIsLive(it appsession.Item) bool {
 	return it.Tool != nil && (it.Tool.Running || !it.Done)
 }
 
+type toolOutputCacheEntry struct {
+	source  string
+	display string
+}
+
+func (a *App) prettyToolOutput(st *appsession.ToolState, output string) string {
+	if st.ID == "" {
+		if st.Name == "read" {
+			return displaytext.PrettyJSONRead(output)
+		}
+		return displaytext.PrettyJSON(output)
+	}
+	if a.toolOutputCache == nil {
+		a.toolOutputCache = map[string]toolOutputCacheEntry{}
+	}
+	if cached, ok := a.toolOutputCache[st.ID]; ok && cached.source == output {
+		return cached.display
+	}
+	display := output
+	if st.Name == "read" {
+		display = displaytext.PrettyJSONRead(output)
+	} else {
+		display = displaytext.PrettyJSON(output)
+	}
+	if len(a.toolOutputCache) >= 2048 {
+		a.toolOutputCache = map[string]toolOutputCacheEntry{}
+	}
+	a.toolOutputCache[st.ID] = toolOutputCacheEntry{source: output, display: display}
+	return display
+}
+
 func (a *App) toolCardDetails(c *ui.Context, it appsession.Item, notes, approvals []int) {
 	a.toolCardDetailsWithDefault(c, it, notes, approvals, false)
 }
@@ -105,6 +144,12 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 	st := it.Tool
 	if st == nil {
 		return
+	}
+	if a.toolAuto == nil {
+		a.toolAuto = map[string]bool{}
+	}
+	if a.toolPinned == nil {
+		a.toolPinned = map[string]bool{}
 	}
 	head := toolHeadline(*st)
 	base := head
@@ -129,6 +174,12 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 	open, known := a.toolOpen[it.ID]
 	if !known && (defaultOpen || len(approvals) > 0 || toolIsLive(it)) {
 		open = true
+		if len(approvals) == 0 && !defaultOpen {
+			a.toolAuto[it.ID] = true
+		}
+	}
+	if len(approvals) > 0 {
+		a.toolPinned[it.ID] = true
 	}
 	wasOpen := open
 	toolDisclosure(c, it, base, head, &open, func() {
@@ -163,20 +214,24 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 		}
 		if st.Output != "" {
 			output := st.Output
-			if patchComplete && !st.Running && !it.Failed && !st.Error {
+			limit := 12000
+			if st.Name == "read" {
+				limit = 512 << 10
+			}
+			// Alma refuses to parse/pretty-print a settled giant result just to
+			// discard most of it afterward. Keep a bounded raw preview first.
+			earlyTruncated := len(output) > limit*4
+			if patchComplete && !earlyTruncated && !st.Running && !it.Failed && !st.Error {
 				output = applyPatchDisplayOutput(output, st.Details)
 			}
 			if output != "" {
-				if st.Name == "read" {
-					output = displaytext.PrettyJSONRead(output)
-				} else {
-					output = displaytext.PrettyJSON(output)
-				}
-				limit := 12000
-				if st.Name == "read" {
-					limit = 512 << 10
+				if !earlyTruncated {
+					output = a.prettyToolOutput(st, output)
 				}
 				output = truncate(output, limit)
+				if earlyTruncated {
+					output += "\n… output too large; formatting skipped"
+				}
 				failed := it.Failed || st.Error
 				rendered := false
 				if !failed {
@@ -213,6 +268,10 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 		// during this layout. Keep the clicked header stable; FollowEnd remains
 		// enabled and can resume when the user returns to the tail.
 		a.list.state.HoldPlace()
+		delete(a.toolAuto, it.ID)
+		if len(approvals) == 0 {
+			delete(a.toolPinned, it.ID)
+		}
 	}
 	a.toolOpen[it.ID] = open
 }

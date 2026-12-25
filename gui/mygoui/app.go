@@ -45,10 +45,17 @@ type App struct {
 	transcriptRowsDirty   bool
 	latestTodoKey         string
 
-	thinkingOpen   map[string]bool
-	toolOpen       map[string]bool
-	approvalOpen   map[string]bool
-	approvalReveal string
+	thinkingOpen            map[string]bool
+	toolOpen                map[string]bool
+	thinkingAuto            map[string]bool
+	toolAuto                map[string]bool
+	toolPinned              map[string]bool
+	toolOutputCache         map[string]toolOutputCacheEntry
+	approvalOpen            map[string]bool
+	approvalReveal          string
+	exploreCache            map[string]explorePresentationCache
+	transcriptStart         int
+	transcriptHistoryPinned bool
 
 	draft               string
 	attachments         []appsession.UserAttachment
@@ -289,17 +296,22 @@ func New(ctrl *appsession.Controller) *App {
 	// Install the desktop search-key lookup before any session creates a tool.
 	_, _ = appsession.LoadSearchSettings()
 	a := &App{
-		ctrl:         ctrl,
-		hub:          appsession.NewSessionHub(ctrl),
-		drafts:       make(map[string]sessionDraft),
-		index:        map[string]int{},
-		thinkingOpen: map[string]bool{},
-		toolOpen:     map[string]bool{},
-		approvalOpen: map[string]bool{},
-		fileEntries:  map[string][]appsession.ProjectFileEntry{},
-		fileLoading:  map[string]bool{},
-		display:      display,
-		sidebarSize:  sidebarWidth,
+		ctrl:            ctrl,
+		hub:             appsession.NewSessionHub(ctrl),
+		drafts:          make(map[string]sessionDraft),
+		index:           map[string]int{},
+		thinkingOpen:    map[string]bool{},
+		toolOpen:        map[string]bool{},
+		thinkingAuto:    map[string]bool{},
+		toolAuto:        map[string]bool{},
+		toolPinned:      map[string]bool{},
+		toolOutputCache: map[string]toolOutputCacheEntry{},
+		approvalOpen:    map[string]bool{},
+		exploreCache:    map[string]explorePresentationCache{},
+		fileEntries:     map[string][]appsession.ProjectFileEntry{},
+		fileLoading:     map[string]bool{},
+		display:         display,
+		sidebarSize:     sidebarWidth,
 	}
 	if displayErr != nil {
 		a.displayErr = displayErr.Error()
@@ -459,7 +471,13 @@ func (a *App) applySnapshot(snap appsession.Snapshot) {
 		// the reset here covers snapshots applied by other paths.
 		a.thinkingOpen = map[string]bool{}
 		a.toolOpen = map[string]bool{}
+		a.thinkingAuto = map[string]bool{}
+		a.toolAuto = map[string]bool{}
+		a.toolPinned = map[string]bool{}
+		a.toolOutputCache = map[string]toolOutputCacheEntry{}
 		a.approvalOpen = map[string]bool{}
+		a.exploreCache = map[string]explorePresentationCache{}
+		a.transcriptStart, a.transcriptHistoryPinned = 0, false
 	}
 	var tail appsession.Item
 	if previousSession != "" && previousSession == snap.SessionID {
@@ -518,6 +536,12 @@ func (a *App) applyEvent(ev appsession.Event) {
 		}
 	case appsession.EventApproval:
 		if ev.Approval != nil {
+			if a.toolPinned == nil {
+				a.toolPinned = map[string]bool{}
+			}
+			if a.toolOpen == nil {
+				a.toolOpen = map[string]bool{}
+			}
 			a.transcriptRowsDirty = true
 			for i := range a.pending {
 				if a.pending[i].ID == ev.Approval.ID {
@@ -530,6 +554,7 @@ func (a *App) applyEvent(ev appsession.Event) {
 			a.approvalReveal = ev.Approval.ID
 			if key := toolPresentationKey(ev.Approval.RunID, ev.Approval.ToolCallID, ev.Approval.Origin); key != "" {
 				a.toolOpen[key] = true
+				a.toolPinned[key] = true
 			}
 		}
 	case appsession.EventApprovalDone:
@@ -610,8 +635,12 @@ func (a *App) collapseFinishedToolCards() {
 		switch {
 		case it.Kind == appsession.ItemThinking && it.Done:
 			a.thinkingOpen[it.ID] = false
+			delete(a.thinkingAuto, it.ID)
 		case it.Kind == appsession.ItemTool && it.Tool != nil && it.Done && it.Tool.Name != "todo":
-			a.toolOpen[it.ID] = false
+			if !a.toolPinned[it.ID] {
+				a.toolOpen[it.ID] = false
+				delete(a.toolAuto, it.ID)
+			}
 		}
 	}
 	for _, row := range a.projectedTranscriptRows() {
@@ -1093,7 +1122,12 @@ func (a *App) activateSession(peer *appsession.Controller) {
 	a.resetBrowserSession()
 	a.ctrl = peer
 	a.registerTerminalAgent(peer)
-	a.thinkingOpen, a.toolOpen, a.approvalOpen = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	a.thinkingOpen, a.toolOpen = map[string]bool{}, map[string]bool{}
+	a.thinkingAuto, a.toolAuto, a.toolPinned = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	a.toolOutputCache = map[string]toolOutputCacheEntry{}
+	a.approvalOpen = map[string]bool{}
+	a.exploreCache = map[string]explorePresentationCache{}
+	a.transcriptStart, a.transcriptHistoryPinned = 0, false
 	a.modelRequest++
 	a.models, a.modelsReady, a.modelsErr = nil, false, ""
 	a.applySnapshot(peer.Snapshot())

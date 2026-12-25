@@ -14,13 +14,18 @@ import (
 
 func testApp() *App {
 	a := &App{
-		index:        map[string]int{},
-		thinkingOpen: map[string]bool{},
-		toolOpen:     map[string]bool{},
-		approvalOpen: map[string]bool{},
-		fileEntries:  map[string][]appsession.ProjectFileEntry{},
-		fileLoading:  map[string]bool{},
-		display:      appsession.DisplaySettings{Theme: "system", FontScale: 1},
+		index:           map[string]int{},
+		thinkingOpen:    map[string]bool{},
+		toolOpen:        map[string]bool{},
+		thinkingAuto:    map[string]bool{},
+		toolAuto:        map[string]bool{},
+		toolPinned:      map[string]bool{},
+		toolOutputCache: map[string]toolOutputCacheEntry{},
+		approvalOpen:    map[string]bool{},
+		exploreCache:    map[string]explorePresentationCache{},
+		fileEntries:     map[string][]appsession.ProjectFileEntry{},
+		fileLoading:     map[string]bool{},
+		display:         appsession.DisplaySettings{Theme: "system", FontScale: 1},
 		status: appsession.Status{
 			Model:      "test-model",
 			Provider:   "test-provider",

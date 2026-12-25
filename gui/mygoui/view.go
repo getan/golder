@@ -423,7 +423,7 @@ func (a *App) center(c *ui.Context) {
 	if a.list == nil {
 		a.list = &transcriptWindow{}
 	}
-	rows := a.projectedTranscriptRows()
+	rows := a.transcriptRowsForWindow(a.projectedTranscriptRows())
 	waiting := a.awaitingFirstOutput()
 	a.list.sync(rows, waiting)
 	a.list.configureList()
@@ -446,6 +446,10 @@ func (a *App) center(c *ui.Context) {
 	})
 	center.OnShortcut(ui.Ctrl, ui.KeyT, func() {
 		a.toggleLatestToolCard()
+		c.Services().Invalidate()
+	})
+	center.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyT, func() {
+		a.toggleAllTranscriptDetails()
 		c.Services().Invalidate()
 	})
 	center.OnShortcut(ui.Cmd, ui.KeyA, func() { window.copyAll = true })

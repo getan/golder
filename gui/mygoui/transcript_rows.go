@@ -13,10 +13,49 @@ type transcriptRow struct {
 	key           string
 	itemIndex     int
 	approvalIndex int
+	historyBefore int
 	placeholder   *appsession.Item
 	notes         []int
 	approvals     []int
 	members       []transcriptRow // consecutive exploration tool rows, if grouped
+}
+
+const transcriptHistoryPage = 200
+
+// transcriptRowsForWindow keeps the full snapshot in appsession, but only
+// mounts the newest window in the GUI. Loading earlier rows is therefore a
+// presentation operation today; it can later be backed by a paged controller
+// without changing the row renderer.
+func (a *App) transcriptRowsForWindow(rows []transcriptRow) []transcriptRow {
+	const windowSize = 400
+	if len(rows) <= windowSize {
+		a.transcriptStart = 0
+		return rows
+	}
+	start := a.transcriptStart
+	if !a.transcriptHistoryPinned {
+		start = len(rows) - windowSize
+		a.transcriptStart = start
+	}
+	start = min(max(start, 0), len(rows)-1)
+	if start == 0 {
+		return rows
+	}
+	visible := make([]transcriptRow, 0, len(rows)-start+1)
+	visible = append(visible, transcriptRow{key: "transcript-history-earlier", historyBefore: start})
+	visible = append(visible, rows[start:]...)
+	return visible
+}
+
+func (a *App) loadEarlierTranscript(before int) {
+	if before <= 0 {
+		return
+	}
+	a.transcriptStart = max(before-transcriptHistoryPage, 0)
+	a.transcriptHistoryPinned = true
+	if a.list != nil {
+		a.list.remeasure = true
+	}
 }
 
 // toolPresentationKey is only a display association, never an authorization
@@ -163,6 +202,12 @@ func approvalRowIndex(rows []transcriptRow, pending []appsession.ApprovalView, i
 }
 
 func (a *App) transcriptRowView(c *ui.Context, row transcriptRow) {
+	if row.historyBefore > 0 {
+		if subtleButton(c, "Load earlier messages").Clicked() {
+			a.loadEarlierTranscript(row.historyBefore)
+		}
+		return
+	}
 	if len(row.members) > 0 {
 		a.exploreGroupView(c, row)
 		return
