@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,8 +19,10 @@ import (
 )
 
 type guiRelease struct {
-	Tag    string            `json:"tag_name"`
-	Assets []guiReleaseAsset `json:"assets"`
+	Tag        string            `json:"tag_name"`
+	Assets     []guiReleaseAsset `json:"assets"`
+	Draft      bool              `json:"draft"`
+	Prerelease bool              `json:"prerelease"`
 }
 
 type guiReleaseAsset struct {
@@ -118,6 +121,16 @@ func newGUIReleaseClient() *http.Client {
 	}}
 }
 
+func guiReleaseRequestError(resp *http.Response) error {
+	if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return fmt.Errorf("GitHub API rate limit exceeded; retry after the limit resets or check the download proxy")
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("release server returned %s; check GitHub access and the download proxy", resp.Status)
+	}
+	return fmt.Errorf("release server returned %s", resp.Status)
+}
+
 func fetchGUIRelease(ctx context.Context, client *http.Client) (guiRelease, error) {
 	var release guiRelease
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+selfupdate.Repo+"/releases/latest", nil)
@@ -131,16 +144,94 @@ func fetchGUIRelease(ctx context.Context, client *http.Client) (guiRelease, erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return release, fmt.Errorf("GitHub API rate limit exceeded; retry after the limit resets or check the download proxy")
-		}
-		if resp.StatusCode == http.StatusForbidden {
-			return release, fmt.Errorf("release server returned %s; check GitHub access and the download proxy", resp.Status)
-		}
-		return release, fmt.Errorf("release server returned %s", resp.Status)
+		return release, guiReleaseRequestError(resp)
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&release)
 	return release, err
+}
+
+func fetchGUIReleases(ctx context.Context, client *http.Client) ([]guiRelease, error) {
+	var releases []guiRelease
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+selfupdate.Repo+"/releases?per_page=30", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, guiReleaseRequestError(resp)
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases)
+	return releases, err
+}
+
+// findGUIReleaseWithPackage searches recent GitHub releases newest-first for
+// the newest non-draft, non-prerelease release that contains a verifiable
+// package for this platform.
+func findGUIReleaseWithPackage(ctx context.Context, client *http.Client, current string) (guiRelease, bool, error) {
+	releases, err := fetchGUIReleases(ctx, client)
+	if err != nil {
+		return guiRelease{}, false, err
+	}
+	candidates := make([]guiRelease, 0, len(releases))
+	for _, release := range releases {
+		if release.Draft || release.Prerelease {
+			continue
+		}
+		if available, comparable := selfupdate.UpdateAvailable(current, release.Tag); !comparable || !available {
+			continue
+		}
+		if guiAssetName(release.Tag, "darwin", "arm64") == "" {
+			continue
+		}
+		candidates = append(candidates, release)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return guiReleaseIsNewer(candidates[j], candidates[i])
+	})
+	for _, release := range candidates {
+		_, usable, err := guiReleaseDownload(release, current, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			return guiRelease{}, false, err
+		}
+		if usable {
+			return release, true, nil
+		}
+	}
+	return guiRelease{}, false, nil
+}
+
+func fetchGUISiteRelease(ctx context.Context, client *http.Client) (guiRelease, bool, error) {
+	var release guiRelease
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://golder-cli.pages.dev/api/gui-release", nil)
+	if err != nil {
+		return release, false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return release, false, err
+	}
+	defer resp.Body.Close()
+	stale := resp.Header.Get("X-Cache-Status") == "stale-error"
+	if resp.StatusCode != http.StatusOK {
+		return release, stale, fmt.Errorf("site release server returned %s", resp.Status)
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&release)
+	return release, stale, err
+}
+
+func guiReleaseState(release guiRelease, current string) (available, comparable, usable bool, packageErr error) {
+	available, comparable = selfupdate.UpdateAvailable(current, release.Tag)
+	if !comparable || guiAssetName(release.Tag, "darwin", "arm64") == "" {
+		return available, comparable, false, nil
+	}
+	_, hasPackage, packageErr := guiReleaseDownload(release, current, runtime.GOOS, runtime.GOARCH)
+	usable = !available || (hasPackage && packageErr == nil)
+	return available, comparable, usable, packageErr
 }
 
 // Query both the site's cached GitHub metadata and GitHub itself, and prefer
@@ -148,75 +239,64 @@ func fetchGUIRelease(ctx context.Context, client *http.Client) (guiRelease, erro
 // would make a user several versions behind install one intermediate release
 // per check while the edge cache catches up. If GitHub is unreachable, the
 // site's answer still stands; neither source can bypass package validation.
+// When the latest GitHub release lacks a package for this platform, search
+// recent releases for the newest verifiable package instead of reporting that
+// no update exists.
 func fetchGUIReleaseWithFallback(ctx context.Context, client *http.Client, current string) (guiRelease, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return guiRelease{}, false, err
 	}
 	siteCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	req, siteErr := http.NewRequestWithContext(siteCtx, http.MethodGet, "https://golder-cli.pages.dev/api/gui-release", nil)
-	var ghRelease guiRelease
-	var ghErr error
-	ghTried := false
-	if siteErr == nil {
-		var resp *http.Response
-		resp, siteErr = client.Do(req)
-		if siteErr == nil {
-			var siteRelease guiRelease
-			stale := resp.Header.Get("X-Cache-Status") == "stale-error"
-			if resp.StatusCode == http.StatusOK {
-				siteErr = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&siteRelease)
-			} else {
-				siteErr = fmt.Errorf("site release server returned %s", resp.Status)
-			}
-			resp.Body.Close()
-			if siteErr == nil {
-				available, comparable := selfupdate.UpdateAvailable(current, siteRelease.Tag)
-				siteAsset := guiAssetName(siteRelease.Tag, "darwin", "arm64") != ""
-				_, hasPackage, packageErr := guiReleaseDownload(siteRelease, current, runtime.GOOS, runtime.GOARCH)
-				siteUsable := comparable && siteAsset && (!available || (hasPackage && packageErr == nil))
-
-				// Always cross-check GitHub; the edge cache can lag several
-				// releases behind, and the site's tag may itself be newer.
-				ghRelease, ghErr = fetchGUIRelease(ctx, client)
-				ghTried = true
-				if ghErr == nil {
-					if guiReleaseIsNewer(siteRelease, ghRelease) {
-						if _, usable, err := guiReleaseDownload(ghRelease, current, runtime.GOOS, runtime.GOARCH); err == nil && usable {
-							cancel()
-							return ghRelease, false, nil
-						}
-					}
-					if siteUsable {
-						cancel()
-						return siteRelease, stale && !available, nil
-					}
-					if _, usable, err := guiReleaseDownload(ghRelease, current, runtime.GOOS, runtime.GOARCH); err == nil && usable {
-						cancel()
-						return ghRelease, false, nil
-					}
-					cancel()
-					return ghRelease, false, nil
-				} else if siteUsable {
-					cancel()
-					return siteRelease, stale && !available, nil
-				}
-			}
-		}
-	}
+	siteRelease, siteStale, siteErr := fetchGUISiteRelease(siteCtx, client)
 	cancel()
 	if ctx.Err() != nil {
 		return guiRelease{}, false, ctx.Err()
 	}
-	if !ghTried {
-		ghRelease, ghErr = fetchGUIRelease(ctx, client)
-		if ghErr == nil || ctx.Err() != nil {
-			return ghRelease, false, ghErr
+	var siteAvailable, siteUsable bool
+	if siteErr == nil {
+		siteAvailable, _, siteUsable, _ = guiReleaseState(siteRelease, current)
+	}
+
+	ghRelease, ghErr := fetchGUIRelease(ctx, client)
+	if ctx.Err() != nil {
+		return guiRelease{}, false, ctx.Err()
+	}
+	if ghErr == nil {
+		ghAvailable, ghComparable, ghUsable, ghPackageErr := guiReleaseState(ghRelease, current)
+		if siteErr == nil && guiReleaseIsNewer(siteRelease, ghRelease) && ghUsable {
+			return ghRelease, false, nil
 		}
+		if siteErr == nil && siteUsable {
+			if !ghUsable && ghAvailable && ghComparable && ghPackageErr == nil {
+				candidate, found, listErr := findGUIReleaseWithPackage(ctx, client, current)
+				if listErr == nil && found && guiReleaseIsNewer(siteRelease, candidate) {
+					return candidate, false, nil
+				}
+				if listErr != nil && !siteAvailable {
+					return guiRelease{}, false, listErr
+				}
+			}
+			return siteRelease, siteStale && !siteAvailable, nil
+		}
+		if ghUsable {
+			return ghRelease, false, nil
+		}
+		if ghAvailable && ghComparable && ghPackageErr == nil {
+			candidate, found, listErr := findGUIReleaseWithPackage(ctx, client, current)
+			if listErr != nil {
+				return guiRelease{}, false, listErr
+			}
+			if found {
+				return candidate, false, nil
+			}
+		}
+		return ghRelease, false, nil
 	}
+	if siteErr == nil && siteUsable {
+		return siteRelease, siteStale && !siteAvailable, nil
+	}
+
 	err := ghErr
-	if err == nil {
-		err = fmt.Errorf("verified package metadata is unavailable")
-	}
 	req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, selfupdate.SiteLatestURL, nil)
 	if requestErr != nil {
 		return guiRelease{}, false, err
@@ -253,6 +333,13 @@ func guiReleaseIsNewer(base, candidate guiRelease) bool {
 	}
 	available, comparable := selfupdate.UpdateAvailable(base.Tag, candidate.Tag)
 	return comparable && available
+}
+
+func guiUpdateUnavailableMessage(current string, release guiRelease) string {
+	if available, comparable := selfupdate.UpdateAvailable(current, release.Tag); comparable && available {
+		return "Latest release " + release.Tag + " has no GUI package for this platform."
+	}
+	return "No newer GUI package is available for this platform."
 }
 
 func (a *App) checkGUIUpdate(manual bool) {
@@ -301,7 +388,7 @@ func (a *App) checkGUIUpdate(manual bool) {
 				if cached {
 					a.banner, a.bannerErr = "Cached latest release: "+release.Tag+". GitHub is unavailable; this result may be stale.", false
 				} else if !available {
-					a.banner, a.bannerErr = "No newer GUI package is available for this platform.", false
+					a.banner, a.bannerErr = guiUpdateUnavailableMessage(current, release), false
 				} else {
 					a.startGUIDownload()
 				}

@@ -17,12 +17,32 @@ permissions:
 
 jobs:
   attach:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+    # A failed or cancelled matrix job must not discard packages that other
+    # platforms already built. The artifact preflight below decides whether
+    # there is anything to attach.
+    if: startsWith(github.event.workflow_run.head_branch, 'v')
     runs-on: ubuntu-latest
     steps:
+      - name: Check for GUI artifacts
+        id: artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name | startswith("golder-gui-"))] | length')
+          if [ "$count" -eq 0 ]; then
+            echo "has_artifacts=false" >> "$GITHUB_OUTPUT"
+            echo "no GUI artifacts were produced by run ${RUN_ID}"
+          else
+            echo "has_artifacts=true" >> "$GITHUB_OUTPUT"
+            echo "found ${count} GUI artifact(s) from run ${RUN_ID}"
+          fi
+
       - name: Download the GUI artifacts
+        if: steps.artifacts.outputs.has_artifacts == 'true'
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ github.event.workflow_run.id }}
@@ -31,6 +51,7 @@ jobs:
           path: artifacts
 
       - name: Upload them to the release
+        if: steps.artifacts.outputs.has_artifacts == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.workflow_run.head_branch }}
