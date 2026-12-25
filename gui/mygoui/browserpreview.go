@@ -39,6 +39,7 @@ type browserWindowState struct {
 	frameTarget      browserctl.Target
 	continuationView func(*ui.Context)
 	frameFailures    int
+	loading          bool
 
 	frameW, frameH float32
 	viewW, viewH   float32
@@ -60,7 +61,7 @@ func (a *App) openBrowserPreview(browser appsession.BrowserPreview) {
 		a.rightPreferred = rightPanelNone
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	state := &browserWindowState{socket: browserSocketKey(browser.Socket), browserID: browser.Browser, address: browser.URL, pageURL: browser.URL, title: browser.Title}
+	state := &browserWindowState{socket: browserSocketKey(browser.Socket), browserID: browser.Browser, address: browser.URL, pageURL: browser.URL, title: browser.Title, loading: true}
 	state.continuationView = func(c *ui.Context) { a.browserContinuationView(c, browser.Browser) }
 	if state.title == "" {
 		state.title = browser.URL
@@ -184,8 +185,9 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 		state.title, state.address, state.pageURL = title, rawURL, rawURL
 	})
 
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
+	firstFrameDeadline := time.Now().Add(3 * time.Second)
+	firstFrameReady := false
+	delay := 5 * time.Millisecond
 	var lastDigest [sha256.Size]byte
 	var lastBitmap *ui.Bitmap
 	var lastBitmapW, lastBitmapH float32
@@ -208,7 +210,11 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 					bitmap = ui.NewBitmap(img)
 					bounds := img.Bounds()
 					width, height = float32(bounds.Dx()), float32(bounds.Dy())
-					lastDigest, lastBitmap, lastBitmapW, lastBitmapH = digest, bitmap, width, height
+					if !firstFrameReady && time.Now().Before(firstFrameDeadline) && !browserImageReady(img) {
+						bitmap = nil
+					} else {
+						lastDigest, lastBitmap, lastBitmapW, lastBitmapH = digest, bitmap, width, height
+					}
 				}
 			}
 		}
@@ -218,6 +224,8 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 				return
 			}
 			if bitmap != nil {
+				firstFrameReady = true
+				state.loading = false
 				if state.frameTarget != frame.Target {
 					state.resizeSequence.Add(1)
 					state.viewportW, state.viewportH = 0, 0
@@ -232,15 +240,42 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 					state.address = frame.URL
 				}
 			}
-			state.applyFrameResult(frameErr, inputErr)
+			if !firstFrameReady && time.Now().Before(firstFrameDeadline) {
+				state.err, state.frameFailures = "", 0
+			} else {
+				state.applyFrameResult(frameErr, inputErr)
+				state.loading = false
+			}
 		})
+		if firstFrameReady || time.Now().After(firstFrameDeadline) {
+			delay = 150 * time.Millisecond
+		} else {
+			delay = min(2*delay, 150*time.Millisecond)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			surface.Close()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
+}
+
+func browserImageReady(img image.Image) bool {
+	b := img.Bounds()
+	if b.Empty() {
+		return false
+	}
+	points := [][2]int{{b.Min.X + b.Dx()/2, b.Min.Y + b.Dy()/2}, {b.Min.X + b.Dx()/4, b.Min.Y + b.Dy()/4}, {b.Max.X - 1, b.Max.Y - 1}}
+	for _, p := range points {
+		r, g, bl, a := img.At(p[0], p[1]).RGBA()
+		if a > 0 && (r|g|bl) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // A capture failure invalidates the displayed input target, even if the old
@@ -330,7 +365,11 @@ func browserSurfaceView(c *ui.Context, state *browserWindowState) {
 			default:
 				ui.Column(c).Fill().Center().Gap(8).Children(func() {
 					ui.Spinner(c)
-					ui.Text(c, "Connecting to Chromium…").FontSize(12).TextColor(theme.TextMuted)
+					label := "Connecting to Chromium…"
+					if state.loading {
+						label = "Opening browser…"
+					}
+					ui.Text(c, label).FontSize(12).TextColor(theme.TextMuted)
 				})
 			}
 		})

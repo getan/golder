@@ -2,6 +2,8 @@ package mygoui
 
 import (
 	"errors"
+	"image"
+	"image/color"
 	"math"
 	"strings"
 	"testing"
@@ -53,6 +55,18 @@ func TestBrowserCaptureFailureIsTransientAndRecovers(t *testing.T) {
 	state.applyFrameResult(nil, errors.New("input failed"))
 	if state.err != "input failed" {
 		t.Fatal("input error was not independently reported")
+	}
+}
+
+func TestBrowserImageReadyRejectsBlackStartupFrame(t *testing.T) {
+	black := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	if browserImageReady(black) {
+		t.Fatal("black startup frame should wait for usable pixels")
+	}
+	ready := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	ready.Set(4, 4, color.RGBA{R: 17, G: 85, B: 153, A: 255})
+	if !browserImageReady(ready) {
+		t.Fatal("non-black startup frame should be accepted")
 	}
 }
 
