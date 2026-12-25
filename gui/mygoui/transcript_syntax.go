@@ -1,6 +1,7 @@
 package mygoui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
@@ -85,6 +86,66 @@ func todoSpans(text string, t *ui.Theme) []ui.Span {
 	return spans
 }
 
+func todoStats(text string) (done, total, active int) {
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "[x]") || strings.HasPrefix(trimmed, "[X]"):
+			done++
+			total++
+		case strings.HasPrefix(trimmed, "[~]"):
+			active++
+			total++
+		case strings.HasPrefix(trimmed, "[ ]"):
+			total++
+		}
+	}
+	return done, total, active
+}
+
+func todoLineSpans(line string, t *ui.Theme) []ui.Span {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "[x]") || strings.HasPrefix(trimmed, "[X]") {
+		return []ui.Span{{Text: line, Color: t.TextMuted, Weight: 400}}
+	}
+	if strings.HasPrefix(trimmed, "[~]") {
+		return []ui.Span{{Text: line, Color: t.Accent, Weight: 600}}
+	}
+	if strings.HasPrefix(trimmed, "[ ]") {
+		return []ui.Span{{Text: line, Color: t.Text}}
+	}
+	return []ui.Span{{Text: line, Color: t.TextMuted}}
+}
+
+// renderTodoCard follows Alma's TaskList shape: a compact progress header,
+// explicit active/completed counts, and a checklist whose current item keeps
+// the accent while completed items recede into muted text.
+func renderTodoCard(c *ui.Context, output string, t *ui.Theme) {
+	done, total, active := todoStats(output)
+	ui.Column(c.Key("todo-plan")).Padding(8, 10).Gap(6).Radius(8).Background(t.Surface).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "☑").TextColor(t.Accent).FontWeight(700)
+			ui.Text(c, "Plan").FontWeight(600)
+			ui.Text(c, fmt.Sprintf("%d/%d completed", done, total)).FontSize(11.5).TextColor(t.TextMuted)
+			if active > 0 {
+				ui.Text(c, fmt.Sprintf("· %d active", active)).FontSize(11.5).TextColor(t.Accent)
+			}
+		})
+		if total > 0 {
+			ui.Row(c).Height(3).FillWidth().Background(t.Border).Children(func() {
+				ui.Box(c).WidthPercent(float32(done) / float32(total) * 100).FillHeight().Background(t.Success)
+			})
+		}
+		for _, line := range strings.Split(truncate(output, 12000), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "Todos:") || strings.HasSuffix(trimmed, "completed)") {
+				continue
+			}
+			ui.RichText(c, todoLineSpans(line, t)...).FontSize(12.5).Selectable().Wrap()
+		}
+	})
+}
+
 // Keep only the current label on the mounted disclosure. Reassembling the
 // spans of every visible command on every streamed token dominates allocations.
 type commandLabel struct {
@@ -119,11 +180,10 @@ func toolDisclosure(c *ui.Context, it appsession.Item, base, head string, open *
 			}
 			label := ui.Local(trigger, "command-label", func() commandLabel { return commandLabel{} })
 			if label.head != head || label.dark != t.Dark || label.accent != t.Accent || label.status != status {
-				tokens := syntaxTokens("bash", base[len(prefix):end], t.Dark)
-				spans := make([]ui.Span, len(tokens)+2)
-				spans[0] = ui.Span{Text: prefix, Color: t.Accent, Weight: 600}
-				copy(spans[1:], tokens)
-				spans[len(spans)-1] = ui.Span{Text: head[end:], Color: status}
+				spans := make([]ui.Span, 3)
+				spans[0] = ui.Span{Text: prefix, Color: t.Text, Weight: 600}
+				spans[1] = ui.Span{Text: base[len(prefix):end], Color: t.Text}
+				spans[2] = ui.Span{Text: head[end:], Color: status}
 				*label = commandLabel{head: head, accent: t.Accent, status: status, dark: t.Dark, spans: spans}
 			}
 			ui.RichText(c, label.spans...).SingleLine().Ellipsis("…")

@@ -332,7 +332,7 @@ func (a *App) sidebar(c *ui.Context) {
 						if selected {
 							marker = "⌄"
 						}
-						ui.Text(c, marker).FontSize(13).TextColor(t.TextMuted).Width(12)
+						ui.Text(c, marker).FontSize(12).LineHeight(1).TextAlign(ui.Center).TextColor(t.TextMuted).Width(12).Height(16)
 						ui.Text(c, project.Name).FontSize(13).FontWeight(500).SingleLine().Ellipsis("…").Grow(1)
 						if paths.path(project.Path) == paths.path(paths.active) {
 							ui.Text(c, "●").FontSize(7).TextColor(t.Accent).Tooltip("Current session project")
@@ -463,6 +463,12 @@ func (a *App) center(c *ui.Context) {
 	center.Children(func() {
 		window.menuHits = window.menuHits[:0]
 		window.applyExternalScroll()
+		if len(window.keys) == 0 {
+			window.menuHits = nil
+			a.emptyState(c)
+			a.composer(c)
+			return
+		}
 		list := ui.List(c.Key("transcript:"+a.status.SessionID), &window.state, len(window.keys), func(i int) {
 			key := window.keys[i]
 			row := ui.Column(c.Key("transcript-row:" + key)).FillWidth().Shrink(0)
@@ -522,27 +528,76 @@ func (a *App) center(c *ui.Context) {
 		if !list.FocusWithin() {
 			window.focusKey = ""
 		}
-		if len(window.keys) == 0 {
-			window.menuHits = nil
-			a.emptyState(c)
+		bounds, parent := list.LayoutBounds(), center.LayoutBounds()
+		bottom := max(parent.Y+parent.H-(bounds.Y+bounds.H), 0) + 8
+		now := c.Now()
+		showUnseen := false
+		if window.follow || window.unseen == 0 {
+			a.unseenHintUntil, a.unseenHintNotified = time.Time{}, false
+		} else {
+			if !a.unseenHintNotified {
+				a.unseenHintNotified = true
+				a.unseenHintUntil = now.Add(3 * time.Second)
+			}
+			showUnseen = now.Before(a.unseenHintUntil)
 		}
-		if !window.follow && window.unseen > 0 && list.LayoutBounds().H > 0 {
+		if showUnseen {
 			word := "lines"
 			if window.unseen == 1 {
 				word = "line"
 			}
 			label := fmt.Sprintf("↓ %d new %s · Ctrl+E to jump", window.unseen, word)
-			bounds, parent := list.LayoutBounds(), center.LayoutBounds()
-			bottom := max(parent.Y+parent.H-(bounds.Y+bounds.H), 0) + 8
 			accessible := fmt.Sprintf("Jump to latest (%d new %s)", window.unseen, word)
 			if subtleButton(c, label).Absolute().Right(24).Bottom(bottom).Label(accessible).
 				Tooltip("New logical text lines; wrapped lines are not counted").Clicked() {
 				window.jumpToBottom()
+				a.unseenHintUntil, a.unseenHintNotified = time.Time{}, false
 				c.Invalidate()
 			}
+			c.After(max(time.Until(a.unseenHintUntil), time.Millisecond))
+		}
+		showTodo := false
+		if todoIndex, ok := window.index[a.latestTodoKey]; ok && !window.follow {
+			visibleRows := max(window.last-window.first+1, 1)
+			screensAbove := (window.first - todoIndex) / visibleRows
+			if screensAbove >= 2 {
+				interval := todoHintInterval(screensAbove)
+				if a.todoHintNotifiedAt.IsZero() || now.Sub(a.todoHintNotifiedAt) >= interval {
+					a.todoHintNotifiedAt, a.todoHintUntil = now, now.Add(3*time.Second)
+				}
+				showTodo = now.Before(a.todoHintUntil)
+			} else {
+				a.todoHintUntil, a.todoHintNotifiedAt = time.Time{}, time.Time{}
+			}
+		} else {
+			a.todoHintUntil, a.todoHintNotifiedAt = time.Time{}, time.Time{}
+		}
+		if showTodo && !showUnseen {
+			if subtleButton(c, "↑ Todo is above · Ctrl+L to jump").Absolute().Right(24).Bottom(bottom).
+				Label("Open latest Todo with Ctrl+L").Tooltip("Open and center the latest Todo plan").Clicked() {
+				a.focusLatestTodo()
+				a.todoHintUntil, a.todoHintNotifiedAt = time.Time{}, time.Time{}
+				c.Invalidate()
+			}
+			c.After(max(time.Until(a.todoHintUntil), time.Millisecond))
 		}
 		a.composer(c)
 	})
+}
+
+func todoHintInterval(screens int) time.Duration {
+	switch {
+	case screens < 2:
+		return 0
+	case screens < 3:
+		return 90 * time.Second
+	case screens < 6:
+		return 45 * time.Second
+	case screens < 12:
+		return 20 * time.Second
+	default:
+		return 10 * time.Second
+	}
 }
 
 func (a *App) awaitingFirstOutput() bool {

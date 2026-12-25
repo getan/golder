@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/runsummary"
 )
 
 // workedForText returns the completed-turn footer: Codex's "Worked for" duration
@@ -12,61 +13,26 @@ import (
 // performed concrete work and ran for more than a minute; pure conversation and
 // short work stay quiet.
 func workedForText(worked bool, started, now time.Time) string {
-	if !worked || started.IsZero() {
-		return ""
-	}
-	elapsed := now.Sub(started)
-	if elapsed <= time.Minute {
-		return ""
-	}
-	return "Worked for " + formatWorkedDuration(elapsed) + " · " + completionStamp(started, now)
+	return runsummary.WorkedForText(worked, started, now)
 }
 
 // completionStamp keeps the footer compact for same-day turns, but adds the
 // date when the turn crossed midnight (and the year when it crossed New Year).
 func completionStamp(started, now time.Time) string {
-	startYear, startMonth, startDay := started.Date()
-	nowYear, nowMonth, nowDay := now.Date()
-	switch {
-	case startYear != nowYear:
-		return now.Format("2006-01-02 15:04")
-	case startMonth != nowMonth || startDay != nowDay:
-		return now.Format("01-02 15:04")
-	default:
-		return now.Format("15:04")
-	}
+	return runsummary.CompletionStamp(started, now)
 }
 
 // recordedWorkedForText rebuilds the footer from a resumed assistant message.
 // Older sessions carry zero values and therefore stay footer-free.
 func recordedWorkedForText(msg agentcore.AssistantMessage) string {
-	if !msg.TurnHadWork || msg.TurnDurationMS <= 0 || msg.TurnCompletedAt <= 0 {
-		return ""
-	}
-	completed := time.UnixMilli(msg.TurnCompletedAt)
-	duration := time.Duration(msg.TurnDurationMS) * time.Millisecond
-	return workedForText(true, completed.Add(-duration), completed)
+	return runsummary.RecordedFooter(msg)
 }
 
 // stampTurnFooter writes the footer metadata onto the last assistant message so
 // the session entry can carry it across resume. The caller has already checked
 // that the run did concrete work.
 func stampTurnFooter(msgs agentcore.MessageList, completedAt time.Time, duration time.Duration) (agentcore.AssistantMessage, bool) {
-	if duration <= 0 {
-		return agentcore.AssistantMessage{}, false
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		msg, ok := msgs[i].(agentcore.AssistantMessage)
-		if !ok {
-			continue
-		}
-		msg.TurnDurationMS = duration.Milliseconds()
-		msg.TurnHadWork = true
-		msg.TurnCompletedAt = completedAt.UnixMilli()
-		msgs[i] = msg
-		return msg, true
-	}
-	return agentcore.AssistantMessage{}, false
+	return runsummary.StampWorkedFor(msgs, completedAt, duration)
 }
 
 // formatWorkedDuration matches Codex's compact duration: 42s, 1m 05s,

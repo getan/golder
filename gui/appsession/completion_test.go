@@ -9,7 +9,7 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 )
 
-func TestShortSuccessfulRunOmitsCompletionMeta(t *testing.T) {
+func TestShortSuccessfulRunAddsDurationMeta(t *testing.T) {
 	c, p := newSteeringController(t)
 	if err := c.Submit(context.Background(), "initial"); err != nil {
 		t.Fatal(err)
@@ -20,10 +20,14 @@ func TestShortSuccessfulRunOmitsCompletionMeta(t *testing.T) {
 	close(p.releases[0])
 	waitSteeringEvent(t, c, EventRunEnd, "")
 
+	var found bool
 	for _, item := range c.Snapshot().Items {
-		if item.Kind == ItemMeta {
-			t.Fatalf("short conversation grew completion metadata: %+v", item)
+		if item.Kind == ItemMeta && strings.HasPrefix(item.Text, "0s") {
+			found = true
 		}
+	}
+	if !found {
+		t.Fatalf("short conversation did not get duration metadata: %+v", c.Snapshot().Items)
 	}
 }
 

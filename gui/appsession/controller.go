@@ -25,6 +25,7 @@ import (
 	"github.com/getan/golder/internal/memory"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/runsummary"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/session"
 	"github.com/getan/golder/internal/trust"
@@ -179,6 +180,8 @@ type Controller struct {
 	// turns waits for the operator's next message (2026-12-09: 25 minutes).
 	scheduleWake          *time.Timer
 	runHadWork            bool
+	runUsage              runsummary.Usage
+	runGeneration         time.Duration
 	privateAuthorization  bool
 	extensionMutation     bool
 	gitMutation           bool

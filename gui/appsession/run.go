@@ -25,6 +25,7 @@ import (
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/runsummary"
 	"github.com/getan/golder/internal/runtime"
 )
 
@@ -448,6 +449,8 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 	c.mu.Lock()
 	c.runStartedAt = time.Now()
 	c.runHadWork = false
+	c.runUsage = runsummary.Usage{}
+	c.runGeneration = 0
 	notes := c.notes
 	agentCtx := c.agentCtx
 	c.preTurnLeaf = c.curLeaf
@@ -491,6 +494,9 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 	assistantText := ""
 	thinkingID := ""
 	thinkingText := ""
+	var runUsage runsummary.Usage
+	var runGeneration time.Duration
+	var messageStarted time.Time
 	tools := map[string]string{} // tool call id -> item id
 
 	resetTurn := func() {
@@ -573,6 +579,9 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 		OnEvent: func(ev agentcore.AgentEvent) {
 			switch e := ev.(type) {
 			case agentcore.MessageStartEvent:
+				if _, ok := e.Message.(agentcore.AssistantMessage); ok {
+					messageStarted = time.Now()
+				}
 				if _, ok := e.Message.(agentcore.UserMessage); ok {
 					c.showDeliveredSteer()
 				}
@@ -591,6 +600,11 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 			case agentcore.MessageEndEvent:
 				if msg, ok := e.Message.(agentcore.AssistantMessage); ok {
 					announceCalls(msg, true)
+					runUsage.Add(msg.Usage)
+					if !messageStarted.IsZero() {
+						runGeneration += time.Since(messageStarted)
+						messageStarted = time.Time{}
+					}
 				}
 			case agentcore.ToolExecutionStartEvent:
 				args := decodeArgsAny(e.Args)
@@ -708,6 +722,9 @@ func (c *Controller) runOnce(ctx context.Context, runID, prompt string) (*agentc
 			})
 		}
 	}
+	c.mu.Lock()
+	c.runUsage, c.runGeneration = runUsage, runGeneration
+	c.mu.Unlock()
 	return final, err, handoff
 }
 
@@ -731,17 +748,27 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	completedOK := err == nil && ctx.Err() == nil && !handoff && (final == nil || (final.StopReason != agentcore.StopReasonAborted && final.StopReason != agentcore.StopReasonError))
 	c.mu.Lock()
 	started, worked := c.runStartedAt, c.runHadWork
+	usage, generation := c.runUsage, c.runGeneration
+	providerName, model := c.live.ProviderName, c.live.Model
 	c.runStartedAt, c.runHadWork = time.Time{}, false
 	c.mu.Unlock()
 	completedAt := time.Now()
+	pricing, priced := provider.ModelCostFor(providerName, model)
+	cost := usage.CostUSD(pricing)
 	var footer string
 	var stamped agentcore.AssistantMessage
 	var stampedOK bool
-	if completedOK && worked && !started.IsZero() {
-		footer = workedForText(worked, started, completedAt)
+	if completedOK && !started.IsZero() {
+		duration := completedAt.Sub(started)
+		footer = runsummary.CompletedFooter(worked, started, completedAt, usage, generation, cost, priced)
 		c.mu.Lock()
 		if c.agentCtx != nil {
-			stamped, stampedOK = stampTurnFooter(c.agentCtx.Messages, completedAt, completedAt.Sub(started))
+			if worked {
+				stamped, stampedOK = runsummary.StampWorkedFor(c.agentCtx.Messages, completedAt, duration)
+			}
+			if statsMsg, ok := runsummary.StampTurnStats(c.agentCtx.Messages, runsummary.NewTurnStats(duration, generation, usage, cost, priced)); ok {
+				stamped, stampedOK = statsMsg, true
+			}
 		}
 		c.mu.Unlock()
 	}

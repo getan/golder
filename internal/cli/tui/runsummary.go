@@ -2,12 +2,12 @@ package tui
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/runsummary"
 )
 
 // runTokenUsage is the run-wide token accounting accumulated across every
@@ -27,84 +27,26 @@ type runTokenUsage struct {
 // plus separate cache-read/cache-write fields, while OpenAI- and Gemini-wire
 // responses include cached tokens inside InputTokens via IncludedCacheTokens.
 func (u *runTokenUsage) add(usage *agentcore.Usage) {
-	if u == nil || usage == nil {
+	if u == nil {
 		return
 	}
-	if usage.CacheReadTokens != 0 || usage.CacheWriteTokens != 0 {
-		u.InputTokens += usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
-		u.UncachedInputTokens += usage.InputTokens
-		u.CacheReadTokens += usage.CacheReadTokens
-		u.CacheWriteTokens += usage.CacheWriteTokens
-		u.OutputTokens += usage.OutputTokens
-		u.CacheReported = u.CacheReported || usage.CacheReported ||
-			usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0
-		return
-	}
-	total := usage.InputTokens
-	cached := usage.IncludedCacheTokens
-	if cached < 0 {
-		cached = 0
-	}
-	if cached > total {
-		cached = total
-	}
-	u.InputTokens += total
-	u.UncachedInputTokens += total - cached
-	u.CacheReadTokens += cached
-	u.OutputTokens += usage.OutputTokens
-	u.CacheReported = u.CacheReported || usage.CacheReported
+	shared := runsummary.Usage(*u)
+	shared.Add(usage)
+	*u = runTokenUsage(shared)
 }
 
 func (u runTokenUsage) cacheHitPercent() (float64, bool) {
-	if !u.CacheReported || u.InputTokens <= 0 {
-		return 0, false
-	}
-	pct := float64(u.CacheReadTokens) / float64(u.InputTokens) * 100
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	return pct, true
+	return runsummary.Usage(u).CacheHitPercent()
 }
 
 // costUSD estimates this run's API-equivalent cost from models.dev's
 // per-million-token prices. Missing cache rates fall back to the input rate.
 func (u runTokenUsage) costUSD(cost provider.ModelCost) float64 {
-	const perMillion = 1_000_000.0
-	cacheRead := cost.CacheRead
-	if cacheRead <= 0 {
-		cacheRead = cost.Input
-	}
-	cacheWrite := cost.CacheWrite
-	if cacheWrite <= 0 {
-		cacheWrite = cost.Input
-	}
-	return (float64(u.UncachedInputTokens)*cost.Input +
-		float64(u.CacheReadTokens)*cacheRead +
-		float64(u.CacheWriteTokens)*cacheWrite +
-		float64(u.OutputTokens)*cost.Output) / perMillion
+	return runsummary.Usage(u).CostUSD(cost)
 }
 
 func runStatsText(usage runTokenUsage, generation time.Duration, costUSD float64, costKnown bool) string {
-	parts := make([]string, 0, 4)
-	if generation > 0 && usage.OutputTokens > 0 {
-		tps := float64(usage.OutputTokens) / generation.Seconds()
-		if !math.IsNaN(tps) && !math.IsInf(tps, 0) {
-			parts = append(parts, fmt.Sprintf("%.1f tps", tps))
-		}
-	}
-	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
-		parts = append(parts, "↑"+compactTokenCount(usage.InputTokens)+" ↓"+compactTokenCount(usage.OutputTokens))
-	}
-	if pct, ok := usage.cacheHitPercent(); ok {
-		parts = append(parts, fmt.Sprintf("cache hit %.0f%%", pct))
-	}
-	if costKnown && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
-		parts = append(parts, fmt.Sprintf("≈$%.4f at API rates", costUSD))
-	}
-	return strings.Join(parts, " · ")
+	return runsummary.StatsText(runsummary.Usage(usage), generation, costUSD, costKnown)
 }
 
 func compactTokenCount(n int) string {

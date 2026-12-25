@@ -28,7 +28,7 @@ func (a *App) itemView(c *ui.Context, it appsession.Item) {
 	case appsession.ItemNote:
 		a.noteLine(c, it)
 	case appsession.ItemMeta:
-		ui.Text(c.Key(it.ID), it.Text).FontSize(12).Selectable()
+		ui.Text(c.Key(it.ID), it.Text).FontSize(11.5).TextColor(c.Theme().TextMuted).Selectable()
 	default:
 		a.noticeLine(c, it)
 	}
@@ -190,7 +190,7 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 			a.noteLine(c, a.items[index])
 		}
 		if st.Name == "todo" && !it.Failed && !st.Error && strings.HasPrefix(st.Output, "Todos:") {
-			ui.RichText(c, todoSpans(truncate(st.Output, 12000), t)...).FontSize(13).Selectable().Wrap()
+			renderTodoCard(c, st.Output, t)
 			return
 		}
 		patchRendered, patchComplete := false, false
@@ -201,10 +201,11 @@ func (a *App) toolCardDetailsWithDefault(c *ui.Context, it appsession.Item, note
 			input := formatInput(st.Input)
 			if cmd, ok := st.Input["command"].(string); ok && (st.Name == "bash" || st.Name == "shell") && cmd != "" && len(cmd) <= syntaxMaxLineBytes {
 				if before, after, found := strings.Cut(input, "command: "+cmd); found {
-					spans := []ui.Span{{Text: before + "command: ", Color: t.TextMuted}}
-					spans = append(spans, syntaxTokens("bash", cmd, t.Dark)...)
-					spans = append(spans, ui.Span{Text: after, Color: t.TextMuted})
-					ui.RichText(c, spans...).Font("monospace").FontSize(11.5).Selectable().Wrap()
+					ui.RichText(c,
+						ui.Span{Text: before + "command: ", Color: t.TextMuted},
+						ui.Span{Text: cmd, Color: t.Text},
+						ui.Span{Text: after, Color: t.TextMuted},
+					).Font("monospace").FontSize(11.5).Selectable().Wrap()
 				} else {
 					ui.Text(c, input).FontSize(11.5).TextColor(t.TextMuted).Selectable().Wrap()
 				}

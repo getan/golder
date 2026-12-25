@@ -3,6 +3,7 @@ package mygoui
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"image"
 	_ "image/png"
 	"math"
@@ -185,6 +186,9 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	var lastDigest [sha256.Size]byte
+	var lastBitmap *ui.Bitmap
+	var lastBitmapW, lastBitmapH float32
 	for {
 		sequence := state.viewSequence.Load()
 		frameCtx, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -193,13 +197,19 @@ func attachBrowserSurface(ctx context.Context, win *mygo.Window, state *browserW
 		var bitmap *ui.Bitmap
 		var width, height float32
 		if frameErr == nil {
-			img, _, decodeErr := image.Decode(bytes.NewReader(frame.PNG))
-			if decodeErr != nil {
-				frameErr = decodeErr
+			digest := sha256.Sum256(frame.PNG)
+			if digest == lastDigest && lastBitmap != nil {
+				bitmap, width, height = lastBitmap, lastBitmapW, lastBitmapH
 			} else {
-				bitmap = ui.NewBitmap(img)
-				bounds := img.Bounds()
-				width, height = float32(bounds.Dx()), float32(bounds.Dy())
+				img, _, decodeErr := image.Decode(bytes.NewReader(frame.PNG))
+				if decodeErr != nil {
+					frameErr = decodeErr
+				} else {
+					bitmap = ui.NewBitmap(img)
+					bounds := img.Bounds()
+					width, height = float32(bounds.Dx()), float32(bounds.Dy())
+					lastDigest, lastBitmap, lastBitmapW, lastBitmapH = digest, bitmap, width, height
+				}
 			}
 		}
 		_, _, inputErr := surface.State()

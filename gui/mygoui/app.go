@@ -56,6 +56,10 @@ type App struct {
 	exploreCache            map[string]explorePresentationCache
 	transcriptStart         int
 	transcriptHistoryPinned bool
+	unseenHintUntil         time.Time
+	unseenHintNotified      bool
+	todoHintUntil           time.Time
+	todoHintNotifiedAt      time.Time
 
 	draft               string
 	attachments         []appsession.UserAttachment
