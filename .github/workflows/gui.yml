@@ -116,15 +116,11 @@ jobs:
               echo "::error::checksum mismatch for $asset: got $actual, want $want" >&2
               exit 1
             fi
-            tar -xzf "$tmp/$asset" -C "$tmp"
+            (cd "$tmp" && tar -xzf "$asset")
             test -f "$tmp/$name"
             cp -f "$tmp/$name" "$dir/$name"
             chmod 0755 "$dir/$name" 2>/dev/null || true
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$dir/$name" > "$dir/$name.sha256"
-            else
-              shasum -a 256 "$dir/$name" > "$dir/$name.sha256"
-            fi
+            printf '%s  %s\n' "$actual" "$name" > "$dir/$name.sha256"
           }
           case "${{ matrix.name }}" in
             macos-arm64)
