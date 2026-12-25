@@ -96,7 +96,9 @@ func start(ctx context.Context, opts browserhost.SharedOptions) error {
 	go func() { exited <- cmd.Wait(); _ = os.RemoveAll(home) }()
 	deadline := time.NewTimer(browserHubReadyTimeout())
 	defer deadline.Stop()
-	tick := time.NewTicker(50 * time.Millisecond)
+	// Probe promptly on a fast launch, then back off to the old cadence.
+	delay := 5 * time.Millisecond
+	tick := time.NewTimer(delay)
 	defer tick.Stop()
 	var exitErr error
 	for {
@@ -115,6 +117,8 @@ func start(ctx context.Context, opts browserhost.SharedOptions) error {
 			exitErr = err
 			exited = nil
 		case <-tick.C:
+			delay = min(2*delay, 50*time.Millisecond)
+			tick.Reset(delay)
 		}
 	}
 }
