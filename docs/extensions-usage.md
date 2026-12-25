@@ -42,7 +42,7 @@ Extension Manager
 | `internal/cli/extensioncmd/` | CLI、REPL 和 TUI 共用的管理语义 |
 | `internal/cli/tui/extensions.go` | `/extensions` picker、详情页和异步操作 |
 | `internal/cli/prompts/registry.go` | `/skills` 管理命令及 `/skill-name` 注册/同步 |
-| `extension/plugins/lark/` | 第一方具体扩展：标准 MCP server + 可选 Skill，不是特殊 runtime |
+| `golder-extras/lark` | 市场托管的 Lark 标准 MCP server + 可选 Skill；宿主只保留配置、授权和安全策略 |
 
 启动路径是 `run.SetupEnv → extensions.New（只读发现）→ SetSkills → Prompt/ToolRegistry`。
 真正调用时再走 `ManagedExtension tool → host authorization → network/profile gate →

@@ -21,6 +21,7 @@ import (
 	"github.com/getan/golder/gui/terminalaccess"
 	"github.com/getan/golder/internal/computersetup"
 	"github.com/getan/golder/internal/computeruse"
+	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/hostdeps"
 	"github.com/getan/golder/internal/remotecontrol"
 )
@@ -162,6 +163,7 @@ type App struct {
 
 	extension                  appsession.LarkExtensionSettings
 	extensionDocx              appsession.DocxExtensionSettings
+	marketPackages             []extensions.PackageView
 	docxProgress               string
 	extensionSources           []appsession.ExtensionSourceView
 	extensionEdit              appsession.LarkExtensionEdit

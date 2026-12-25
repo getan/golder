@@ -18,71 +18,56 @@ type PackageView struct {
 	State       string    `json:"state"`
 	Executable  string    `json:"executable,omitempty"`
 	Version     string    `json:"version,omitempty"`
+	Installed   bool      `json:"installed"`
 	Configured  bool      `json:"configured"`
+	Enabled     bool      `json:"enabled"`
+	Trusted     bool      `json:"trusted"`
+	LastError   string    `json:"last_error,omitempty"`
 	NextAction  string    `json:"next_action"`
 	Docs        string    `json:"docs"`
 }
 
-// PackageViews returns the small first-party package catalog. These rows make a
-// shipped-but-unconfigured package discoverable without turning discovery into
-// installation or source authority.
+// PackageViews returns the market package catalog. Listing is data-only: it
+// never downloads, installs, configures, enables or executes a plugin.
 func (m *Manager) PackageViews() []PackageView {
-	larkRef := SourceRef{Kind: "mcp", ID: "lark"}
-	lark := PackageView{
-		ID: "lark", Name: "Lark + Project", Type: "MCP package", Source: larkRef,
-		Description: "Feishu/Lark documents, messages, Sheets, Base, and Project work items through user-authorized native CLIs.",
-		State:       "not installed", Docs: "https://github.com/getan/golder/blob/master/docs/lark-cli-plugin.md",
-		NextAction: "Install the matching golder-lark release package and the official native CLIs explicitly; nothing is auto-installed.",
+	market, err := NewMarketService(m)
+	if err != nil {
+		return nil
 	}
-	if installed, ok := InstalledManagedPackage("lark"); ok {
-		lark.State, lark.Executable, lark.Version = "installed · not configured", installed.Executable, installed.Version
-		lark.NextAction = "Configure the official native CLIs and application, then explicitly approve and authorize the package."
-	}
-	for _, source := range m.List() {
-		if source.Ref == larkRef {
-			lark.Configured, lark.State = true, source.State
-			if source.Version != "" {
-				lark.Version = source.Version
+	sources := m.List()
+	out := make([]PackageView, 0, len(market.catalog.Plugins))
+	for _, plugin := range market.catalog.Plugins {
+		registerMarketPackage(plugin)
+		ref := SourceRef{Kind: "mcp", ID: plugin.ID}
+		view := PackageView{
+			ID: plugin.ID, Name: plugin.Name, Type: "MCP package",
+			Description: plugin.Description, Source: ref, State: "not installed",
+			Version: plugin.Version, Docs: plugin.DocsURL,
+			NextAction: "Install and enable from the market.",
+		}
+		if plugin.UIProfile == "lark" {
+			view.NextAction = "Configure Lark in the market wizard, then install and enable."
+		}
+		if installed, ok := InstalledManagedPackage(plugin.ID); ok {
+			view.Installed = true
+			view.State, view.Executable, view.Version = "installed · not configured", installed.Executable, installed.Version
+			view.NextAction = "Install and enable this package."
+		}
+		for _, source := range sources {
+			if source.Ref != ref {
+				continue
 			}
-			lark.NextAction = "Open the MCP source above to review, enable, authorize, or diagnose it."
+			view.Configured, view.State = true, source.State
+			view.Enabled, view.Trusted, view.LastError = source.Enabled, source.Trust == "approved", source.LastError
+			if source.Version != "" {
+				view.Version = source.Version
+			}
+			view.NextAction = "Open the market details to manage this source."
 			break
 		}
+		out = append(out, view)
 	}
-	if lark.Executable == "" {
-		if path := packageExecutable("golder-lark"); path != "" {
-			lark.State, lark.Executable = "installed · not configured", path
-			lark.NextAction = "Run golder-lark print-config with absolute native CLI paths, merge the disabled mcp:lark table into config.toml, then review and enable it."
-		}
-	}
-
-	docxRef := SourceRef{Kind: "mcp", ID: "docx"}
-	docx := PackageView{
-		ID: "docx", Name: "DOCX", Type: "MCP package", Source: docxRef,
-		Description: "Read, create and edit Word .docx files with headings, tables and images, confined to the workspace.",
-		State:       "not installed", Docs: "https://github.com/getan/golder/blob/master/extension/plugins/docx/README.md",
-		NextAction: "Install the matching golder-docx release package, then approve and enable it; no application credentials are required.",
-	}
-	if installed, ok := InstalledManagedPackage("docx"); ok {
-		docx.State, docx.Executable, docx.Version = "installed · not configured", installed.Executable, installed.Version
-		docx.NextAction = "Approve and enable the workspace-confined DOCX MCP source."
-	}
-	for _, source := range m.List() {
-		if source.Ref == docxRef {
-			docx.Configured, docx.State = true, source.State
-			if source.Version != "" {
-				docx.Version = source.Version
-			}
-			docx.NextAction = "Open the MCP source above to review, enable, or diagnose it."
-			break
-		}
-	}
-	if docx.Executable == "" {
-		if path := packageExecutable("golder-docx"); path != "" {
-			docx.State, docx.Executable = "installed · not configured", path
-			docx.NextAction = "Merge the disabled mcp:docx source from the plugin README into config.toml, then review and enable it."
-		}
-	}
-	return []PackageView{lark, docx}
+	return out
 }
 
 func packageExecutable(name string) string {

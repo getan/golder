@@ -1,6 +1,6 @@
 # docx 插件安全审计与设计
 
-> 实现状态：已完成，代码在 `extension/plugins/docx/`。工具为 `docx_read`、
+> 实现状态：已完成，代码在 `golder-extras/docx/`。工具为 `docx_read`、
 > `docx_create`、`docx_edit`，覆盖标题、段落、列表、表格、图片、占位符替换与
 > 追加内容。依赖固定为 `github.com/mmonterroca/docxgo/v2 v2.16.0`。读取路径直接
 > 解析 `word/document.xml`，因为该版本 docxgo 的 `Paragraph.Style()` 始终返回
@@ -51,7 +51,7 @@
 采用 golder 当前的 **MCP stdio 扩展**形态，而不是 legacy `extension/plugin` RPC：
 
 - 可执行文件：`golder-docx`
-- 目录：`extension/plugins/docx/`
+- 目录：`golder-extras/docx/`
   - `cmd/golder-docx/`：MCP 入口
   - `internal/docxmcp/`：工具、schema、审计、路径和限制
   - `skills/docx/`：使用说明（数据，不自动执行）
@@ -204,7 +204,7 @@ network = false
 
 ### Phase 0：骨架与供应链
 
-- 在 `extension/plugins/docx` 建 MCP stdio 二进制。
+- 在 `golder-extras/docx` 建 MCP stdio 二进制。
 - 固定 docxgo 依赖到已审计 commit/版本；加 MIT NOTICE/CREDITS。
 - 接入 MCP `initialize`、工具 listing、`call_timeout`、`network=false`。
 

@@ -29,6 +29,17 @@ var firstPartyPackages = map[string]firstPartyPackage{
 	"lark": {Binary: "golder-lark"},
 }
 
+// registerMarketPackage admits a package from the signed market catalog into
+// the same protected package store used by the older first-party installer.
+// The catalog has already validated the id and fixed binary name before this
+// function is called.
+func registerMarketPackage(p MarketPlugin) {
+	if p.ID == "" || p.Entry.Binary == "" {
+		return
+	}
+	firstPartyPackages[p.ID] = firstPartyPackage{Binary: p.Entry.Binary}
+}
+
 var packageVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
 var credentialNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$`)
@@ -37,21 +48,25 @@ var hostLabelPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Z
 // ManagedPackage is one checksum-verified first-party helper installed below
 // the protected Golder state root.
 type ManagedPackage struct {
-	ID         string `json:"id"`
-	Version    string `json:"version"`
-	Executable string `json:"executable"`
-	SHA256     string `json:"sha256"`
-	Root       string `json:"root"`
+	ID             string `json:"id"`
+	Version        string `json:"version"`
+	Executable     string `json:"executable"`
+	SHA256         string `json:"sha256"`
+	Root           string `json:"root"`
+	ArtifactSHA256 string `json:"artifact_sha256,omitempty"`
+	Publisher      string `json:"publisher,omitempty"`
 }
 
 // PackageInstallOptions is fixed by the signed GUI package. ID is checked
 // against the first-party registry; Source and SHA256 must refer to the bundled
 // helper, never a URL or model-provided path.
 type PackageInstallOptions struct {
-	ID      string
-	Version string
-	Source  string
-	SHA256  string
+	ID             string
+	Version        string
+	Source         string
+	SHA256         string
+	ArtifactSHA256 string
+	Publisher      string
 }
 
 // InstallManagedPackage copies a signed-bundle helper into a versioned private
@@ -118,7 +133,10 @@ func InstallManagedPackage(opts PackageInstallOptions) (ManagedPackage, error) {
 	if actual != expected {
 		return ManagedPackage{}, errors.New("extension package checksum mismatch")
 	}
-	manifest := ManagedPackage{ID: opts.ID, Version: opts.Version, Executable: destination, SHA256: actual, Root: root}
+	manifest := ManagedPackage{
+		ID: opts.ID, Version: opts.Version, Executable: destination, SHA256: actual, Root: root,
+		ArtifactSHA256: opts.ArtifactSHA256, Publisher: opts.Publisher,
+	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return ManagedPackage{}, err

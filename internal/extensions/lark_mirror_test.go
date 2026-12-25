@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	larkversion "github.com/getan/golder/extension/plugins/lark/version"
 )
 
 type larkRoundTripper func(*http.Request) (*http.Response, error)
@@ -55,8 +53,8 @@ func TestLarkReleaseFallsBackToMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mirror fallback failed: %v", err)
 	}
-	if pkg.Version != larkversion.Version {
-		t.Fatalf("installed version = %s, want %s", pkg.Version, larkversion.Version)
+	if pkg.Version != LarkMarketVersion {
+		t.Fatalf("installed version = %s, want %s", pkg.Version, LarkMarketVersion)
 	}
 }
 

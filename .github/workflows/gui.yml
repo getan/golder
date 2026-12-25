@@ -76,30 +76,33 @@ jobs:
           mv "$tmp" gui/mygo.json
           echo "GUI_VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Build the first-party helpers
+      - name: Download the market-managed helpers
         shell: bash
         run: |
           set -euo pipefail
-          build_lark() {
-            local goos=$1 arch=$2 dir=$3 name=golder-lark
+          lark_version=$(sed -n 's/^\s*LarkMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
+          docx_version=$(sed -n 's/^\s*DocxMarketVersion = "\([^"]*\)"$/\1/p' internal/extensions/market_versions.go)
+          [[ -n "$lark_version" && -n "$docx_version" ]]
+          download_helper() {
+            local id=$1 version=$2 goos=$3 arch=$4 dir=$5 name="golder-$1"
             if [[ "$goos" == windows ]]; then name+=.exe; fi
-            mkdir -p "$dir"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" \
-              go build -trimpath -buildvcs=false -ldflags "-s -w" \
-              -o "$dir/$name" ./extension/plugins/lark/cmd/golder-lark
+            local asset="golder-${id}_${version}_${goos}_${arch}.tar.gz"
+            local release="https://github.com/getan/golder-extras/releases/download/${id}-v${version}"
+            local tmp="$RUNNER_TEMP/${id}-${goos}-${arch}"
+            rm -rf "$tmp" && mkdir -p "$tmp" "$dir"
+            curl --fail --location --retry 3 -o "$tmp/$asset" "$release/$asset"
+            curl --fail --location --retry 3 -o "$tmp/checksums.txt" "$release/checksums.txt"
+            local want actual
+            want=$(awk -v asset="$asset" '$2 == asset {print $1}' "$tmp/checksums.txt")
+            [[ "$want" =~ ^[0-9a-fA-F]{64}$ ]]
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$dir/$name" > "$dir/$name.sha256"
+              actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
             else
-              shasum -a 256 "$dir/$name" > "$dir/$name.sha256"
+              actual=$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')
             fi
-          }
-          build_docx() {
-            local goos=$1 arch=$2 dir=$3 name=golder-docx
-            if [[ "$goos" == windows ]]; then name+=.exe; fi
-            mkdir -p "$dir"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" \
-              go build -trimpath -buildvcs=false -ldflags "-s -w" \
-              -o "$dir/$name" ./extension/plugins/docx/cmd/golder-docx
+            [[ "${actual,,}" == "${want,,}" ]]
+            tar -xzf "$tmp/$asset" -C "$tmp"
+            install -m 0755 "$tmp/$name" "$dir/$name"
             if command -v sha256sum >/dev/null 2>&1; then
               sha256sum "$dir/$name" > "$dir/$name.sha256"
             else
@@ -108,18 +111,18 @@ jobs:
           }
           case "${{ matrix.name }}" in
             macos-arm64)
-              build_lark darwin arm64 gui/resources/darwin-arm64/extensions/lark
-              build_docx darwin arm64 gui/resources/darwin-arm64/extensions/docx
+              download_helper lark "$lark_version" darwin arm64 gui/resources/darwin-arm64/extensions/lark
+              download_helper docx "$docx_version" darwin arm64 gui/resources/darwin-arm64/extensions/docx
               ;;
             windows)
-              build_lark windows amd64 gui/resources/windows-amd64/extensions/lark
-              build_docx windows amd64 gui/resources/windows-amd64/extensions/docx
+              download_helper lark "$lark_version" windows amd64 gui/resources/windows-amd64/extensions/lark
+              download_helper docx "$docx_version" windows amd64 gui/resources/windows-amd64/extensions/docx
               ;;
             linux)
-              build_lark linux amd64 gui/resources/linux-amd64/extensions/lark
-              build_lark linux arm64 gui/resources/linux-arm64/extensions/lark
-              build_docx linux amd64 gui/resources/linux-amd64/extensions/docx
-              build_docx linux arm64 gui/resources/linux-arm64/extensions/docx
+              download_helper lark "$lark_version" linux amd64 gui/resources/linux-amd64/extensions/lark
+              download_helper lark "$lark_version" linux arm64 gui/resources/linux-arm64/extensions/lark
+              download_helper docx "$docx_version" linux amd64 gui/resources/linux-amd64/extensions/docx
+              download_helper docx "$docx_version" linux arm64 gui/resources/linux-arm64/extensions/docx
               ;;
           esac
 

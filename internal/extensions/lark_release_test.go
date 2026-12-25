@@ -13,8 +13,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	larkversion "github.com/getan/golder/extension/plugins/lark/version"
 )
 
 func testLarkArchive(t *testing.T, kind byte) []byte {
@@ -50,8 +48,8 @@ func TestLarkReleaseVersionIndependentFromHost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "golder-lark_" + host + "_helper" + larkversion.Version + "_darwin_arm64.tar.gz"
-		if release.Version != larkversion.Version || release.Archive != want || !strings.Contains(release.ArchiveURL, "/v"+host+"/") {
+		want := "golder-lark_" + LarkMarketVersion + "_darwin_arm64.tar.gz"
+		if release.Version != LarkMarketVersion || release.Archive != want || !strings.Contains(release.ArchiveURL, "/lark-v"+LarkMarketVersion+"/") {
 			t.Fatalf("host %s resolved to %+v", host, release)
 		}
 	}
@@ -81,7 +79,7 @@ func TestLarkReleaseInstallsIndependentVersionWithoutNetwork(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	})}
 	pkg, err := installLarkRelease(context.Background(), release, client)
-	if err != nil || pkg.Version != larkversion.Version {
+	if err != nil || pkg.Version != LarkMarketVersion {
 		t.Fatalf("install = %+v, %v", pkg, err)
 	}
 	if len(requested) != 2 || requested[0] != release.ChecksumURL || requested[1] != release.ArchiveURL {
@@ -111,7 +109,7 @@ func TestLarkReleaseInstallVerifiesArchive(t *testing.T) {
 	}
 	checksum = fmt.Sprintf("%x  %s\n", digest, release.Archive)
 	pkg, err := installLarkRelease(context.Background(), release, server.Client())
-	if err != nil || pkg.Version != larkversion.Version {
+	if err != nil || pkg.Version != LarkMarketVersion {
 		t.Fatalf("verified install failed: %v", err)
 	}
 	if len(requested) != 2 || !strings.HasSuffix(requested[0], "checksums.txt") {

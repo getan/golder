@@ -4,8 +4,8 @@ This is the operator runbook for enabling Golder's first-party Lark/Meegle MCP
 package on a fresh machine. It is written for an agent to follow: every step has
 a command, an expected result, and the failure it is meant to prevent.
 
-It complements [`extension/plugins/lark/README.md`](../extension/plugins/lark/README.md),
-which describes the adapter itself.
+It complements the [`golder-extras/lark` package](https://github.com/getan/golder-extras/tree/main/lark),
+which describes the adapter itself. Install and enable it through Golder's plugin market.
 
 ## Desktop GUI path
 
@@ -29,10 +29,10 @@ does not download or silently choose those third-party native CLIs.
 
 | Piece | Where it comes from | Why it exists |
 |---|---|---|
-| `golder-lark` | this repository, `extension/plugins/lark/cmd/golder-lark` | the MCP stdio server; wraps the two official CLIs |
+| `golder-lark` | `golder-extras/lark/cmd/golder-lark` | the market-managed MCP stdio server; wraps the two official CLIs |
 | `lark-cli` | npm `@larksuite/cli` | official Lark CLI: docs, drive, IM, sheets, base, calendar, mail, tasks |
 | `meegle` | npm `@lark-project/meegle` | official Feishu Project CLI: work items, schedules, workflow transitions |
-| skills | this repository, `extension/plugins/lark/skills` | progressive-disclosure instructions advertised after approval |
+| skills | `golder-extras/lark/skills` | progressive-disclosure instructions advertised after approval |
 
 They are separate on purpose: Lark and Feishu Project are different products
 with different hosts and different OAuth grants. Configure only the one you use.
@@ -111,11 +111,11 @@ If that line is absent, the build script was blocked and there is no native
 binary. Re-run with the `--allow-build` flags, or approve builds interactively
 with `pnpm approve-builds -g`.
 
-### 3. The wrapper
+### 3. The wrapper (manual/offline fallback only)
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-CGO_ENABLED=0 go build -o "$HOME/.local/bin/golder-lark" ./extension/plugins/lark/cmd/golder-lark
+CGO_ENABLED=0 go build -o "$HOME/.local/bin/golder-lark" ../golder-extras/lark/cmd/golder-lark
 "$HOME/.local/bin/golder-lark" --version
 ```
 
@@ -149,7 +149,7 @@ lib="$HOME/.local/lib/golder-lark"
 mkdir -p "$lib"
 cp -p "$lark" "$lib/lark-cli"
 cp -p "$meegle" "$lib/meegle"
-cp -R extension/plugins/lark/skills "$lib/skills"
+cp -R ../golder-extras/lark/skills "$lib/skills"
 ```
 
 Upgrading later means re-copying these two files, not editing the configuration.

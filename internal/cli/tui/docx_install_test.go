@@ -20,7 +20,7 @@ func TestDocxPackageDetailOffersInstall(t *testing.T) {
 	res, _ := m.chooseExtension(extensionValue("package-detail", "docx"))
 	m = res.(Model)
 	for _, row := range m.menu.pick {
-		if row.Value == extensionValue("docx-install") {
+		if row.Value == extensionValue("market-install", "docx") {
 			return
 		}
 	}
@@ -64,11 +64,8 @@ func TestDocxPackageDetailOffersUpdate(t *testing.T) {
 	res, _ := m.chooseExtension(extensionValue("package-detail", "docx"))
 	m = res.(Model)
 	for _, row := range m.menu.pick {
-		if row.Value != extensionValue("docx-update") {
+		if row.Value != extensionValue("market-install", "docx") {
 			continue
-		}
-		if !strings.Contains(row.Title, "1.0.0") || !strings.Contains(row.Title, extensions.DocxHelperVersion()) {
-			t.Fatalf("update title = %q", row.Title)
 		}
 		return
 	}
@@ -83,15 +80,10 @@ func TestDocxSourceDetailOffersHelperUpdate(t *testing.T) {
 	res, _ := m.extensionDetailPage(docxSourceRef, "", false)
 	m = res.(Model)
 	for _, row := range m.menu.pick {
-		if row.Value != extensionValue("docx-helper-update") {
-			continue
+		if row.Value == extensionValue("docx-helper-update") {
+			t.Fatalf("DOCX source detail still exposes a dedicated helper action: %+v", m.menu.pick)
 		}
-		if !strings.Contains(row.Title, "1.0.0") || !strings.Contains(row.Title, extensions.DocxHelperVersion()) {
-			t.Fatalf("helper update title = %q", row.Title)
-		}
-		return
 	}
-	t.Fatalf("DOCX source detail has no helper update action: %+v", m.menu.pick)
 }
 
 func TestDocxHelperUpdateWizardStartsAtConfirmation(t *testing.T) {

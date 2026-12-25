@@ -285,11 +285,12 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 	fs := pflag.NewFlagSet(kind, pflag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.Usage = func() {}
-	var yes, j bool
+	var yes, j, refresh bool
 	var transport, url, id string
 	var stateDir, callScopedState bool
 	fs.BoolVar(&yes, "yes", false, "Approve this exact source and launch ceiling")
 	fs.BoolVar(&j, "json", false, "JSON output")
+	fs.BoolVar(&refresh, "refresh", false, "refresh the signed extras market catalog")
 	fs.StringVar(&transport, "transport", "stdio", "stdio or http")
 	fs.StringVar(&url, "url", "", "MCP endpoint")
 	fs.StringVar(&id, "id", "", "Plugin identifier")
@@ -300,6 +301,9 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 			fmt.Fprintf(out, "Usage: golder %s <action> [id] [flags]\n", kind)
 			if kind == "extensions" {
 				fmt.Fprintln(out, "  list | doctor           data-only extension source overview")
+				fmt.Fprintln(out, "  market                 list signed extras market entries")
+				fmt.Fprintln(out, "  install | update <id> --yes    install and enable a market plugin")
+				fmt.Fprintln(out, "  uninstall <id> --yes          remove package, source and local state")
 			} else {
 				fmt.Fprintln(out, "  list | inspect | tools | logs | prompts | resources")
 				fmt.Fprintln(out, "  enable | disable | remove | test | reset <id>")
@@ -403,6 +407,50 @@ func RunVersion(kind, version string, args []string, in io.Reader, out, errOut i
 		} else {
 			fmt.Fprint(out, RenderList(m, kind))
 		}
+		return 0
+	}
+	if kind == "extensions" && (op == "market" || op == "install" || op == "update" || op == "uninstall") {
+		market, marketErr := extensions.NewMarketService(m)
+		if marketErr != nil {
+			return fail(marketErr)
+		}
+		if op == "market" {
+			if refresh {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				marketErr = market.RefreshDefault(ctx)
+				cancel()
+				if marketErr != nil {
+					return fail(marketErr)
+				}
+			}
+			if j {
+				_ = json.NewEncoder(out).Encode(market.List())
+			} else {
+				for _, plugin := range market.List() {
+					fmt.Fprintf(out, "%s  %s  %s\n", plugin.ID, plugin.Version, plugin.Description)
+				}
+			}
+			return 0
+		}
+		if len(pos) < 2 {
+			return fail(errors.New(op + " requires a market plugin id"))
+		}
+		if !yes {
+			return fail(errors.New(op + " requires explicit confirmation: add --yes after reviewing the market entry"))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		var opErr error
+		switch op {
+		case "install", "update":
+			opErr = market.InstallAndEnable(ctx, pos[1], extensions.MarketInstallOptions{}, nil)
+		case "uninstall":
+			opErr = market.Uninstall(ctx, pos[1], extensions.MarketUninstallOptions{}, nil)
+		}
+		if opErr != nil {
+			return fail(opErr)
+		}
+		fmt.Fprintln(out, pos[1], op, "completed")
 		return 0
 	}
 	if op == "update-helper" {

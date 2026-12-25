@@ -242,10 +242,10 @@ golder host-compat status     # which host was found and what is missing
 
 | Helper | What it does |
 |---|---|
-| [`golder-lark`](extension/plugins/lark/README.md) | Feishu/Lark documents, chats, Sheets, Base and Meegle Project requirements/tasks, wrapping the official `lark-cli` and `meegle` CLIs. See [Lark MCP setup](docs/lark-mcp-setup.md). |
-| [`golder-docx`](extension/plugins/docx/README.md) | Read, create and edit `.docx` files inside the current workspace, with workspace-confined paths and atomic output. |
+| [`golder-lark`](https://github.com/getan/golder-extras/tree/main/lark) | Feishu/Lark documents, chats, Sheets, Base and Meegle Project requirements/tasks, wrapping the official `lark-cli` and `meegle` CLIs. Install it from the plugin market; see [Lark MCP setup](docs/lark-mcp-setup.md). |
+| [`golder-docx`](https://github.com/getan/golder-extras/tree/main/docx) | Read, create and edit `.docx` files inside the current workspace, with workspace-confined paths and atomic output. Install it from the generic plugin market. |
 
-**Third-party apps** live in [`golder-extras`](https://github.com/getan/golder-extras). Each is a normal terminal application first — with its own daemon, TUI and MCP adapter — and `<app> connect` registers it with Golder as an ordinary MCP source. Source trust and approval still apply, and nothing in `golder-extras` ships with, appears in the first-party list of, or is installed by Golder.
+**Extras plugins and apps** live in [`golder-extras`](https://github.com/getan/golder-extras). Each remains a normal terminal application first — with its own daemon, TUI and MCP adapter — but the Golder plugin market can now download, verify, install, enable and completely uninstall its MCP package. Source trust and approval still apply; background discovery never executes plugin code.
 
 | App | What it is |
 |---|---|
@@ -255,7 +255,7 @@ golder host-compat status     # which host was found and what is missing
 | [`golder-weibo`](https://github.com/getan/golder-extras/tree/main/weibo) | Weibo reader: home feed, hot search, visitor session or QR login |
 | [`golder-xueqiu`](https://github.com/getan/golder-extras/tree/main/xueqiu) | Xueqiu (雪球) client: quotes, feed and QR login |
 
-More on extensions: [extension guide](docs/extensions-usage.md) and [first-party packages](extension/plugins/README.md).
+More on extensions: [extension guide](docs/extensions-usage.md), [plugin market design](docs/design/plugin-market.md) and the [`golder-extras` catalog](https://github.com/getan/golder-extras).
 
 ## Architecture
 

@@ -139,6 +139,8 @@ type Model struct {
 	extensionPreview    string
 	extensionSetupText  string // transient operator UI; never persisted or sent to the model
 	extensionSetupEpoch uint64
+	marketBusy          bool
+	marketCancel        context.CancelFunc
 	larkProbeEpoch      uint64
 	larkProbeCancel     context.CancelFunc
 	larkProbeStatus     string
@@ -1231,6 +1233,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.extensionDone(msg)
 	case larkProbeDoneMsg:
 		return m.finishLarkProbe(msg)
+	case marketOperationMsg:
+		return m.finishMarketOperation(msg)
 	case extensionSetupProgressMsg:
 		if msg.epoch != m.extensionSetupEpoch {
 			return m, nil

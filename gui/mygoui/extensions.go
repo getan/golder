@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	docxversion "github.com/getan/golder/extension/plugins/docx/version"
 	"github.com/getan/golder/gui/appsession"
 	"github.com/getan/golder/internal/extensions"
 )
@@ -113,6 +112,12 @@ func (a *App) loadExtensionSettings() {
 		a.extensionDocx = docx
 	} else {
 		a.extensionErr = docxErr.Error()
+	}
+	if packages, packageErr := a.ctrl.MarketPackages(); packageErr == nil {
+		a.marketPackages = packages
+	} else {
+		a.marketPackages = nil
+		a.extensionErr = packageErr.Error()
 	}
 	a.extensionSources = a.ctrl.ExtensionSources()
 	a.extensionDomains = larkDomainSelection(settings.Domains)
@@ -260,7 +265,7 @@ func (a *App) installDocx() {
 						}
 					})
 				}
-				pkg, err = ctrl.InstallDocxPackage(ctx, source, checksum, docxversion.Version)
+				pkg, err = ctrl.InstallDocxPackage(ctx, source, checksum, extensions.DocxHelperVersion())
 			}
 		}
 		if err == nil {
@@ -774,6 +779,84 @@ func (a *App) runExtensionOperation(note string, run func(context.Context, *apps
 	}()
 }
 
+func (a *App) installMarketPackage(id string) {
+	a.runExtensionOperation("Installing and enabling "+id+"…", func(ctx context.Context, ctrl *appsession.Controller) error {
+		return ctrl.InstallMarketPackage(ctx, id)
+	})
+}
+
+func (a *App) uninstallMarketPackage(id string) {
+	key := "market-uninstall:" + id
+	if a.extensionConfirm != key {
+		a.extensionConfirm = key
+		return
+	}
+	a.extensionConfirm = ""
+	a.runExtensionOperation("Removing "+id+" package, source and local state…", func(ctx context.Context, ctrl *appsession.Controller) error {
+		return ctrl.UninstallMarketPackage(ctx, id)
+	})
+}
+
+// marketPackageCards renders every non-Lark market entry through the generic
+// lifecycle. Lark stays in its typed card below, but is still sourced from the
+// same market catalog and package registry.
+func (a *App) marketPackageCards(c *ui.Context) {
+	theme := c.Theme()
+	for _, p := range a.marketPackages {
+		if p.ID == "lark" {
+			continue
+		}
+		state := p.State
+		if strings.TrimSpace(state) == "" {
+			state = "not installed"
+		}
+		color := theme.TextMuted
+		if state == "failed" {
+			color = theme.Danger
+		} else if p.Configured && p.Enabled && p.Trusted {
+			color = theme.Success
+		} else if p.Installed {
+			color = theme.Warning
+		}
+		ui.Column(c).Padding(14).Gap(10).Radius(12).Background(theme.Surface).Border(1, theme.Border).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, p.Name).FontSize(15).FontWeight(600)
+					ui.Text(c, p.Description).FontSize(11).TextColor(theme.TextMuted).Wrap()
+				})
+				ui.Text(c, state).FontSize(11).TextColor(color)
+			})
+			ui.Text(c, "Version: "+emptyFallback(p.Version, "not installed")+" · source: "+map[bool]string{true: "configured", false: "not configured"}[p.Configured]).FontSize(11).TextColor(theme.TextMuted)
+			if p.LastError != "" {
+				ui.Text(c, p.LastError).FontSize(11).TextColor(theme.Danger).Wrap()
+			}
+			if !p.Configured {
+				if subtlePrimaryButton(c, "Install & enable", a.extensionBusy).Clicked() {
+					a.installMarketPackage(p.ID)
+				}
+			} else {
+				ui.Row(c).Gap(8).Wrap().Children(func() {
+					if subtleButton(c, "Update & re-enable", a.extensionBusy).Clicked() {
+						a.installMarketPackage(p.ID)
+					}
+					if p.Enabled && subtleButton(c, "Disable", a.extensionBusy).Clicked() {
+						a.runExtensionOperation("Disabling "+p.ID+"…", func(_ context.Context, ctrl *appsession.Controller) error {
+							return ctrl.SetExtensionEnabled("mcp", p.ID, false)
+						})
+					}
+					label := "Uninstall completely"
+					if a.extensionConfirm == "market-uninstall:"+p.ID {
+						label = "Confirm uninstall"
+					}
+					if subtleButton(c, label, a.extensionBusy).Clicked() {
+						a.uninstallMarketPackage(p.ID)
+					}
+				})
+			}
+		})
+	}
+}
+
 func (a *App) resetLark() {
 	if a.extensionConfirm != "reset" {
 		a.extensionConfirm = "reset"
@@ -854,7 +937,7 @@ func (a *App) extensionsSettingsView(c *ui.Context) {
 		if a.mcpOAuth != nil {
 			a.mcpAuthorizationView(c)
 		}
-		a.docxExtensionCard(c)
+		a.marketPackageCards(c)
 		a.larkExtensionCard(c)
 
 		if len(a.extensionSources) > 0 {

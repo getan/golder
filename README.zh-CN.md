@@ -242,8 +242,8 @@ golder host-compat status     # 当前宿主与缺失项
 
 | Helper | 能力 |
 |---|---|
-| [`golder-lark`](extension/plugins/lark/README.md) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
-| [`golder-docx`](extension/plugins/docx/README.md) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化。 |
+| [`golder-lark`](https://github.com/getan/golder-extras/tree/main/lark) | 飞书/Lark 文档、聊天、表格、Base 与 Meegle 项目需求/任务，封装官方 `lark-cli` 与 `meegle` CLI。通过插件市场安装，见 [Lark MCP 配置](docs/lark-mcp-setup.md)。 |
+| [`golder-docx`](https://github.com/getan/golder-extras/tree/main/docx) | 在当前工作区内读取、创建和编辑 `.docx` 文件，路径受限、输出原子化，通过通用插件市场安装。 |
 
 **第三方应用**都在 [`golder-extras`](https://github.com/getan/golder-extras)。每个程序首先是一个正常的终端应用（自带 daemon、TUI 和 MCP adapter），用 `<app> connect` 即可作为普通 MCP 来源注册进 Golder；来源信任和审批照常生效。`golder-extras` 里的程序不随 Golder 发布、不在第一方扩展列表里，也不会被 Golder 自动安装。
 

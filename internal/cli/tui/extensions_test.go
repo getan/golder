@@ -61,7 +61,7 @@ func TestExtensionPickerLeavesSkillsUnderSkills(t *testing.T) {
 	for _, r := range m.menu.pick {
 		text.WriteString(r.Title + " " + r.Status + "\n")
 	}
-	for _, want := range []string{"MCP servers", "MCP · http", "CLI plugins", "local [CLI]", "Legacy RPC plugins", "RPC · legacy", "Available packages", "Lark + Project [MCP package]"} {
+	for _, want := range []string{"MCP servers", "MCP · http", "CLI plugins", "local [CLI]", "Legacy RPC plugins", "RPC · legacy", "Plugin market", "Lark + Project [MCP package]"} {
 		if !strings.Contains(text.String(), want) {
 			t.Fatalf("missing %s: %s", want, text.String())
 		}
@@ -73,7 +73,7 @@ func TestExtensionPickerLeavesSkillsUnderSkills(t *testing.T) {
 	}
 	res, _ = m.chooseExtension(extensionValue("package-detail", "lark"))
 	m = res.(Model)
-	if len(m.menu.pick) != 1 || !strings.Contains(m.menu.pick[0].Info[0].Value, "Lark") {
+	if len(m.menu.pick) < 2 || !strings.Contains(m.menu.pick[0].Info[0].Value, "Lark") {
 		t.Fatalf("Lark package details missing: %+v", m.menu.pick)
 	}
 	res, _ = m.chooseExtension(extensionValue("back"))

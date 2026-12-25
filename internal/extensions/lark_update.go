@@ -3,8 +3,6 @@ package extensions
 import (
 	"errors"
 	"strings"
-
-	larkversion "github.com/getan/golder/extension/plugins/lark/version"
 )
 
 // LarkSourceRef is the fixed first-party Lark source identity shared by the GUI,
@@ -12,7 +10,7 @@ import (
 var LarkSourceRef = SourceRef{Kind: "mcp", ID: "lark"}
 
 // LarkHelperVersion is the helper version this build expects.
-func LarkHelperVersion() string { return larkversion.Version }
+func LarkHelperVersion() string { return LarkMarketVersion }
 
 // LarkActiveHelperVersion reports the managed helper version the configured
 // Lark source runs. ok is false when Lark is unconfigured or its command is not

@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	larkversion "github.com/getan/golder/extension/plugins/lark/version"
 	"github.com/getan/golder/internal/githubmirror"
 )
 
@@ -57,18 +56,18 @@ func larkRelease(version, goos, goarch, base string) (LarkRelease, error) {
 	if (goos != "darwin" && goos != "linux") || (goarch != "amd64" && goarch != "arm64") {
 		return LarkRelease{}, errors.New("the matching Lark helper is unavailable on this platform")
 	}
-	// Artifacts live in the host release; their package version is independent.
-	// The asset name carries both versions so the download list shows which
-	// helper a host release contains; .goreleaser.yaml uses the same template.
-	archive := fmt.Sprintf("golder-lark_%s_helper%s_%s_%s.tar.gz", version, larkversion.Version, goos, goarch)
-	release := strings.TrimRight(base, "/") + "/v" + version
-	return LarkRelease{Version: larkversion.Version, Archive: archive, ArchiveURL: release + "/" + archive, ChecksumURL: release + "/checksums.txt"}, nil
+	// Helper artifacts now live in golder-extras and have their own release
+	// cadence. The host version remains an input for the old stable-release
+	// guard, but does not select the helper artifact anymore.
+	archive := fmt.Sprintf("golder-lark_%s_%s_%s.tar.gz", LarkMarketVersion, goos, goarch)
+	release := strings.TrimRight(base, "/") + "/lark-v" + LarkMarketVersion
+	return LarkRelease{Version: LarkMarketVersion, Archive: archive, ArchiveURL: release + "/" + archive, ChecksumURL: release + "/checksums.txt"}, nil
 }
 
 // LarkReleaseFor reports official URLs for a Golder release and the independent
 // Lark version contained in that release.
 func LarkReleaseFor(version string) (LarkRelease, error) {
-	return larkRelease(version, runtime.GOOS, runtime.GOARCH, "https://github.com/getan/golder/releases/download")
+	return larkRelease(version, runtime.GOOS, runtime.GOARCH, "https://github.com/getan/golder-extras/releases/download")
 }
 
 // InstallLarkRelease downloads the exact matching first-party release after an

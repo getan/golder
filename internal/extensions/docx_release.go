@@ -18,14 +18,13 @@ import (
 	"strings"
 	"time"
 
-	docxversion "github.com/getan/golder/extension/plugins/docx/version"
 	"github.com/getan/golder/internal/githubmirror"
 )
 
 var docxReleaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // DocxHelperVersion is the helper version this build expects.
-func DocxHelperVersion() string { return docxversion.Version }
+func DocxHelperVersion() string { return DocxMarketVersion }
 
 // DocxRelease identifies the exact first-party DOCX helper package a user is
 // asked to download. Discovery never downloads or executes it.
@@ -66,12 +65,12 @@ func docxRelease(hostVersion, goos, goarch, base string) (DocxRelease, error) {
 	if goos == "windows" {
 		binary += ".exe"
 	}
-	// The asset name carries the host release and the independently versioned
-	// helper; .goreleaser.yaml uses the same template.
-	archive := fmt.Sprintf("golder-docx_%s_helper%s_%s_%s.tar.gz", hostVersion, docxversion.Version, goos, goarch)
-	releaseURL := strings.TrimRight(base, "/") + "/v" + hostVersion
+	// DOCX is independently released by golder-extras. Keep validating the host
+	// version for callers from the old UI, but use the helper's own release tag.
+	archive := fmt.Sprintf("golder-docx_%s_%s_%s.tar.gz", DocxMarketVersion, goos, goarch)
+	releaseURL := strings.TrimRight(base, "/") + "/docx-v" + DocxMarketVersion
 	return DocxRelease{
-		Version: docxversion.Version, Archive: archive,
+		Version: DocxMarketVersion, Archive: archive,
 		ArchiveURL:  releaseURL + "/" + archive,
 		ChecksumURL: releaseURL + "/checksums.txt", Binary: binary,
 	}, nil
@@ -80,7 +79,7 @@ func docxRelease(hostVersion, goos, goarch, base string) (DocxRelease, error) {
 // DocxReleaseFor reports the official URLs for a Golder release and the
 // independently versioned DOCX helper contained in it.
 func DocxReleaseFor(version string) (DocxRelease, error) {
-	return docxRelease(version, runtime.GOOS, runtime.GOARCH, "https://github.com/getan/golder/releases/download")
+	return docxRelease(version, runtime.GOOS, runtime.GOARCH, "https://github.com/getan/golder-extras/releases/download")
 }
 
 // InstallDocxRelease downloads and verifies the helper after an explicit user

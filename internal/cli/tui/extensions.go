@@ -217,17 +217,14 @@ func (m Model) openExtensions(kind string) (tea.Model, tea.Cmd) {
 		if kind == "extensions" {
 			var packageRows []pickItem
 			for _, p := range ext.PackageViews() {
-				if p.Configured {
-					continue
-				}
 				packageRows = append(packageRows, pickItem{
-					Title: p.Name + " [" + p.Type + "]", Status: p.State, Detail: "available package · no authority",
+					Title: p.Name + " [" + p.Type + "]", Status: p.State, Detail: "market package · managed lifecycle",
 					Value: extensionValue("package-detail", p.ID),
 					Info:  []pickInfoLine{{Label: "Description", Value: p.Description}, {Label: "Next", Value: p.NextAction}, {Label: "Docs", Value: p.Docs}},
 				})
 			}
 			if len(packageRows) > 0 {
-				rows = append(rows, pickItem{Title: "Available packages · not enabled", Heading: true})
+				rows = append(rows, pickItem{Title: "Plugin market", Heading: true})
 				rows = append(rows, packageRows...)
 			}
 		}
@@ -285,18 +282,6 @@ func (m Model) extensionDetailPage(ref extensions.SourceRef, page string, drill 
 				info = append(info, pickInfoLine{Label: "Helper", Value: value})
 			}
 		}
-		var docxHelper docxHelperInfo
-		hasDocxHelper := false
-		if ref.Kind == "mcp" && ref.ID == "docx" && cfgErr == nil {
-			if helper, ok := m.docxHelperInfo(cfg); ok {
-				docxHelper, hasDocxHelper = helper, true
-				value := helper.ActiveVersion
-				if helper.UpdateAvailable {
-					value += " · " + helper.ExpectedVersion + " available"
-				}
-				info = append(info, pickInfoLine{Label: "Helper", Value: value})
-			}
-		}
 		var rows []pickItem
 		add := func(title, op string) {
 			rows = append(rows, pickItem{Title: title, Value: extensionValue("action", ref.Kind, op, ref.ID), Info: info})
@@ -336,9 +321,6 @@ func (m Model) extensionDetailPage(ref extensions.SourceRef, page string, drill 
 			add("Browse tools", "tools")
 			if hasLarkHelper && larkHelper.UpdateAvailable {
 				rows = append(rows, pickItem{Title: fmt.Sprintf("Update helper %s → %s…", larkHelper.ActiveVersion, larkHelper.ExpectedVersion), Value: extensionValue("lark-helper-update"), Info: info})
-			}
-			if hasDocxHelper && docxHelper.UpdateAvailable {
-				rows = append(rows, pickItem{Title: fmt.Sprintf("Update helper %s → %s…", docxHelper.ActiveVersion, docxHelper.ExpectedVersion), Value: extensionValue("docx-helper-update"), Info: info})
 			}
 			if strings.Contains(s.Type, "legacy") {
 				rows = append(rows, pickItem{Title: fmt.Sprintf("Commands: %d (not directly executed) · events: %s (metadata only)", len(s.Commands), strings.Join(s.Events, ", ")), Heading: true})
@@ -462,15 +444,15 @@ func (m Model) chooseExtension(value string) (tea.Model, tea.Cmd) {
 			}
 			info := []pickInfoLine{{Label: "Package", Value: p.Name}, {Label: "Type", Value: p.Type}, {Label: "Status", Value: p.State}, {Label: "Executable", Value: p.Executable}, {Label: "Description", Value: p.Description}, {Label: "Next", Value: p.NextAction}, {Label: "Docs", Value: p.Docs}, {Label: "Authority", Value: "visibility installs, configures, enables, and executes nothing"}}
 			rows := []pickItem{}
-			if p.ID == "docx" {
-				title, status, value := "Install & enable DOCX…", "downloads and enables", extensionValue("docx-install")
-				if p.Version != "" {
-					title, status = "Configure & enable DOCX…", "writes and enables"
-				}
-				if current, target, ok := m.docxPackageUpdate(); ok {
-					title, status, value = fmt.Sprintf("Update DOCX helper %s → %s…", current, target), "downloads and re-enables", extensionValue("docx-update")
-				}
-				rows = append(rows, pickItem{Title: title, Status: status, Value: value, Info: info})
+			if p.ID == "lark" {
+				rows = append(rows, pickItem{Title: "Configure and install Lark…", Status: "market-managed", Value: extensionValue("market-install", p.ID), Info: info})
+			} else if !p.Configured {
+				rows = append(rows, pickItem{Title: "Install and enable…", Status: "market-managed", Value: extensionValue("market-install", p.ID), Info: info})
+			} else {
+				rows = append(rows, pickItem{Title: "Update and re-enable…", Status: "market-managed", Value: extensionValue("market-update", p.ID), Info: info})
+			}
+			if p.Configured {
+				rows = append(rows, pickItem{Title: "Uninstall completely…", Status: "removes local package, source and state", Value: extensionValue("market-uninstall", p.ID), Info: info})
 			}
 			rows = append(rows, pickItem{Title: "Back", Value: extensionValue("back"), Info: info})
 			m.menu.openPickerDrill(rows, "", "extensions")
@@ -529,10 +511,12 @@ func (m Model) chooseExtension(value string) (tea.Model, tea.Cmd) {
 		m.extensionPreview = ""
 		m.relayout()
 		return m, nil
-	case "docx-install":
-		return m.beginDocxInstall()
-	case "docx-update":
-		return m.beginDocxUpdate()
+	case "market-install", "market-update", "market-uninstall":
+		if len(v) != 2 {
+			return m, nil
+		}
+		action := map[string]string{"market-install": "install", "market-update": "update", "market-uninstall": "uninstall"}[v[0]]
+		return m.beginMarketOperation(v[1], action)
 	case "action":
 		if len(v) >= 4 {
 			if v[1] == "mcp" && v[3] == "lark" && (v[2] == "setup" || v[2] == "connect") {

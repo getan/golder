@@ -14,7 +14,7 @@ func TestLarkPackageIsVisibleWithoutGrantingASource(t *testing.T) {
 	}
 	defer m.Close()
 	packages := m.PackageViews()
-	if len(packages) != 2 || packageByID(packages, "docx") == nil || packageByID(packages, "docx").Configured || len(m.List()) != 0 {
+	if len(packages) < 2 || packageByID(packages, "docx") == nil || packageByID(packages, "docx").Configured || len(m.List()) != 0 {
 		t.Fatalf("package discovery created or hid a source: packages=%+v sources=%+v", packages, m.List())
 	}
 	if lark := packageByID(packages, "lark"); lark == nil || lark.Configured {
@@ -33,7 +33,7 @@ func TestLarkPackageIsVisibleWithoutGrantingASource(t *testing.T) {
 	}
 	defer configured.Close()
 	packages = configured.PackageViews()
-	if len(packages) != 2 || packageByID(packages, "lark") == nil || !packageByID(packages, "lark").Configured || packageByID(packages, "lark").Source.ID != "lark" {
+	if len(packages) < 2 || packageByID(packages, "lark") == nil || !packageByID(packages, "lark").Configured || packageByID(packages, "lark").Source.ID != "lark" {
 		t.Fatalf("configured package state = %+v", packages)
 	}
 }

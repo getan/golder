@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	docxversion "github.com/getan/golder/extension/plugins/docx/version"
-	larkversion "github.com/getan/golder/extension/plugins/lark/version"
 	setupevent "github.com/getan/golder/extension/setup"
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/provider"
@@ -213,7 +211,7 @@ func (c *Controller) DocxExtensionSettings() (DocxExtensionSettings, error) {
 		ExtensionPackageView: ExtensionPackageView{
 			ID: "docx", Name: "DOCX",
 			Description: "Read, create and edit Word .docx files with headings, tables and images.",
-			State:       "not installed", BundledVersion: docxversion.Version,
+			State:       "not installed", BundledVersion: extensions.DocxHelperVersion(),
 		},
 		HostVersion: strings.TrimPrefix(strings.TrimSpace(desktopVersion), "v"),
 	}
@@ -240,7 +238,7 @@ func (c *Controller) DocxExtensionSettings() (DocxExtensionSettings, error) {
 			view.Version = view.ActiveVersion
 		}
 	}
-	if view.Installed && view.InstalledVersion != docxversion.Version {
+	if view.Installed && view.InstalledVersion != extensions.DocxHelperVersion() {
 		view.UpdateAvailable = true
 	}
 	if view.Configured && view.ActiveManaged && view.InstalledVersion != "" && view.ActiveVersion != view.InstalledVersion {
@@ -316,6 +314,54 @@ func (c *Controller) ExtensionSources() []ExtensionSourceView {
 		})
 	}
 	return out
+}
+
+// MarketPackages returns the unified extras catalog and its live source state.
+// Listing is data-only; it never downloads or starts a plugin.
+func (c *Controller) MarketPackages() ([]extensions.PackageView, error) {
+	c.mu.Lock()
+	manager := c.opt.Extensions
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	if manager == nil {
+		return nil, errors.New("extension manager unavailable")
+	}
+	manager.RefreshLiveState()
+	return manager.PackageViews(), nil
+}
+
+// InstallMarketPackage performs the generic user-initiated install-and-enable
+// transaction. Lark's typed configuration wizard remains the UI adapter for
+// the same market package and calls the same manager primitives underneath.
+func (c *Controller) InstallMarketPackage(ctx context.Context, id string) error {
+	manager, release, err := c.beginMCPMutation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	market, err := extensions.NewMarketService(manager)
+	if err != nil {
+		return err
+	}
+	return market.InstallAndEnable(ctx, id, extensions.MarketInstallOptions{}, nil)
+}
+
+// UninstallMarketPackage removes the managed source, package, skills and
+// source-scoped local state for one market plugin.
+func (c *Controller) UninstallMarketPackage(ctx context.Context, id string) error {
+	manager, release, err := c.beginMCPMutation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	market, err := extensions.NewMarketService(manager)
+	if err != nil {
+		return err
+	}
+	return market.Uninstall(ctx, id, extensions.MarketUninstallOptions{}, nil)
 }
 
 func capabilityBool(values map[string]any, key string) bool {
@@ -430,7 +476,14 @@ func (c *Controller) ConfigureLark(ctx context.Context, edit LarkExtensionEdit) 
 	defer release()
 	pkg, ok := extensions.InstalledManagedPackage("lark")
 	if !ok {
-		return errors.New("install the managed golder-lark package first")
+		version := "dev"
+		c.mu.Lock()
+		version = c.opt.Version
+		c.mu.Unlock()
+		pkg, err = extensions.InstallLarkRelease(ctx, version)
+		if err != nil {
+			return fmt.Errorf("install the managed golder-lark package: %w", err)
+		}
 	}
 	credentialName := strings.TrimSpace(edit.CredentialName)
 	value := strings.TrimSpace(edit.NewAppSecret)
@@ -716,7 +769,7 @@ func managedExtensionVersion(version string) string {
 	if version == "" || version == "unknown" || version == "dev" {
 		return "dev"
 	}
-	return larkversion.Version
+	return extensions.LarkHelperVersion()
 }
 
 func (c *Controller) requireMatchingLarkHelper() error {

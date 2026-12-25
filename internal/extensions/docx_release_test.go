@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	docxversion "github.com/getan/golder/extension/plugins/docx/version"
 )
 
 func testDocxArchive(t *testing.T, binary string) []byte {
@@ -42,7 +40,7 @@ func TestDocxReleaseAssetName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "golder-docx_1.5.160_helper" + docxversion.Version + "_windows_amd64.tar.gz"
+	want := "golder-docx_" + DocxMarketVersion + "_windows_amd64.tar.gz"
 	if release.Archive != want || release.Binary != "golder-docx.exe" {
 		t.Fatalf("release = %+v, want archive %s and binary .exe", release, want)
 	}
@@ -94,7 +92,7 @@ func TestDocxReleaseFallsBackToMirrorsAndReportsProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mirror fallback failed: %v", err)
 	}
-	if pkg.ID != "docx" || pkg.Version != docxversion.Version {
+	if pkg.ID != "docx" || pkg.Version != DocxMarketVersion {
 		t.Fatalf("installed package = %+v", pkg)
 	}
 	if !sawDownload || !sawTotal {
