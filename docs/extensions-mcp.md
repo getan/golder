@@ -166,7 +166,8 @@ test / connect 才会启动第三方代码、握手和发现能力，必须已�
 ### 6. MCP 只消费协商支持的能力
 
 使用 `github.com/modelcontextprotocol/go-sdk`，锁定版本。支持 tools、prompts、
-resources、progress、取消、目录变更；不声明 sampling、elicitation 或自动 OAuth。
+resources、progress、取消、目录变更；声明 elicitation 仅用于确认型弹窗（表单字段与
+URL 模式不支持，返回 `cancel`），不声明 sampling，不做自动 OAuth。
 未知协议版本拒绝，不猜测降级。Roots 不是沙箱，不自动公开 home。
 server instructions 不自动注入系统提示。annotations 只作提示，不作为自动批准。
 输出保留 text、image、structuredContent，其他媒体/二进制为有界占位。
@@ -265,7 +266,8 @@ Skills 的目录、frontmatter、按需读取和 `/skill-name` 行为保持兼�
 | Legacy events | 有界、best-effort 元信息事件；不投递正文、参数和结果内容 |
 | Legacy dynamic commands | 只显示声明；不直接执行，避免旧 slash 回调绕过 gate |
 | Agent SDK | `agent.WithExtensions()` 显式 opt-in，默认不继承机器上的外部来源 |
-| 项目声明、自动 OAuth、sampling / elicitation、MCP server | 本轮不提供 |
+| MCP elicitation（确认型） | `internal/extensions` 客户端 handler → TUI 扩展确认弹窗，走 MRTR（`InputRequests`/`RequestState`）；只回传 accept/decline/cancel，不授予沙箱或工具权限 |
+| 项目声明、自动 OAuth、sampling、elicitation 表单/URL 模式、MCP server | 本轮不提供 |
 
 旧的 `internal/plugin.Manager` 会在启动时直接运行插件目录，并另建一套工具、slash
 command 和事件接线；`SetupEnv` 已不再构造它。实现现统一由 `internal/extensions.Manager`

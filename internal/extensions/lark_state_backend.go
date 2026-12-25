@@ -87,12 +87,12 @@ type callScopedStateBackend struct {
 	concurrentCLI func() bool // host-only eligibility; not an environment/model flag
 }
 
-func newCallScopedStateBackend(life context.Context, c SourceConfig, cwd string, logs *logBuffer, dirty func(), check func() error) *callScopedStateBackend {
+func newCallScopedStateBackend(life context.Context, c SourceConfig, label, cwd string, logs *logBuffer, dirty func(), check func() error) *callScopedStateBackend {
 	life, cancel := context.WithCancel(life)
 	return &callScopedStateBackend{life: life, cancel: cancel, cfg: c, check: check,
 		concurrentCLI: func() bool { return isLarkStateHelper(c) && verifiedConcurrentLarkCLI(c) },
 		open: func(ctx, childLife context.Context) (backend, error) {
-			return openBackend(ctx, childLife, c, cwd, logs, dirty, nil)
+			return openBackend(ctx, childLife, c, label, cwd, logs, dirty, nil)
 		}}
 }
 

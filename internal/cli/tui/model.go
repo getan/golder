@@ -1344,6 +1344,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, m.pumpNext()
 
+	case elicitRequestMsg:
+		// An extension asked the person a question through MCP elicitation while
+		// its tool call is blocked. Same modal contract as the approval and
+		// choice cards: one dialog at a time, the rest wait in the queue.
+		if m.approval.active {
+			m.approvalQueue = append(m.approvalQueue, msg)
+			return m, m.pumpNext()
+		}
+		m.openElicit(msg.req, msg.reply)
+		m.relayout()
+		return m, m.pumpNext()
+
 	case modelsFetchedMsg:
 		return m.applyModelsFetched(msg)
 

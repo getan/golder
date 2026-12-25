@@ -78,6 +78,13 @@ type GatesOpts struct {
 	// result. Nil means no interactive user is available in this run (headless,
 	// a sub-agent) and the tool tells the model so instead of blocking.
 	AskUser func(ctx context.Context, req agenttool.AskUserRequest) (agenttool.AskUserAnswer, error)
+	// Elicitation is the driver's interactive extension-question channel: an
+	// extension's MCP elicitation/create request blocks on it until the person
+	// answers. Nil means no interactive user is available in this run
+	// (headless, a sub-agent) and extensions fall back to their own
+	// confirmation flow. An answer is only UI input for that request; it does
+	// not grant sandbox, operator or policy authority.
+	Elicitation agentcore.ElicitationFunc
 	// OnPrompt, when set, is told the question just before a prompt is put to
 	// the person and returns the function to call once it is answered. It is
 	// how a session reports "this pane is waiting for a human" to the terminal
@@ -186,6 +193,7 @@ func (g *Gates) InstallWith(cfg *runtime.RunConfig, seam agentcore.BeforeToolCal
 		}
 	}
 	tec.GateChain = child
+	tec.Elicitation = g.opts.Elicitation
 }
 
 // Chain returns the interactive gate chain on its own, for a driver that wraps

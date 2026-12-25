@@ -23,6 +23,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/diagtrace"
 	"github.com/getan/golder/internal/judge"
@@ -255,6 +256,11 @@ func failClosedPrompt(msg tea.Msg) {
 	case choiceRequestMsg:
 		select {
 		case msg.reply <- agenttool.AskUserAnswer{Index: -1}:
+		default:
+		}
+	case elicitRequestMsg:
+		select {
+		case msg.reply <- agentcore.ElicitationAnswer{Action: "cancel"}:
 		default:
 		}
 	}

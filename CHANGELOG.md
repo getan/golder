@@ -174,6 +174,12 @@ interactive REPL/TUI.
   `GOLDER_STREAM_CONTENT_STALL_TIMEOUT` tune the three windows.
 
 ### Extensions
+- Add MCP elicitation for extension confirmations: the MCP client answers
+  `elicitation/create` through a Golder TUI confirmation dialog (Approve /
+  Decline / Cancel) using multi-round-trip requests. The answer goes back only
+  to the extension and grants no host permissions; confirmation-only forms are
+  rendered, while form fields and URL mode answer `cancel`. Headless and
+  non-interactive runs also answer `cancel` so extensions keep their fallback.
 - Add `docx_render` for table-based business reports: it clones the prototype
   step row, replaces policy/title/step text, inserts and dedupes images with
   unique relationships, and preserves the template's table widths and run

@@ -196,7 +196,8 @@ commands 本阶段只展示，不直接执行；可以把需要的操作暴露�
 - HTTP 仅 HTTPS 或回环 HTTP，不跟随重定向；凭证通过环境或 `${credential:name}` 引用。
 - 无效 Schema 单工具隔离，外部 Schema 不允许远程取定义；不做 permissive 回退。
 - 不重放失败调用。连接中断/超时可能发生在远端写入之后，必须先核实结果。
-- 当前不加载项目声明，不自动 OAuth，不支持 sampling/elicitation，也不做 MCP server。
+- 当前不加载项目声明，不自动 OAuth，不支持 sampling（elicitation 仅支持确认型弹窗，
+  不含表单字段或 URL 模式），也不做 MCP server。
 - 子 Agent 暂不自动继承外部来源，以免扩大父会话权限。
 
 完整设计与取舍见 [extensions-mcp.md](extensions-mcp.md)。

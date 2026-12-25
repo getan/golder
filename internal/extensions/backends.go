@@ -14,13 +14,14 @@ import (
 	"time"
 
 	"github.com/getan/golder/extension"
+	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/jsonrpc"
 	"github.com/getan/golder/internal/pluginwire"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func openBackend(ctx, life context.Context, c SourceConfig, cwd string, logs *logBuffer, dirty func(), oauth auth.OAuthHandler) (backend, error) {
+func openBackend(ctx, life context.Context, c SourceConfig, label, cwd string, logs *logBuffer, dirty func(), oauth auth.OAuthHandler) (backend, error) {
 	if c.Runtime == "cli" {
 		mf, e := loadManifest(expandPath(c.Manifest))
 		return &cliBackend{mf: mf, cfg: c, cwd: cwd, logs: logs}, e
@@ -49,9 +50,10 @@ func openBackend(ctx, life context.Context, c SourceConfig, cwd string, logs *lo
 		}
 		return &rpcBackend{client: client, manifest: manifest, cleanup: cleanup}, nil
 	}
-	b := &mcpBackend{progress: map[string]func(extension.Progress){}}
+	b := &mcpBackend{progress: map[string]func(extension.Progress){}, label: label}
 	client := mcp.NewClient(&mcp.Implementation{Name: "golder", Version: "1"}, &mcp.ClientOptions{
 		Capabilities:               &mcp.ClientCapabilities{},
+		ElicitationHandler:         b.elicit,
 		ToolListChangedHandler:     func(context.Context, *mcp.ToolListChangedRequest) { dirty() },
 		PromptListChangedHandler:   func(context.Context, *mcp.PromptListChangedRequest) { dirty() },
 		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) { dirty() },
@@ -241,6 +243,10 @@ type mcpBackend struct {
 	waitErr    error // read only after wait is closed
 	mu         sync.Mutex
 	progress   map[string]func(extension.Progress)
+	label      string // host label of the source, e.g. "mcp:x"
+	elicitFn   agentcore.ElicitationFunc
+	elicitCtx  context.Context
+	elicitTool string
 }
 
 func (b *mcpBackend) Catalog(ctx context.Context) (Catalog, error) {
@@ -323,6 +329,20 @@ func (b *mcpBackend) Catalog(ctx context.Context) (Catalog, error) {
 	return cat, nil
 }
 func (b *mcpBackend) Call(ctx context.Context, c extension.Call, report func(extension.Progress)) (extension.Result, error) {
+	// The MCP client invokes ElicitationHandler on its receive path, not with
+	// this call's context, so bind the host's interactive callback for the
+	// duration of the call. Extension tools execute sequentially per source, so
+	// one in-flight call owns this slot.
+	if fn := agentcore.ElicitationFromContext(ctx); fn != nil {
+		b.mu.Lock()
+		b.elicitFn, b.elicitCtx, b.elicitTool = fn, ctx, c.Tool
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			b.elicitFn, b.elicitCtx, b.elicitTool = nil, nil, ""
+			b.mu.Unlock()
+		}()
+	}
 	b.mu.Lock()
 	b.progress[c.ID] = report
 	b.mu.Unlock()
@@ -384,6 +404,80 @@ func (b *mcpBackend) Call(ctx context.Context, c extension.Call, report func(ext
 	}
 	return out, nil
 }
+
+// elicit bridges an MCP elicitation/create request from an extension to the
+// person at the host's interactive UI while the calling tool is in flight. It
+// only relays the answer back to the extension: it grants no sandbox, operator
+// or policy authority.
+func (b *mcpBackend) elicit(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	if req == nil || req.Params == nil {
+		return nil, errors.New("invalid elicitation request")
+	}
+	b.mu.Lock()
+	fn, callCtx, tool := b.elicitFn, b.elicitCtx, b.elicitTool
+	b.mu.Unlock()
+	if fn == nil {
+		// No interactive UI in this run (headless, a sub-agent, or outside a
+		// tool call): answer "cancel" so the extension treats it as not
+		// approved and keeps its own fallback flow instead of failing with an
+		// RPC error.
+		return &mcp.ElicitResult{Action: "cancel"}, nil
+	}
+	if callCtx != nil {
+		ctx = callCtx
+	}
+	p := req.Params
+	mode := p.Mode
+	if mode == "" {
+		mode = "form"
+	}
+	if mode != "form" || elicitSchemaHasFields(p.RequestedSchema) {
+		// The TUI renders confirmation prompts only. Refuse with "cancel"
+		// instead of an error so the extension's handler runs again and keeps
+		// its own fallback flow.
+		return &mcp.ElicitResult{Action: "cancel"}, nil
+	}
+	var raw json.RawMessage
+	if p.RequestedSchema != nil {
+		if encoded, err := json.Marshal(p.RequestedSchema); err == nil {
+			raw = encoded
+		}
+	}
+	ans, err := fn(ctx, agentcore.ElicitationRequest{
+		Source: b.label, Tool: tool, Message: p.Message, Mode: mode, URL: p.URL, RequestedSchema: raw,
+	})
+	if err != nil {
+		return nil, err
+	}
+	action := ans.Action
+	switch action {
+	case "accept", "decline", "cancel":
+	default:
+		action = "cancel"
+	}
+	return &mcp.ElicitResult{Action: action, Content: ans.Content}, nil
+}
+
+// elicitSchemaHasFields reports whether a form schema asks for structured
+// input. The TUI renders confirmations only; a schema with properties is
+// refused so the extension keeps its own fallback flow.
+func elicitSchemaHasFields(schema any) bool {
+	if schema == nil {
+		return false
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return true
+	}
+	var shape struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if json.Unmarshal(raw, &shape) != nil {
+		return true
+	}
+	return len(shape.Properties) > 0
+}
+
 func (b *mcpBackend) GetPrompt(ctx context.Context, name string, args map[string]string) (string, error) {
 	r, e := b.session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
 	if e != nil {

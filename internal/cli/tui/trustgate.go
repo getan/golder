@@ -36,6 +36,9 @@ func (s *runSession) sessionGates(rs *remoteSession) *run.Gates {
 		// The ask_user card: the model asks, the card blocks the call until the
 		// user picks an option, and the pick becomes the tool result.
 		AskUser: s.askUser,
+		// An extension's MCP elicitation/create question: the extension blocks
+		// until the person answers this confirmation card.
+		Elicitation: s.elicit,
 		// Every prompt the gates put to the person passes through this, so the
 		// multiplexer around the pane can say the pane is waiting for a human —
 		// and say it is not, the moment the answer lands. A nil session (no

@@ -361,6 +361,9 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 			tec.AfterToolCall = chain.AfterToolCall
 		}
 		tec.GateChain = chain
+		if fn := agentcore.ElicitationFromContext(ctx); fn != nil {
+			tec.Elicitation = fn
+		}
 		if chain.OnChildStop != nil {
 			// The SubagentStop hook family rides the loop's natural-end seam,
 			// chained onto whatever this factory installed (an earlier blocking

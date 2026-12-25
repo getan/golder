@@ -40,7 +40,7 @@ func (f *leasedLarkFixture) Close() error {
 func callScopedStateTestBackendFor(t *testing.T, command string, open func(context.Context, context.Context) (backend, error)) *callScopedStateBackend {
 	t.Helper()
 	cfg := SourceConfig{Transport: "stdio", StateDir: true, Command: command, stateHome: sourceHome(SourceRef{Kind: "mcp", ID: filepath.Base(command)})}
-	b := newCallScopedStateBackend(context.Background(), cfg, t.TempDir(), &logBuffer{}, func() {}, func() error { return nil })
+	b := newCallScopedStateBackend(context.Background(), cfg, "", t.TempDir(), &logBuffer{}, func() {}, func() error { return nil })
 	b.open = open
 	t.Cleanup(func() { _ = b.Close() })
 	return b

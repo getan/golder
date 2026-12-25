@@ -484,7 +484,7 @@ func (m *Manager) connectLockedWithOAuth(ctx context.Context, s *source, oauth a
 	defer stop()
 	var b backend
 	if callScopedState(s.cfg) {
-		b = newCallScopedStateBackend(life, s.cfg, m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, func() error {
+		b = newCallScopedStateBackend(life, s.cfg, s.ref.String(), m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, func() error {
 			if err := life.Err(); err != nil {
 				return err
 			}
@@ -504,7 +504,7 @@ func (m *Manager) connectLockedWithOAuth(ctx context.Context, s *source, oauth a
 			return nil
 		})
 	} else {
-		b, e = openBackend(initCtx, life, s.cfg, m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, oauth)
+		b, e = openBackend(initCtx, life, s.cfg, s.ref.String(), m.opts.Cwd, &s.logs, func() { s.dirty.Store(true) }, oauth)
 	}
 	if e != nil {
 		cancel()

@@ -56,6 +56,11 @@ type ToolExecutorConfig struct {
 	// assembled gates (run.Gates.Install), so the interactive chain and the
 	// inherited chain cannot drift apart.
 	GateChain *agentcore.ToolGateChain
+	// Elicitation presents an extension's MCP elicitation/create question to
+	// the interactive driver while its tool call is in flight. Nil means this
+	// run has no interactive user (headless, a sub-agent) and extensions fall
+	// back to their own confirmation flow.
+	Elicitation agentcore.ElicitationFunc
 	// MaxResultBytes overrides the executor-layer per-result text budget. Zero
 	// (the default) uses toolResultMaxBytes; a negative value disables the
 	// budget entirely.
@@ -153,6 +158,9 @@ func prepareToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 	// driver - means every dispatch inherits, including nested ones.
 	if cfg.GateChain != nil {
 		execCtx = agentcore.WithToolGates(execCtx, cfg.GateChain)
+	}
+	if cfg.Elicitation != nil {
+		execCtx = agentcore.WithElicitation(execCtx, cfg.Elicitation)
 	}
 
 	// Registry lookup.

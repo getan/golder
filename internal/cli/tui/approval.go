@@ -108,6 +108,9 @@ type approvalDialog struct {
 	// choice is non-nil for an ask_user card: the waiting tool call reads the
 	// picked option from its channel (see choice.go).
 	choice *choiceState
+	// elicit is non-nil for an extension elicitation dialog: the waiting MCP
+	// request reads the action from its channel (see elicit.go).
+	elicit *elicitState
 	// choiceLabels are the option labels without their descriptions, so the
 	// answer echoes the label the model offered rather than the rendered row.
 	choiceLabels []string
@@ -216,6 +219,11 @@ func (m *Model) answerApproval(value string) {
 	d := m.approval
 	if d.kind == "choice" {
 		m.answerChoice(d, value)
+		return
+	}
+	if d.kind == "elicit" {
+		m.approval = approvalDialog{}
+		m.deliverElicit(d, elicitAnswerFor(value))
 		return
 	}
 	if d.consent {
@@ -370,6 +378,8 @@ func (m *Model) openNextQueuedApproval() {
 			m.approval.remoteCallID = msg.toolCallID
 		case choiceRequestMsg:
 			m.openChoice(msg.req, msg.reply)
+		case elicitRequestMsg:
+			m.openElicit(msg.req, msg.reply)
 		}
 		return
 	}
@@ -448,6 +458,8 @@ func (m *Model) approvalKey(key, text string) bool {
 			// Cancel: untrusted for this session, nothing persisted. An empty
 			// value is decideTrust's "no answer" case.
 			m.answerApproval("")
+		} else if m.approval.kind == "elicit" {
+			m.answerApproval("cancel")
 		} else {
 			m.answerApproval(approveDeny)
 		}
