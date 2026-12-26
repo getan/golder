@@ -280,9 +280,29 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 		// to every grader and capability collector. This is local config reading,
 		// never a network operation; opaque/failed resolution remains contained.
 		ctx = withExecutionFacts(ctx, resolveExecutionFacts(ctx, call, opts.Cwd))
-		escalationRetry := mode == permissions.Auto && !opts.Enforce && opts.Escalation != nil &&
+		escalationRequest := mode == permissions.Auto &&
 			strings.EqualFold(call.Name, "bash") && escalationRequested(call.Arguments)
+		escalationRetry := escalationRequest && !opts.Enforce && opts.Escalation != nil
 		var escalationFingerprintValue, escalationEvidence, escalationUser string
+		var escalationAttempt priorBashAttempt
+		if escalationRequest {
+			escalationAttempt = latestPriorBashAttempt(call.Name, call.Arguments, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx))
+			if escalationAttempt.Unknown {
+				v := Verdict{Level: Deny, Source: "execution-history", Reasons: []string{"a matching prior command is still running or its outcome is unknown"}}
+				notify(noteFor(call, v, NoteDenied, lang))
+				return blockCall(call, v, "the prior matching command has no known completed outcome; inspect its session and effects before requesting another execution")
+			}
+			if escalationAttempt.OutsideFailed {
+				v := Verdict{Level: Deny, Source: "execution-history", Reasons: []string{"the prior matching outside-sandbox command already failed"}}
+				notify(noteFor(call, v, NoteDenied, lang))
+				return blockCall(call, v, "the matching command already failed outside the sandbox in this turn; stop and report the result rather than replay it")
+			}
+			if escalationAttempt.Found && duplicateEscalationInBatch(call, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx)) {
+				v := Verdict{Level: Deny, Source: "execution-history", Reasons: []string{"the same sandbox retry is already present in this tool batch"}}
+				notify(noteFor(call, v, NoteDenied, lang))
+				return blockCall(call, v, "duplicate sandbox retry in the same tool batch; this copy was not run")
+			}
+		}
 		if escalationRetry {
 			msgs := agentcore.MessageSnapshotFromContext(ctx)
 			escalationFingerprintValue = escalationFingerprint(call.Name, call.Arguments, opts.Cwd)
@@ -297,10 +317,13 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 				case state.Denials >= escalationDenyLimit:
 					return blockedRepeatedEscalation(ctx, opts, call, state, lang, notify)
 				}
+				if state.Denials > 0 && observedEscalationFailure(escalationAttempt) {
+					ctx = withEscalationReReview(ctx)
+				}
 			}
 		}
 		if mode == permissions.Auto && !call.RequireOperatorConfirmation && !call.RequirePolicyApproval &&
-			canContainCall(ctx, opts, call) && !executionRequiresUnconfined(ctx) && !priorSandboxFailure(ctx) &&
+			canContainCall(ctx, opts, call) && !executionRequiresUnconfined(ctx) && !priorSandboxFailure(ctx) && !escalationAttempt.Found &&
 			containedProjectSearch(call, opts.Cwd) && len(boundaryNeeds(call, opts, mode, lang)) == 0 {
 			v := Verdict{Level: Contain, Source: LocalSource, Risk: "low", Lang: lang,
 				Reasons: []string{localized(lang, "项目内只读搜索无需沙箱豁免；本次仍在沙箱内运行", "project-local read-only search does not need an escape; running in the sandbox")}}
@@ -322,15 +345,35 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 		if escalationRetry && !v.Failed {
 			switch v.Level {
 			case Contain, Deny:
-				failureOutput := ""
-				if attempt := latestPriorBashAttempt(call.Name, call.Arguments, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx)); attempt.Found {
-					failureOutput = attempt.Output
-				}
 				security := securityEscalation(v)
-				state := opts.Escalation.RecordDenial(escalationFingerprintValue, escalationEvidence, escalationUser, v.Level, v.Source, firstReason(v), failureOutput, security)
+				state := opts.Escalation.RecordDenial(escalationFingerprintValue, escalationEvidence, escalationUser, v.Level, v.Source, firstReason(v), escalationAttempt.Output, security)
 				if security {
 					if dec := repeatedEscalationDecision(ctx, opts, call, state, lang, notify); dec != nil {
 						return dec
+					}
+				} else if state.Denials >= escalationDenyLimit {
+					return blockedRepeatedEscalation(ctx, opts, call, state, lang, notify)
+				} else if v.Level == Contain && state.Denials == 1 && canReReviewEscalation(escalationAttempt) {
+					// Review the same bounded request once more before execution. The
+					// memo makes the first decision and the observed failure available
+					// to the reviewer; it never grants the escape itself.
+					v = classifyForGate(withEscalationReReview(ctx), opts.Classifier, call)
+					grade = v
+					if !v.Failed {
+						switch v.Level {
+						case Allow, Confirm:
+							opts.Escalation.RecordApproval(escalationFingerprintValue)
+						case Contain, Deny:
+							security = securityEscalation(v)
+							state = opts.Escalation.RecordDenial(escalationFingerprintValue, escalationEvidence, escalationUser, v.Level, v.Source, firstReason(v), escalationAttempt.Output, security)
+							if security {
+								if dec := repeatedEscalationDecision(ctx, opts, call, state, lang, notify); dec != nil {
+									return dec
+								}
+							} else {
+								return blockedRepeatedEscalation(ctx, opts, call, state, lang, notify)
+							}
+						}
 					}
 				}
 			case Allow, Confirm:
@@ -659,15 +702,14 @@ func autoDecision(ctx context.Context, opts ConsentOpts, call agentcore.AgentToo
 		return &agentcore.BeforeToolCallDecision{Network: v.Network && NetworkRequired(ctx, call.Name, call.Arguments)}
 	}
 	if v.Level == Contain {
-		if priorPushRetryEvidence(call.Name, call.Arguments, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx)) != "" {
-			// This is already the requested outside retry of a failed contained
-			// push. A contain verdict refuses that escape; re-running the same
-			// command in the same envelope would spend a second network action
-			// without granting what was requested.
+		if strings.EqualFold(call.Name, "bash") && escalationRequested(call.Arguments) &&
+			latestPriorBashAttempt(call.Name, call.Arguments, opts.Cwd, agentcore.MessageSnapshotFromContext(ctx)).Found {
+			// A contained retry would repeat an already failed command without
+			// granting the requested escape, regardless of the command type.
 			n := noteFor(call, v, NoteDenied, lang)
 			n.Needs = needs
 			notify(n)
-			return blockCall(call, v, "the outside-sandbox retry was not authorized; the push was not run again. Stop or ask the user to switch /permissions to ask")
+			return blockCall(call, v, "the outside-sandbox retry was not authorized; the prior command was not run again. Inspect its outcome and report the limitation")
 		}
 		if len(needs) > 0 {
 			rationale := localized(lang, "评审要求收容，但调用需要额外能力", "review required containment, but the call needs extra capabilities")

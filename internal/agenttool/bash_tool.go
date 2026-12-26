@@ -407,20 +407,19 @@ const sandboxFalseNegativeNote = " Note: sandbox-denied file checks are false ne
 // denial. It tells the model exactly what the situation is and how to proceed,
 // mirroring codex's guidance to retry with escalation when the sandbox (not the
 // command) is the blocker.
-const sandboxEscalationHint = "\n[sandboxed: this failure looks like sandbox policy (writes are confined to the project and TMPDIR; the network is off). If the command is legitimate and needs access the sandbox denies, retry it once with sandbox_permissions=\"require_escalated\" and a short justification — that asks for a one-call escape, which the reviewer decides under auto and the user under ask. Prefer a path-scoped boundary grant when the denial names a path. Do not repeat the same escalation without new evidence; if it is not granted, the command runs sandboxed again.]" + sandboxFalseNegativeNote
+const sandboxEscalationHint = "\n[sandboxed: this failure looks like sandbox policy; writes are confined to the project and TMPDIR, and network access is decided separately. If the command is legitimate and needs access the sandbox denies, request one reviewed retry with sandbox_permissions=\"require_escalated\" and a short justification. The reviewer decides under auto and the user under ask. Prefer a path-scoped grant when appropriate; never replay unknown effects. The gate may reconsider a bounded request before execution; if it blocks the request or an outside-sandbox run fails, stop.]" + sandboxFalseNegativeNote
 
-// sandboxEscalationDeniedHint is the loop-breaker: the command already carried
-// sandbox_permissions=require_escalated and still ran sandboxed, so the request
-// was not granted (the user denied it, nobody could approve it, or the reviewer
-// kept the call contained). Telling the model to retry again would loop
-// forever, so this hint names the dead end and points at the way out.
-const sandboxEscalationDeniedHint = "\n[sandboxed: sandbox_permissions=\"require_escalated\" was not granted (the reviewer declined it, the user declined it, or there was nobody to ask), so this command ran inside the sandbox again. The request stops after its automatic second review — stop and tell the user what access the task needs, prefer a path-scoped boundary grant, or finish with a sandbox-compatible approach.]" + sandboxFalseNegativeNote
+// Do not guess how many reviews the gate performed or who decided. A failed
+// contained call can supply new evidence, but never authorizes its own retry.
+const sandboxEscalationDeniedHint = "\n[sandboxed: sandbox_permissions=\"require_escalated\" was not granted, so this command ran inside the sandbox. Check the authorization result and execution state. Never replay unknown or partial effects, repeat a user-declined request, or assume an escape was authorized.]" + sandboxFalseNegativeNote
 
 // sandboxEscalationAutoNote is appended to the denied hint when the run is in
-// auto mode. Review is the only decider there, so the model is pointed at the
-// one step that actually changes the answer instead of being left to retry an
-// escape no human will be shown.
-const sandboxEscalationAutoNote = " This run is in auto mode, where the reviewer alone answers escapes: an identical retry gets one automatic second review with the prior failure evidence, which may grant the one outside-sandbox retry; only a security-flagged refusal goes to the user to choose a path grant or one outside-sandbox run. Prefer the smaller fixes — (1) if the blocked access is a read, ask the user to re-admit that path inside the sandbox (`/boundary readable add <path>`, or GOLDER_SANDBOX_READABLE for the next run); (2) to write a directory, ask them to grant it with `/boundary writable add <dir>` or switch /permissions to ask, where the dialog's w/s rows grant the path and keep the call contained."
+// auto mode. The gate bounds reviews and may reconsider one exact request with
+// observed failure evidence; the tool must not invent a grant or a review count.
+const sandboxEscalationAutoNote = " In auto mode, an exact safe-to-repeat request may receive one further automatic review with its observed failure evidence; the gate enforces the review limit and the reviewer still decides. If the request is blocked or the outside-sandbox run fails, stop. Prefer a scoped path grant when it resolves the actual denial."
+
+// An enforced or inspect-only sandbox has no one-call escape to re-review.
+const sandboxEnforcedHint = "\n[sandboxed: outside-sandbox execution was not granted; enforced or inspect-only containment does not permit a one-call escape. Report the limitation or use an approach that remains inside the sandbox.]"
 
 // gitPushFailureHint is based only on the parsed command and exit status, never
 // on Git's localized/platform-specific stderr. One outside retry is requested
@@ -428,9 +427,9 @@ const sandboxEscalationAutoNote = " This run is in auto mode, where the reviewer
 // no remote refs changed: a multi-ref push can partially succeed and still fail.
 const gitPushFailureHint = "\n[git push: this push exited non-zero inside the sandbox. Do not inspect the error wording to decide whether to escalate. For another repository, rewrite `cd <repo> && git push ...` as one literal `git -C <repo> push ...` so the gate can resolve the effective remote, then retry exactly once with network=\"on\" and sandbox_permissions=\"require_escalated\" plus a short justification. The reviewer decides under auto and the user under ask. Do not assume that no remote refs changed merely from the non-zero exit. If the escape is not granted or the outside-sandbox retry also fails, stop and report the failure.]"
 
-// gitPushEscalationDeniedHint is the loop breaker after that one retry was
-// requested but the gate kept the push contained.
-const gitPushEscalationDeniedHint = "\n[git push: this push asked to run outside the sandbox, but the request was not granted and the contained push exited non-zero. Do not retry the same escalation. Ask the user to switch /permissions to ask if they want to authorize the one-call escape, or report the push failure.]"
+// A contained push can provide evidence for the bounded approval flow. It
+// cannot prove that no remote refs changed and must not be blindly replayed.
+const gitPushEscalationDeniedHint = "\n[git push: the outside-sandbox request was not granted and the contained push exited non-zero. Remote refs may have changed; inspect the outcome before any further execution. In auto, a matching safe-to-repeat request may receive one bounded re-review with the failure evidence, but no outside execution is authorized unless the gate grants it. Stop if the gate blocks the request or an outside-sandbox run fails.]"
 
 // looksRGMissing reports whether a failed command's output says ripgrep is not
 // installed. Only the failure path consults it.
@@ -509,10 +508,10 @@ func ptyUnavailableHint(sandboxed, requested, enforced bool) string {
 	switch {
 	case !sandboxed:
 		return "\n[pty: a pseudo-terminal could not be allocated without a command sandbox wrapper. An outer sandbox, host restriction or PTY exhaustion may still be responsible; stop and report the failure.]"
-	case requested:
-		return "\n[pty: the requested outside-sandbox execution was not granted; the command remained sandboxed. Do not repeat the same request; report the result.]"
 	case enforced:
 		return "\n[pty: the command is in enforced sandbox mode, which does not allow a one-call escape. Report the limitation or use an in-process test.]"
+	case requested:
+		return "\n[pty: outside-sandbox execution was not granted and the command remained sandboxed. In auto, one bounded re-review may be available when this failure is observed and a retry is safe; the gate decides and never treats the failure as authorization. Do not repeat a user-declined request or replay unknown effects. If the gate blocks the request or an outside-sandbox run fails, stop and report it.]"
 	default:
 		return "\n[pty: a pseudo-terminal could not be allocated in a sandboxed command or its startup. If sandbox restrictions may be responsible and the command is safe to repeat, request one retry with sandbox_permissions=\"require_escalated\" and a short justification; the normal reviewer decides under auto and the user under ask. Omit any toolchain profile from the escape request. Do not replay unknown or partial effects. If the request is denied or the retry fails, stop and report it; an escape may not fix host PTY exhaustion or a restriction on the parent process.]"
 	}
@@ -695,7 +694,7 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 				fmt.Errorf("bash: could not start shell %q: %v (cwd %q, argv %s). On Windows install Git for Windows (Git Bash) or configure BashTool.Shell; otherwise PowerShell/cmd are used", shell.path, execErr.Err, t.Dir, shellArgvPreview(argv))
 		}
 		if a.TTY && looksPTYUnavailable(err.Error()) {
-			return ptyStartFailure(err, sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), t.ForceSandbox), nil
+			return ptyStartFailure(err, sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), t.ForceSandbox || t.InspectOnly), nil
 		}
 		return errorResult(fmt.Sprintf("bash: could not start command: %v", err)), nil
 	}
@@ -730,7 +729,10 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	// escape is not guaranteed to fix a host-level PTY failure.
 	ptyUnavailable := snap.ExitCode != 0 && looksPTYUnavailable(out)
 	gitPushFailed := sandboxed && snap.ExitCode != 0 && judge.ContainsLiteralGitPush(a.Command)
+	enforced := t.ForceSandbox || t.InspectOnly
 	switch {
+	case gitPushFailed && enforced:
+		hint = sandboxEnforcedHint
 	case gitPushFailed:
 		if strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated) {
 			hint = gitPushEscalationDeniedHint
@@ -738,13 +740,14 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			hint = gitPushFailureHint
 		}
 	case ptyUnavailable:
-		hint = ptyUnavailableHint(sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), t.ForceSandbox)
+		hint = ptyUnavailableHint(sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), enforced)
+	case sandboxDenied && enforced:
+		hint = sandboxEnforcedHint + sandboxFalseNegativeNote
 	case sandboxDenied:
 		if strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated) {
 			hint = sandboxEscalationDeniedHint
-			// Under auto the request never reached a person, so the hint names
-			// the one step that changes the answer instead of leaving the model
-			// to retry an escape nobody will be shown.
+			// Auto mode may still have a bounded review available; the gate,
+			// not the output text, determines whether it does.
 			if t.Permissions != nil && t.Permissions.Mode() == permissions.Auto {
 				hint += sandboxEscalationAutoNote
 			}

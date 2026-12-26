@@ -391,17 +391,16 @@ const sandboxGuide = "Shell commands may run inside an OS sandbox that confines 
 	"answers: the reviewer under auto, the user under ask. The result then says which envelope the " +
 	"call ran in — \"escape granted\" means it ran outside the sandbox, \"escape not granted\" means it " +
 	"stayed contained — and that line is the fact to reason from; your request is not the fact. When " +
-	"it says not granted, that answer applies to this call: a sandbox-escape refusal is one-shot and a " +
-	"later call is decided fresh, but an identical escalation repeated without new failure evidence is " +
-	"short-circuited rather than reviewed again. Re-submit only when the person authorizes it in a new " +
-	"turn, when the permission mode changed to ask, when the request shape changed (a narrower command " +
-	"or scope), or when there is new evidence such as a new failure output from the same command. Do " +
-	"not reword the same request and retry it; prose justification is not new evidence. After a denial, " +
-	"prefer asking the user for a path-scoped boundary grant (/boundary readable add <path> or " +
-	"/boundary writable add <dir>) over repeating the whole-command escape request; a second " +
-	"identical escalation with failure evidence gets one automatic review and may be granted without " +
-	"asking you, while only a security-flagged refusal escalates to the user to choose a path grant " +
-	"or one outside-sandbox run. " +
+	"it says not granted, that answer applies to this call. A new user turn or materially changed " +
+	"request is decided fresh. In auto, the gate can perform one bounded second review using an " +
+	"observed matching failure and the first decision before any execution; do not submit a duplicate " +
+	"just to trigger that review. If an earlier contained call actually ran and newly failed, its " +
+	"output may support a remaining review, subject to the same limit. Stop after the gate blocks " +
+	"the request, after a user refusal, or after an outside-sandbox failure. Never replay unknown " +
+	"or partial effects; rewording a justification is not new evidence. Prefer a path-scoped grant " +
+	"(/boundary readable add <path> or /boundary writable add <dir>) when it resolves the need. " +
+	"Only a security-flagged refusal escalates to the user to choose a path grant or one " +
+	"outside-sandbox run. " +
 	"Only a file-path refusal reported as \"refused earlier in this session\" is recorded; do not ask " +
 	"again for that exact path in this session. For one literal git push, including " +
 	"a different repository, use `git -C <repo> push ...`; do not use `cd <repo> && git push`, " +
@@ -409,8 +408,10 @@ const sandboxGuide = "Shell commands may run inside an OS sandbox that confines 
 	"network:on but do not guess credential paths or add require_escalated merely because the remote " +
 	"needs authentication: the authorization gate resolves the effective push transport locally and " +
 	"turns a verified SSH or HTTPS remote and bound hook into a binding-checked one-call capability. If any sandboxed git push " +
-	"exits non-zero, do not classify its error text: retry that push exactly once outside the sandbox " +
-	"with network:on and require_escalated; if the escape is not granted or that retry fails, stop."
+	"exits non-zero, do not classify its error text: request one outside-sandbox retry with network:on and require_escalated; " +
+	"the gate may perform a bounded automatic re-review before deciding, without rerunning the push. " +
+	"If the gate blocks the request or the outside-sandbox retry fails, stop. Never assume a failed " +
+	"push changed no remote refs."
 
 // approvalGuide keeps capability approvals from becoming a retry loop while
 // preserving the user's ability to make a fresh decision. It separates
@@ -421,12 +422,13 @@ const sandboxGuide = "Shell commands may run inside an OS sandbox that confines 
 const approvalGuide = "Approvals are capability answers for one call, not permanent bans. " +
 	"Batch calls that need the same capability: one command for several downloads or network tests, " +
 	"one write to a known external path, one interactive run. " +
-	"Only file-path grants can be recorded: when the result says the path was refused earlier in this " +
+	"Only file-path refusals are durable session bans: when the result says the path was refused earlier in this " +
 	"session, do not ask again for that exact path in this session. Everything else — a sandbox escape, " +
 	"a network request, or a credential-carrying call turned down by the risk reviewer — is decided " +
-	"fresh on a new call and leaves no standing record. A changed call is a new question. An identical " +
-	"sandbox-escalation request gets one automatic second review with its prior failure and refusal " +
-	"evidence; that review may auto-grant the bounded outside-sandbox retry, and only a security-flagged " +
+	"fresh on a new call and leaves no standing record. A changed call is a new question. For an exact " +
+	"sandbox-escalation request with an observed matching failure, the gate may perform one automatic " +
+	"second review with the failure and first decision as evidence before any execution; that review " +
+	"may authorize the bounded outside-sandbox retry, and only a security-flagged " +
 	"refusal escalates to the user (preferring a path-scoped boundary grant over a whole-command escape). " +
 	"After that second refusal the request stops without another review. A changed shape includes: the person authorizes it in a new turn, the permission mode changed to " +
 	"ask so the person answers instead of the reviewer, the caller established where a credential is " +
@@ -441,7 +443,7 @@ const approvalGuide = "Approvals are capability answers for one call, not perman
 	"to repeat and whether sandbox restrictions may be responsible. If so, request one reviewed " +
 	"outside-sandbox retry with sandbox_permissions=\"require_escalated\" and a short justification; " +
 	"the reviewer decides under auto and the user under ask. Never repeat a command whose effects " +
-	"or execution state are unknown. If the request is not granted or the retry fails, stop and " +
+	"or execution state are unknown. If the gate blocks the request or an outside-sandbox retry fails, stop and " +
 	"report it; an escape may not solve host PTY exhaustion. Use an in-process or unit test when " +
 	"appropriate. " +
 	"Never redirect GOCACHE, GOMODCACHE or GOPATH into the repository to evade the sandbox; use " +

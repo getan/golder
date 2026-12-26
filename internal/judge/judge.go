@@ -472,7 +472,7 @@ func firstReason(v Verdict) string {
 func classifyForGate(ctx context.Context, classifier Classifier, call agentcore.AgentToolCall) Verdict {
 	if classifier != nil {
 		// The pipeline — static floor, then the reviewer — lives in Chain, and it
-		// has to run ONCE per call rather than once per layer. Every production
+		// runs once per review rather than once per layer. Every production
 		// wiring builds a Chain (run.NewReviewer), so the common shape is passed
 		// straight through; a bare grader is wrapped, which keeps the
 		// deterministic floor in force for it too — a wiring mistake must not be

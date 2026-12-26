@@ -90,8 +90,8 @@ func TestPTYRetryEvidenceIsReviewedNotAnAutomaticGrant(t *testing.T) {
 		Escalation: NewEscalationMemo(), Sandboxed: func(string) bool { return true },
 	})
 	decision := gate(ctx, agentcore.AgentToolCall{ID: "pty-retry", Name: "bash", Arguments: args})
-	if classifier.calls != 1 || decision == nil || decision.Direct || !decision.Sandbox {
-		t.Fatalf("PTY retry bypassed review or containment: calls=%d decision=%+v", classifier.calls, decision)
+	if classifier.calls != 2 || decision == nil || decision.Direct || !decision.Block {
+		t.Fatalf("PTY retry bypassed review or failed to stop after two contains: calls=%d decision=%+v", classifier.calls, decision)
 	}
 	approved := &countingConsentClassifier{v: Verdict{Level: Confirm, Source: "llm", Risk: "low", Reasons: []string{"bounded retry"}}}
 	gate = ConsentGate(ConsentOpts{
@@ -159,8 +159,8 @@ func TestSecondReviewRunsOnceThenIdenticalEscalationStops(t *testing.T) {
 		t.Fatalf("first reviewer contain should run contained, got %+v", first)
 	}
 	second := gate(ctx, call)
-	if second == nil || second.Block || !second.Sandbox {
-		t.Fatalf("second reviewer call should get its own deterministic decision, got %+v", second)
+	if second == nil || !second.Block || second.Direct {
+		t.Fatalf("second containment must stop without executing, got %+v", second)
 	}
 	third := gate(ctx, call)
 	if third == nil || !third.Block {

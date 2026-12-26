@@ -149,9 +149,8 @@ func TestBashSandboxDenialHint(t *testing.T) {
 	// cannot exercise failures. Use a BashTool whose Sandbox is a runner that
 	// preserves a failing command via the actual shell and a denied marker.
 	tool := &BashTool{
-		Dir:          dir,
-		Sandbox:      failingRunner{},
-		ForceSandbox: true,
+		Dir:     dir,
+		Sandbox: failingRunner{},
 	}
 	_, err := runBashErr(t, tool, map[string]any{"command": "true"})
 	if err == nil {
@@ -195,36 +194,32 @@ func TestBashEscalationDeniedHint(t *testing.T) {
 	}
 }
 
-// TestBashEscalationAutoNote: under auto nobody will ever see the escape
-// request, so the denied hint names the one step that changes the answer
-// (switching to ask) instead of leaving the model to retry a dead end — and
-// under ask, where the question did reach the person, it says nothing of the
-// sort.
+// The auto hint describes bounded review without inventing a grant or asking
+// the user to switch modes. Ask mode does not claim auto review is available.
 func TestBashEscalationAutoNote(t *testing.T) {
 	dir := t.TempDir()
 	run := func(mode permissions.Mode) string {
 		tool := &BashTool{
-			Dir:          dir,
-			Sandbox:      failingRunner{},
-			ForceSandbox: true,
-			Permissions:  permissions.New(mode),
+			Dir:         dir,
+			Sandbox:     failingRunner{},
+			Permissions: permissions.New(mode),
 		}
-		_, err := runBashErr(t, tool, map[string]any{
+		_, err := runBashCtx(t, agentcore.WithSandboxRequest(context.Background()), tool, map[string]any{
 			"command":             "true",
 			"sandbox_permissions": "require_escalated",
 			"justification":       "please",
-		})
+		}, nil)
 		if err == nil {
 			t.Fatal("expected a failure from the sandboxed probe")
 		}
 		return err.Error()
 	}
 	if got := run(permissions.Auto); !strings.Contains(got, "auto mode") ||
-		!strings.Contains(got, "/permissions to ask") || !strings.Contains(got, "/boundary readable add") {
-		t.Errorf("auto denied hint should name both smaller fixes (read re-admission, mode switch), got: %v", got)
+		!strings.Contains(got, "one further automatic review") || !strings.Contains(got, "reviewer still decides") || strings.Contains(got, "/permissions to ask") {
+		t.Errorf("auto denied hint should describe bounded review without a mode switch, got: %v", got)
 	}
-	if got := run(permissions.Ask); strings.Contains(got, "auto mode") || strings.Contains(got, "/boundary readable add") {
-		t.Errorf("ask denied hint must not talk about auto or its escape hatches, got: %v", got)
+	if got := run(permissions.Ask); strings.Contains(got, "auto mode") || strings.Contains(got, "one further automatic review") {
+		t.Errorf("ask denied hint must not promise auto review, got: %v", got)
 	}
 }
 
@@ -319,7 +314,7 @@ func (gitPushFailingRunner) SandboxCall(argv []string, _ string, _ seatbelt.Call
 }
 
 func TestBashEverySandboxedGitPushFailureGetsOneEscalationHint(t *testing.T) {
-	tool := &BashTool{Dir: t.TempDir(), Sandbox: gitPushFailingRunner{}, ForceSandbox: true}
+	tool := &BashTool{Dir: t.TempDir(), Sandbox: gitPushFailingRunner{}}
 	_, err := runBashErr(t, tool, map[string]any{"command": "cd ../annotation-workbench && git push origin main"})
 	if err == nil {
 		t.Fatal("expected the simulated Git push failure")
@@ -330,11 +325,11 @@ func TestBashEverySandboxedGitPushFailureGetsOneEscalationHint(t *testing.T) {
 		}
 	}
 
-	_, err = runBashErr(t, tool, map[string]any{
+	_, err = runBashCtx(t, agentcore.WithSandboxRequest(context.Background()), tool, map[string]any{
 		"command":             "git -C ../annotation-workbench push origin main",
 		"sandbox_permissions": "require_escalated",
 		"justification":       "use the host Git credential helper",
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "request was not granted") {
 		t.Fatalf("contained escalation must explain the refusal, got: %v", err)
 	}
@@ -448,13 +443,13 @@ func TestBashPTYUnavailableHint(t *testing.T) {
 			t.Errorf("PTY failure missing %q: %v", want, err)
 		}
 	}
-	_, err = runBashErr(t, &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}, map[string]any{
+	_, err = runBashCtx(t, agentcore.WithSandboxRequest(context.Background()), &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}}, map[string]any{
 		"command": "expect -c 'spawn true'", "sandbox_permissions": "require_escalated", "justification": "test",
-	})
-	if err == nil || !strings.Contains(err.Error(), "not granted") || !strings.Contains(err.Error(), "Do not repeat") {
-		t.Fatalf("contained escalation did not stop: %v", err)
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "not granted") || !strings.Contains(err.Error(), "bounded re-review") || !strings.Contains(err.Error(), "unknown effects") {
+		t.Fatalf("contained escalation did not describe bounded review: %v", err)
 	}
-	_, err = runBashErr(t, &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}, map[string]any{"command": "expect -c 'spawn true'"})
+	_, err = runBashErr(t, &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}, map[string]any{"command": "expect -c 'spawn true'", "sandbox_permissions": "require_escalated", "justification": "test"})
 	if err == nil || !strings.Contains(err.Error(), "enforced sandbox") || strings.Contains(err.Error(), `sandbox_permissions="require_escalated"`) {
 		t.Fatalf("enforced sandbox offered an escape: %v", err)
 	}

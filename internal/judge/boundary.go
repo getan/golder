@@ -1,16 +1,14 @@
 package judge
 
-// The boundary question: stepping outside the workspace needs the user's
-// answer, for reading and for writing alike.
+// The boundary question: reading or writing outside the workspace can require
+// a scoped capability. The workspace is the directory the user opened.
 //
-// The workspace boundary is the directory the user opened. Crossing it is a
-// question of consent rather than of risk, which is why it is settled by the
-// consent gate (consent.go) rather than by a risk tier, and why no approval mode
-// waives it: read-only, ask, auto and full-access all ask before a file outside
-// the workspace is touched. full-access turns off review and sandboxing, not the
-// user's say over where data comes from or goes, and a run with no prompt
-// available (headless, a sub-agent thread with no UI) fails closed with guidance
-// rather than guessing.
+// The consent gate (consent.go) collects those capabilities and applies the
+// active mode: read-only restricts access, ask obtains a person's answer,
+// auto lets the reviewer decide, and full-access skips review while applying
+// applicable path grants. Outside paths do not always cause a human prompt.
+// A previously refused path is blocked on the ordinary non-full-access gate
+// before a new approval decision is made.
 //
 // What lives here is the shared test that decides whether a path is a question
 // at all (boundaryQuestion), the action it maps to, and the two helpers —
@@ -43,15 +41,13 @@ func insideSystemRoots(p string) bool {
 	return permissions.InsideSystemReadRoots(p)
 }
 
-// boundaryQuestion reports whether one path needs the user's answer, given the
-// path as written and as resolved. It is the whole test, in one place, because
-// two callers need the same answer and must not drift:
+// boundaryQuestion reports whether one path needs a capability decision, given
+// the path as written and as resolved. The consent gate applies the active mode
+// to that need; a human prompt is not implied. Two callers share this test:
 //
-//   - the consent gate, which asks the question;
-//   - the reviewer's state (AuthFacts), which tells the model whether a consent
-//     question is in front of this call — a model told "outside the workspace"
-//     without "and already granted" either re-asks what the user just approved
-//     or approves what nobody has seen.
+//   - the consent gate, which collects the capability need;
+//   - the reviewer's state (AuthFacts), which distinguishes an outstanding need
+//     from one already granted.
 //
 // Each clause is a reason the question is not worth asking:
 //
@@ -62,22 +58,19 @@ func insideSystemRoots(p string) bool {
 //     grant what the user should never hand over by pressing a key;
 //   - already granted, through either reader — the legacy registry (the
 //     read-root list for a read, the sandbox's writable roots for a write) or
-//     the authorization table (what every dialog answer records now);
-//   - the system whitelist, which the sandbox admits anyway, so asking would
-//     only train people to approve without reading. It applies to READS only:
-//     those paths are read-only by design, so a write there is a question, and
-//     a prompt that offers to grant /usr is a prompt that should not exist.
+//     the authorization table;
+//   - the system whitelist, which the sandbox admits anyway. It applies to
+//     READS only: those paths are read-only by design, so a write there may
+//     still require a capability decision.
 //
 // The two sides do not share their silencers, and the asymmetry is the point:
-// a read at /etc/hosts needs no answer, a write to it is a question the user
-// should see; a directory granted for reading says nothing about writing it,
+// a read at /etc/hosts needs no decision, while a write can require one; a
+// directory granted for reading says nothing about writing it,
 // and a sandbox writable root (which implies reading) says nothing about
 // whether a read has been approved.
 //
-// A REFUSAL outranks all of it. The table's answer for this path can be "the
-// user said no", and that is not a reason to stay silent — it is a reason to
-// block without asking, which is why the result is three-valued rather than a
-// boolean.
+// A recorded REFUSAL outranks the ordinary grant and whitelist checks. It
+// blocks without asking again, so the result is three-valued rather than bool.
 func boundaryQuestion(raw, resolved, absRoot string, extraRoots []string, op grants.Capability, writableAt func(string) bool) boundaryAction {
 	if permissions.Inside(absRoot, resolved) || insideAnyRoot(extraRoots, resolved) {
 		return boundarySilent
@@ -122,11 +115,9 @@ const (
 	// granted, credential material the static floor owns, or on the system
 	// whitelist the sandbox admits anyway.
 	boundarySilent boundaryAction = iota
-	// boundaryAsk: put the question to the user.
+	// boundaryAsk: collect a capability need for the active mode to settle.
 	boundaryAsk
-	// boundaryRefused: the user already answered no about this path. The call is
-	// blocked without asking, because a question already answered is not worth
-	// putting twice.
+	// boundaryRefused: this path has a recorded refusal; block without re-asking.
 	boundaryRefused
 )
 
@@ -135,15 +126,10 @@ const (
 // table carries a write grant for it.
 //
 // It is shared, deliberately, by the two callers that must not disagree — the
-// gate, which decides whether to ASK, and the write tool, which decides whether
-// to WRITE. The gate stays silent exactly when this answers true, so a mismatch
-// is a failure the user sees: a patch refused after they approved it, or a
-// question about a directory they just granted. Both sources are consulted
-// because both are answers the user gave: the registry is where config.toml,
-// permissions.toml and the sandbox dialog put theirs, the table is where every
-// dialog answer now lands — including the one-call "allow this write" row,
-// which is recorded as an exact-path grant and would otherwise silence the
-// question while the tool kept refusing.
+// gate, which decides whether a capability is needed, and the write tool, which
+// decides whether to WRITE. Both sources matter: the registry includes config
+// and sandbox roots, while the authorization table also includes exact-path
+// one-call grants. A mismatch could refuse an already authorized write.
 //
 // writableAt may be nil for a caller that has no registry to consult; the table
 // alone then decides, which is the stricter reading.
@@ -167,8 +153,8 @@ func insideAnyRoot(roots []string, target string) bool {
 	return false
 }
 
-// blockRefused refuses a path the user already answered no about, without
-// asking again. The message says so plainly and names how to change the answer:
+// blockRefused refuses a path with a recorded denial, without asking again.
+// The message says so plainly and names how to change the answer:
 // a refusal that reads like a fresh denial would leave the model (and the
 // person) thinking the question had just been put, and a block nobody can lift
 // is a trap rather than a decision.

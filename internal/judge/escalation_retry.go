@@ -2,17 +2,15 @@ package judge
 
 // Retry evidence and a small per-session memo for sandbox-escalation requests.
 //
-// The sandbox is discovered to have refused a command only after it ran. The
-// model then asks for one outside-sandbox retry. Repeating the exact same
-// request without a new failure output must not turn that into an unbounded
-// reviewer loop:
+// After a sandboxed command fails, the model may request one outside-sandbox
+// retry. The outcome is evidence, not proof of the cause or authorization.
+// Repeating the request must not turn into an unbounded reviewer loop:
 //
 //   - the reviewer receives the prior matching sandbox failure excerpt, the
 //     request fingerprint, and the last reviewer decision for this request;
-//   - an identical request with no new evidence is short-circuited instead of
-//     being reviewed again;
-//   - repeated denials are escalated to the user through the normal consent
-//     dialog, preferring a narrow path grant over a whole-command escape.
+//   - an observed matching failure may trigger one bounded automatic re-review;
+//   - ordinary refusals stop after the second review, while a concrete security
+//     refusal reaches the user through the normal consent dialog.
 //
 // None of this is an authorization. The memo only remembers decisions and
 // evidence; every allowance still passes applyNeeds / an explicit user answer.
@@ -27,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/permissions"
@@ -184,6 +183,7 @@ func (m *EscalationMemo) RecordUserDecline(fingerprint, evidenceKey, userKey str
 }
 
 type escalationMemoKey struct{}
+type escalationReReviewKey struct{}
 
 func withEscalationMemo(ctx context.Context, memo *EscalationMemo) context.Context {
 	if memo == nil {
@@ -195,6 +195,17 @@ func withEscalationMemo(ctx context.Context, memo *EscalationMemo) context.Conte
 func escalationMemoFromContext(ctx context.Context) *EscalationMemo {
 	memo, _ := ctx.Value(escalationMemoKey{}).(*EscalationMemo)
 	return memo
+}
+
+func withEscalationReReview(ctx context.Context) context.Context {
+	return context.WithValue(ctx, escalationReReviewKey{}, true)
+}
+
+// EscalationReReview reports a gate-initiated second review. It conveys no
+// authorization; contextual classifiers can use it to select their full review.
+func EscalationReReview(ctx context.Context) bool {
+	value, _ := ctx.Value(escalationReReviewKey{}).(bool)
+	return value
 }
 
 func shortHash(text string) string {
@@ -226,6 +237,36 @@ func escalationFingerprint(tool string, args json.RawMessage, cwd string) string
 	return shortHash(payload)
 }
 
+// duplicateEscalationInBatch makes one assistant message describe at most one
+// copy of an exact retry. Tool calls in a batch run concurrently, so a memo
+// alone cannot prevent two separately approved copies from both executing.
+func duplicateEscalationInBatch(call agentcore.AgentToolCall, cwd string, msgs agentcore.MessageList) bool {
+	if call.ID == "" {
+		return false
+	}
+	fingerprint := escalationFingerprint(call.Name, call.Arguments, cwd)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg, ok := msgs[i].(agentcore.AssistantMessage)
+		if !ok {
+			continue
+		}
+		calls := msg.ToolCalls()
+		for j, current := range calls {
+			if current.ID != call.ID {
+				continue
+			}
+			for _, earlier := range calls[:j] {
+				if !earlier.IsServer() && strings.EqualFold(earlier.Name, call.Name) && escalationRequested(earlier.Arguments) &&
+					escalationFingerprint(earlier.Name, earlier.Arguments, cwd) == fingerprint {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func commandFingerprint(tool string, args json.RawMessage, cwd string) string {
 	payload := strings.ToLower(strings.TrimSpace(tool)) + "\x00" + permissions.Canonical(cwd) +
 		"\x00" + canonicalArgsForFingerprint(args, "justification", "sandbox_permissions")
@@ -255,15 +296,16 @@ func escalationUserKey(msgs agentcore.MessageList) string {
 
 type priorBashAttempt struct {
 	Found         bool
+	Unknown       bool
+	OutsideFailed bool
 	Sandbox       bool
-	Failed        bool
 	Escalated     bool
 	ExitCode      int
 	HasExitCode   bool
 	SandboxDenied bool
 	NotStarted    bool
+	GitPush       bool
 	Output        string
-	Command       string
 }
 
 func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
@@ -278,18 +320,22 @@ func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
 	return samePushAttempt(prevCommand, currentCommand, cwd)
 }
 
-// latestPriorBashAttempt finds a matching sandbox failure or PTY startup
-// failure. A startup failure is evidence only: the intended sandbox has not
-// run and is not necessarily the cause. A new user turn or compaction cuts
-// the evidence off, matching priorPushRetryEvidence's rule.
+// latestPriorBashAttempt finds the latest matching structured bash result in
+// this user turn. It handles foreground results and completed background
+// sessions uniformly. A PTY startup failure does not establish its cause.
 func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) priorBashAttempt {
 	if !strings.EqualFold(strings.TrimSpace(tool), "bash") {
 		return priorBashAttempt{}
 	}
-	results := make(map[string]agentcore.ToolResultMessage)
-	for _, msg := range msgs {
+	_, currentIsPush := parseSingleGitPush(bashCommandFromArgs(args), cwd)
+	type indexedResult struct {
+		message agentcore.ToolResultMessage
+		index   int
+	}
+	results := make(map[string]indexedResult)
+	for i, msg := range msgs {
 		if result, ok := msg.(agentcore.ToolResultMessage); ok && strings.EqualFold(result.ToolName, "bash") && result.ToolCallID != "" {
-			results[result.ToolCallID] = result
+			results[result.ToolCallID] = indexedResult{message: result, index: i}
 		}
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -308,37 +354,137 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 				if !strings.EqualFold(call.Name, "bash") || call.IsServer() || !sameBashAttempt(call.Arguments, args, cwd) {
 					continue
 				}
-				result, ok := results[call.ID]
+				entry, ok := results[call.ID]
 				if !ok {
-					return priorBashAttempt{}
+					// The snapshot normally contains the current assistant call,
+					// which has not been dispatched and has no result yet.
+					continue
 				}
+				result := entry.message
 				details, _ := result.Details.(map[string]any)
 				envelope, _ := details["envelope"].(string)
+				status, _ := details["status"].(string)
+				bashID, _ := details["bash_id"].(string)
+				_, previousIsPush := parseSingleGitPush(bashCommandFromArgs(call.Arguments), cwd)
+				isPush := currentIsPush && previousIsPush
+				if status == "running" {
+					if bashID == "" {
+						return priorBashAttempt{Unknown: true}
+					}
+					code, output, ok := completedBackgroundBash(msgs, entry.index+1, bashID, agentcore.ContentToText(result.Content))
+					if !ok || code < 0 {
+						return priorBashAttempt{Unknown: true}
+					}
+					if code == 0 {
+						return priorBashAttempt{}
+					}
+					if envelope == "bare" {
+						return priorBashAttempt{OutsideFailed: true}
+					}
+					if envelope != "sandbox" {
+						return priorBashAttempt{Unknown: true}
+					}
+					return priorBashAttempt{
+						Found: true, Sandbox: true, Escalated: escalationRequested(call.Arguments), GitPush: isPush,
+						ExitCode: code, HasExitCode: true, Output: output,
+					}
+				}
 				exitCode, hasExitCode := exitCodeFromDetails(details["exitCode"])
 				sandboxDenied, _ := details["sandboxDenied"].(bool)
 				ptyUnavailable, _ := details["ptyUnavailable"].(bool)
 				started, hasStarted := details["commandStarted"].(bool)
 				intended, _ := details["intendedEnvelope"].(string)
 				notStarted := ptyUnavailable && hasStarted && !started && intended == "sandbox"
-				failed := result.IsError || sandboxDenied || (hasExitCode && exitCode != 0)
-				if (envelope != "sandbox" && !notStarted) || !failed {
+				if envelope == "bare" && result.IsError {
+					if !hasExitCode || exitCode <= 0 {
+						return priorBashAttempt{Unknown: true}
+					}
+					return priorBashAttempt{OutsideFailed: true}
+				}
+				if (envelope != "sandbox" && !notStarted) || !result.IsError {
 					// The latest matching attempt succeeded, ran bare, or was
 					// blocked for a reason other than PTY startup; older failures
 					// are not evidence for this retry.
 					return priorBashAttempt{}
 				}
+				if !notStarted && (!hasExitCode || exitCode <= 0) {
+					return priorBashAttempt{Unknown: true}
+				}
 				return priorBashAttempt{
-					Found: true, Sandbox: envelope == "sandbox", Failed: true, NotStarted: notStarted,
+					Found: true, Sandbox: envelope == "sandbox", NotStarted: notStarted, GitPush: isPush,
 					Escalated: escalationRequested(call.Arguments),
 					ExitCode:  exitCode, HasExitCode: hasExitCode,
 					SandboxDenied: sandboxDenied,
 					Output:        agentcore.ContentToText(result.Content),
-					Command:       bashCommandFromArgs(args),
 				}
 			}
 		}
 	}
 	return priorBashAttempt{}
+}
+
+// failureOutputExcerpt retains both ends of a bounded excerpt: useful failures
+// often appear at the end of a long build log. It never splits a UTF-8 rune.
+func failureOutputExcerpt(text string) string {
+	const marker = "\n[... output omitted ...]\n"
+	if utf8.RuneCountInString(text) <= escalationOutputMax {
+		return text
+	}
+	half := (escalationOutputMax - utf8.RuneCountInString(marker)) / 2
+	head, tail := 0, len(text)
+	for range half {
+		_, size := utf8.DecodeRuneInString(text[head:])
+		head += size
+		_, size = utf8.DecodeLastRuneInString(text[:tail])
+		tail -= size
+	}
+	return text[:head] + marker + text[tail:]
+}
+
+// completedBackgroundBash links the original sandboxed bash call to a later
+// write_stdin exit for the same session. The boolean means a structured exit
+// was observed, including exit zero; a running or missing session is unknown.
+func completedBackgroundBash(msgs agentcore.MessageList, start int, bashID, initialOutput string) (int, string, bool) {
+	output := failureOutputExcerpt(initialOutput)
+	for _, msg := range msgs[start:] {
+		switch m := msg.(type) {
+		case agentcore.CompactionMessage:
+			return 0, "", false
+		case agentcore.UserMessage:
+			if !m.Synthetic {
+				return 0, "", false
+			}
+		case agentcore.ToolResultMessage:
+			if !strings.EqualFold(m.ToolName, "write_stdin") {
+				continue
+			}
+			details, _ := m.Details.(map[string]any)
+			id, _ := details["bash_id"].(string)
+			if id != bashID {
+				continue
+			}
+			if chunk := agentcore.ContentToText(m.Content); chunk != "" {
+				output = failureOutputExcerpt(output + "\n" + chunk)
+			}
+			status, _ := details["status"].(string)
+			if status == "exited" {
+				code, ok := exitCodeFromDetails(details["exitCode"])
+				return code, output, ok
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// A completed nonzero sandbox result or a proven PTY startup failure is
+// eligible for review. Neither establishes that the sandbox caused the error
+// or authorizes a command; unknown and cancelled outcomes cannot be replayed.
+func observedEscalationFailure(attempt priorBashAttempt) bool {
+	return attempt.Found && (attempt.NotStarted || attempt.Sandbox && attempt.HasExitCode && attempt.ExitCode > 0)
+}
+
+func canReReviewEscalation(attempt priorBashAttempt) bool {
+	return !attempt.Escalated && observedEscalationFailure(attempt)
 }
 
 func exitCodeFromDetails(value any) (int, bool) {
@@ -359,7 +505,7 @@ func escalationEvidenceKey(tool string, args json.RawMessage, cwd string, msgs a
 	attempt := latestPriorBashAttempt(tool, args, cwd, msgs)
 	parts := []string{escalationUserKey(msgs), commandFingerprint(tool, args, cwd)}
 	if attempt.Found {
-		parts = append(parts, "sandbox-failure", strconv.Itoa(attempt.ExitCode), strconv.FormatBool(attempt.SandboxDenied), strconv.FormatBool(attempt.NotStarted), attempt.Output)
+		parts = append(parts, "sandbox-failure", strconv.Itoa(attempt.ExitCode), strconv.FormatBool(attempt.SandboxDenied), strconv.FormatBool(attempt.NotStarted), strconv.FormatBool(attempt.GitPush), attempt.Output)
 	} else {
 		parts = append(parts, "no-prior-failure")
 	}
@@ -386,24 +532,35 @@ func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMess
 		if attempt.SandboxDenied {
 			b.WriteString(" sandbox_denied=true")
 		}
+		if attempt.GitPush && attempt.HasExitCode {
+			b.WriteString(" failure_kind=git_push_nonzero; remote refs may have changed despite the nonzero exit")
+		}
 		if attempt.Escalated {
 			b.WriteString(" escape_requested=true")
 		}
 		if output := strings.TrimSpace(attempt.Output); output != "" {
-			fmt.Fprintf(&b, "\nprior_failure_output: %s", clampText(output, escalationOutputMax))
+			fmt.Fprintf(&b, "\nprior_failure_output: %s", failureOutputExcerpt(output))
 		}
+	} else if attempt.Unknown {
+		b.WriteString("\nprior matching bash call: still running or its completed outcome is unknown; do not replay")
+	} else if attempt.OutsideFailed {
+		b.WriteString("\nprior matching bash call: already failed outside the sandbox in this user turn; do not replay")
 	} else {
 		b.WriteString("\nprior matching bash call: no failed sandbox run for this command is visible in the transcript")
 	}
 	if memo := escalationMemoFromContext(ctx); memo != nil {
-		if state, ok := memo.Lookup(escalationFingerprint(tool, args, cwd)); ok && state.Denials > 0 {
+		fingerprint := escalationFingerprint(tool, args, cwd)
+		if state, ok := memo.Check(fingerprint, escalationEvidenceKey(tool, args, cwd, msgs), escalationUserKey(msgs)); ok && state.Denials > 0 {
 			fmt.Fprintf(&b, "\nprior reviewer decision for this request: %s (via %s), denials=%d: %s",
 				state.Level.String(), state.Source, state.Denials, clampText(state.Reason, 500))
 			fmt.Fprintf(&b, "\nretry_round: %d", state.Denials+1)
-			if attempt.NotStarted {
+			switch {
+			case attempt.NotStarted:
 				b.WriteString("\nconsequence_if_contained: PTY allocation previously failed before this command started; containment may not resolve it")
-			} else {
+			case attempt.Found:
 				b.WriteString("\nconsequence_if_contained: the same command already failed inside the sandbox; another contain/deny keeps this exact request blocked")
+			default:
+				b.WriteString("\nconsequence_if_contained: no matching completed sandbox failure is established; do not assume containment caused a failure")
 			}
 		}
 	}
@@ -464,10 +621,10 @@ func blockedRepeatedEscalation(ctx context.Context, opts ConsentOpts, call agent
 	n.Needs = needs
 	n.DecisionCode = "reviewer_repeat_blocked"
 	n.Rationale = localized(lang,
-		"同一沙箱提权请求已自动复核两次仍未获准，且没有新的失败证据；不再自动重试。",
-		"The same sandbox escalation was refused in both automatic reviews and there is no new failure evidence; it will not be retried automatically.")
+		"同一沙箱提权请求经两次自动审核仍未获准；不再自动重试。",
+		"The same sandbox escalation was not approved in two automatic reviews; it will not be retried automatically.")
 	notify(n)
-	return blockCall(call, v, "the same sandbox escalation was refused twice without new evidence; stop and report what access the task needs (a narrow path grant is preferred) or ask the user to change the permission mode")
+	return blockCall(call, v, "the sandbox escalation was not approved in two reviews; the command was not run for this request. Stop and report the limitation; consider a narrow path grant where applicable")
 }
 
 func repeatedEscalationDecision(ctx context.Context, opts ConsentOpts, call agentcore.AgentToolCall, state EscalationState, lang string, notify func(Note)) *agentcore.BeforeToolCallDecision {

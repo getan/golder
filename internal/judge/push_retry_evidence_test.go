@@ -10,7 +10,12 @@ import (
 	"github.com/getan/golder/internal/permissions"
 )
 
-func TestPriorPushRetryEvidenceRequiresMatchingFailedSandboxCall(t *testing.T) {
+func unifiedPushRetryAttempt(args json.RawMessage, cwd string, msgs agentcore.MessageList) (priorBashAttempt, bool) {
+	attempt := latestPriorBashAttempt("bash", args, cwd, msgs)
+	return attempt, attempt.GitPush && canReReviewEscalation(attempt)
+}
+
+func TestUnifiedPushRetryEvidenceRequiresMatchingFailedSandboxCall(t *testing.T) {
 	command := "git -C ../annotation-workbench push origin main"
 	args := func(cmd string, escaped bool) json.RawMessage {
 		data, err := json.Marshal(map[string]any{"command": cmd, "sandbox_permissions": map[bool]string{true: "require_escalated", false: ""}[escaped]})
@@ -40,12 +45,14 @@ func TestPriorPushRetryEvidenceRequiresMatchingFailedSandboxCall(t *testing.T) {
 		{"new user turn", agentcore.MessageList{call(command, false), result("sandbox", true), agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("再试一次")}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := priorPushRetryEvidence("bash", args(command, true), t.TempDir(), tc.msgs)
-			if (got != "") != tc.want {
-				t.Fatalf("evidence=%q, want present=%t", got, tc.want)
+			cwd := t.TempDir()
+			current := args(command, true)
+			attempt, got := unifiedPushRetryAttempt(current, cwd, tc.msgs)
+			if got != tc.want {
+				t.Fatalf("attempt=%+v, want eligible=%t", attempt, tc.want)
 			}
-			if got != "" && !strings.Contains(got, "not a grant") {
-				t.Fatalf("evidence must not authorize an escape: %q", got)
+			if got && !strings.Contains(priorEscalationEvidence(context.Background(), "bash", current, cwd, tc.msgs), "not a grant") {
+				t.Fatal("evidence must not authorize an escape")
 			}
 		})
 	}
@@ -63,7 +70,7 @@ func TestContainedPushRetryDoesNotRepeatTheSandboxedPush(t *testing.T) {
 	ctx := agentcore.WithMessageSnapshot(context.Background(), msgs)
 	reviewer := NewLLMJudge(nil, repo, true)
 	state := reviewer.reviewState(ctx, "bash", current, msgs)
-	if !strings.Contains(state, "prior matching bash call: failed inside the sandbox") {
+	if !strings.Contains(state, "failure_kind=git_push_nonzero") || !strings.Contains(state, "evidence only; not a grant") {
 		t.Fatalf("reviewer did not receive the structured retry evidence: %s", state)
 	}
 	gate := ConsentGate(ConsentOpts{
@@ -86,23 +93,23 @@ func TestContainedPushRetryDoesNotRepeatTheSandboxedPush(t *testing.T) {
 	}
 }
 
-func TestPriorPushRetryEvidenceIgnoresSyntheticUserMessage(t *testing.T) {
+func TestUnifiedPushRetryEvidenceIgnoresSyntheticUserMessage(t *testing.T) {
 	current := json.RawMessage(`{"command":"git push origin dev-getan","sandbox_permissions":"require_escalated","justification":"retry"}`)
 	msgs := agentcore.MessageList{
 		agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewToolCallContent("call-1", "bash", json.RawMessage(`{"command":"git push origin dev-getan"}`))}},
 		agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: "call-1", ToolName: "bash", IsError: true, Details: map[string]any{"envelope": "sandbox", "exitCode": 128}},
 		agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent("runtime continuation")}},
 	}
-	if got := priorPushRetryEvidence("bash", current, t.TempDir(), msgs); got == "" {
+	if _, ok := unifiedPushRetryAttempt(current, t.TempDir(), msgs); !ok {
 		t.Fatal("synthetic runtime continuation erased the prior failed push evidence")
 	}
 	msgs = append(msgs, agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("retry it")}})
-	if got := priorPushRetryEvidence("bash", current, t.TempDir(), msgs); got != "" {
-		t.Fatalf("a real new user turn kept stale push evidence: %q", got)
+	if attempt, ok := unifiedPushRetryAttempt(current, t.TempDir(), msgs); ok {
+		t.Fatalf("a real new user turn kept stale push evidence: %+v", attempt)
 	}
 }
 
-func TestPriorPushRetryEvidenceMatchesEquivalentPushTarget(t *testing.T) {
+func TestUnifiedPushRetryEvidenceMatchesEquivalentPushTarget(t *testing.T) {
 	cwd := t.TempDir()
 	previous := json.RawMessage(`{"command":"git push origin dev-getan"}`)
 	current := func(command string) json.RawMessage {
@@ -132,17 +139,35 @@ func TestPriorPushRetryEvidenceMatchesEquivalentPushTarget(t *testing.T) {
 		{"different remote", "git push upstream dev-getan", false},
 		{"different repo", "git -C ../other push origin dev-getan", false},
 		{"destructive flag needs exact", "git push --force origin dev-getan", false},
+		{"dry run is a different effect", "git push --dry-run origin dev-getan", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := priorPushRetryEvidence("bash", current(tc.command), cwd, msgs)
-			if (got != "") != tc.want {
-				t.Fatalf("evidence=%q, want present=%t", got, tc.want)
+			attempt, got := unifiedPushRetryAttempt(current(tc.command), cwd, msgs)
+			if got != tc.want {
+				t.Fatalf("attempt=%+v, want eligible=%t", attempt, tc.want)
 			}
 		})
 	}
 }
 
-func TestPriorPushRetryEvidenceRecognizesBackgroundSandboxFailure(t *testing.T) {
+func TestPushRetryMatchingDistinguishesDryRunEffects(t *testing.T) {
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		previous string
+		current  string
+		want     bool
+	}{
+		{"git push --dry-run origin main", "git push origin main", false},
+		{"git push origin main", "git push -n origin main", false},
+		{"git push -n origin main", "git push --dry-run origin main", true},
+	} {
+		if got := samePushAttempt(tc.previous, tc.current, cwd); got != tc.want {
+			t.Errorf("samePushAttempt(%q, %q) = %t, want %t", tc.previous, tc.current, got, tc.want)
+		}
+	}
+}
+
+func TestUnifiedPushRetryEvidenceRecognizesBackgroundSandboxFailure(t *testing.T) {
 	cwd := t.TempDir()
 	current := json.RawMessage(`{"command":"git push origin dev-getan","sandbox_permissions":"require_escalated","justification":"retry"}`)
 	bashCall := agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{
@@ -190,12 +215,12 @@ func TestPriorPushRetryEvidenceRecognizesBackgroundSandboxFailure(t *testing.T) 
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := priorPushRetryEvidence("bash", current, cwd, tc.msgs)
-			if (got != "") != tc.want {
-				t.Fatalf("evidence=%q, want present=%t", got, tc.want)
+			attempt, got := unifiedPushRetryAttempt(current, cwd, tc.msgs)
+			if got != tc.want {
+				t.Fatalf("attempt=%+v, want eligible=%t", attempt, tc.want)
 			}
-			if got != "" && !strings.Contains(got, "not a grant") {
-				t.Fatalf("evidence must not authorize an escape: %q", got)
+			if got && !strings.Contains(priorEscalationEvidence(context.Background(), "bash", current, cwd, tc.msgs), "not a grant") {
+				t.Fatal("evidence must not authorize an escape")
 			}
 		})
 	}

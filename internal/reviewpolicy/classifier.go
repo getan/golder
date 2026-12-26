@@ -149,6 +149,12 @@ func (c *Classifier) Classify(ctx context.Context, tool string, args json.RawMes
 	start := c.now()
 	lang := c.language(ctx)
 
+	if judge.EscalationReReview(ctx) {
+		// The decision-model state deliberately excludes tool output. The full
+		// reviewer can inspect the prior failure and first decision on re-review.
+		return c.escalate(ctx, tool, args, CallRecord{Tool: tool, Routed: "escalated", Escalation: "sandbox retry needs contextual review"}, lang)
+	}
+
 	if v, ok := judge.LocalBoundPushVerdict(ctx, tool, args); ok {
 		c.observe(CallRecord{Tool: tool, Routed: "decided", Level: v.Level})
 		return v

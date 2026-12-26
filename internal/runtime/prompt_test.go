@@ -394,7 +394,8 @@ func TestBuildSystemPromptUsesLiteralGitCPushForAnotherRepository(t *testing.T) 
 		"prevents deterministic remote resolution",
 		"If any sandboxed git push exits non-zero",
 		"do not classify its error text",
-		"retry that push exactly once outside the sandbox",
+		"request one outside-sandbox retry",
+		"without rerunning the push",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Git push guidance missing %q:\n%s", want, got)
