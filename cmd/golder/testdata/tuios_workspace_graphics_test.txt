@@ -81,3 +81,107 @@ func TestGolderBrowserWorkspaceGraphicsIsolation(t *testing.T) {
 		t.Fatal("session switch removed another pane's image")
 	}
 }
+
+// A zoom-out can shrink the painted pane before the guest receives its new
+// terminal size. The old browser frame must remain inside the visible pane
+// during that interval, not just inside the overall workspace layout.
+func TestGolderBrowserZoomOutKeepsImageInsidePane(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(os.Getenv("GOLDER_TEST_GRAPHICS_FRAME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newSyncHoldHarness(t)
+	browser := h.pane("browser", 0)
+	browser.write(string(raw))
+	h.tick()
+	info := h.info["browser"]
+	info.Width, info.Height = 6, 4
+	// ContentWidth/Height still describe the previous PTY size, as they do
+	// while the zoom animation is ahead of the resize sent to the browser.
+	out := h.tick()
+	visible := 0
+	for _, p := range h.kp.placements["browser"] {
+		if p.Hidden {
+			continue
+		}
+		for _, s := range p.Slices {
+			visible++
+			if s.HostX < info.WindowX || s.HostY < info.WindowY ||
+				s.HostX+s.Cols > info.WindowX+info.Width || s.HostY+s.Rows > info.WindowY+info.Height {
+				t.Fatalf("zoom-out placement exceeds the current pane: slice=%+v pane=%+v", s, *info)
+			}
+		}
+	}
+	if visible == 0 {
+		t.Fatal("zoom-out hid the browser frame rather than clipping it")
+	}
+	if placement := lastPlacement(out); !strings.Contains(placement, "c=6,r=4") || !strings.Contains(placement, "x=0,y=0,w=60,h=80") {
+		t.Fatalf("zoom-out did not crop the original bitmap to the pane: %q", placement)
+	}
+}
+
+// Drive the real zoom action and animation, not just a synthetic resize. The
+// emulator and host writer are in process; no PTY or browser is started.
+func TestGolderBrowserZoomToggleClipsDuringSlide(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(os.Getenv("GOLDER_TEST_GRAPHICS_FRAME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := strings.ReplaceAll(string(raw), "c=10,r=5", "c=100,r=30")
+	h := newSyncHoldHarness(t)
+	m, windows := zoomPeekOS(t)
+	m.Settings.ZoomAnimation = true
+	m.KittyPassthrough = h.kp
+	win := windows[0]
+	m.ToggleZoom()
+	m.CompleteAllAnimations()
+	if !win.Zoomed {
+		t.Fatal("the browser pane did not zoom")
+	}
+	m.setupKittyPassthrough(win)
+	win.PublishGeometry()
+	win.LockIO()
+	_, err = win.Terminal.Write([]byte(frame))
+	win.UnlockIO()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.GetKittyGraphicsCmd()
+	if len(h.kp.placements[win.ID]) == 0 {
+		t.Fatal("the zoomed browser frame was not tracked")
+	}
+
+	m.ToggleZoom()
+	stepped := false
+	for _, animation := range m.Animations {
+		if animation.Window == win {
+			animation.UpdateAt(animation.StartTime.Add(animation.Duration * 9 / 10))
+			stepped = true
+		}
+	}
+	if !stepped || win.Width >= 100 || win.Height >= 30 {
+		t.Fatalf("unzoom did not reach the expected intermediate size: stepped=%t pane=%dx%d", stepped, win.Width, win.Height)
+	}
+	announcedW, announcedH := win.AnnouncedSize()
+	if announcedW <= win.ContentWidth() || announcedH <= win.ContentHeight() {
+		t.Fatalf("guest was resized before the slide: announced=%dx%d pane=%dx%d", announcedW, announcedH, win.ContentWidth(), win.ContentHeight())
+	}
+	m.GetKittyGraphicsCmd()
+	visible := 0
+	for _, placement := range h.kp.placements[win.ID] {
+		if placement.Hidden {
+			continue
+		}
+		for _, slice := range placement.Slices {
+			visible++
+			if slice.HostX < win.X+win.BorderOffset() || slice.HostY < win.Y+win.BorderOffset() ||
+				slice.HostX+slice.Cols > win.X+win.Width-win.BorderOffset() ||
+				slice.HostY+slice.Rows > win.Y+win.Height-win.BorderOffset() {
+				t.Fatalf("browser frame escaped during unzoom: slice=%+v pane=(%d,%d %dx%d)", slice, win.X, win.Y, win.Width, win.Height)
+			}
+		}
+	}
+	if visible == 0 {
+		t.Fatal("the zoom transition lost the browser frame")
+	}
+}
