@@ -134,6 +134,8 @@ github.com/getan/kitty-browse v0.2.22 h1:bQD8f+EppjxNTHABiG2u49QM2zEtyQ17/MhvOga
 github.com/getan/kitty-browse v0.2.22/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
 github.com/getan/kitty-browse v0.2.23 h1:eJCIg93BsChK6VCTtQz/yE+z4eTlO0yWEXb1F1FLd5I=
 github.com/getan/kitty-browse v0.2.23/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
+github.com/getan/kitty-browse v0.2.24 h1:rFws/130LOXut0V1dmjr6fAvtdiFRWaKfD1zajhDiLw=
+github.com/getan/kitty-browse v0.2.24/go.mod h1:v8IX0BFbOdFZzyUq10PZWHJ3pzxfUz+gl24hwApuwsc=
 github.com/getan/tuios-mini v0.10.47 h1:jg5nKm35w/og6lrWyiJeboaN1ladDCRhogHH8ha6nH8=
 github.com/getan/tuios-mini v0.10.47/go.mod h1:LkQhwbjEeC0Gn7+0OLQgCQkdUdLYwrjyQFM7VmNSOQY=
 github.com/getan/tuios-mini v0.10.48 h1:WwyDFsjDJBgxmh+tZ0727Ez1Xkro6IdoLP0zKE2S+Ao=

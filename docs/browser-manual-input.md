@@ -77,3 +77,17 @@ GOLDER_TEST_BROWSER_INPUT=1 \
 Golder v1.5.184 includes the shared-pane fixes from kitty-browse v0.2.19.
 The test needs a real PTY and local sockets; a run blocked at setup does not
 verify the browser input path.
+
+## Operator-input status and cancellation
+
+Golder uses `kitty-browse v0.2.24` to distinguish an active or completed
+`operator.input` from an Agent action in the terminal footer. Manual pointer,
+text and key events also carry the caller's cancellation to their CDP operation,
+with a three-second upper bound. Once dispatched, an input whose outcome is
+unknown must not be automatically retried; it may already have reached the page.
+The operator gate and busy state are released when the canceled operation returns,
+without clearing an existing automation pause.
+
+This fix does not add raw keyboard support for VNC or other canvas-based
+applications. A running Golder process must be rebuilt and restarted to use the
+updated dependency.
