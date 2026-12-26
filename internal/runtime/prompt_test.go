@@ -721,16 +721,13 @@ func TestCodeSearchGuideNamesScopingArgs(t *testing.T) {
 	}
 }
 
-// TestCodeSearchGuideForbidsShellFileViewing pins the rule that has no
-// tool-schema equivalent: viewing a file is read's job, so `cat`/`sed -n`/
-// `head`/`tail` are named as forbidden rather than merely discouraged. The
-// shell stays explicitly allowed for the two shapes the tools genuinely lack
-// (multiline search, aggregation), so the rule does not read as "never use
-// bash".
-func TestCodeSearchGuideForbidsShellFileViewing(t *testing.T) {
+// Ordinary workspace reads prefer the native tool; user-directed terminal
+// panes and remote-only files retain their own reviewed inspection path.
+func TestCodeSearchGuideScopesNativeFileViewing(t *testing.T) {
 	for _, want := range []string{
-		"Never use `cat`, `sed -n`, `head` or `tail` to view a file",
-		"read it with the read tool and its offset/limit",
+		"For ordinary local workspace reads, use the read tool",
+		"offset/limit instead of `cat`, `sed -n`, `head` or `tail`",
+		"user-directed terminal pane",
 		"multiline mode, and aggregating matches",
 	} {
 		if !strings.Contains(codeSearchGuide, want) {

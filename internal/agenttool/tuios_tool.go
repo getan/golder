@@ -69,6 +69,8 @@ func (t *TuiosTool) Description() string {
 		return "Manage panes in the current tuios session: list, capture, wait for output/events, " +
 			"with control limited to this agent's helpers and operator-claimed panes by default. list reports own, control origin/scope, and whether input is currently allowed. " +
 			"For an external pane, host_control:true authorizes only that call; use claim with scope=session and host_control:true in /permissions ask for reusable control, and revoke to remove it. " +
+			"For user-requested file changes in an authorized local or SSH/mosh terminal pane, run may use reviewed commands. " +
+			"apply_patch is preferred for ordinary workspace editing, not a ban on pane operations; pane control or login does not authorize unrelated actions. " +
 			"For a browser pane, claim with scope=session pauses automation and gives the operator manual page input; agent page mutations are refused until revoke and the local Resume automation control. " +
 			"run or send input, create/focus/move/resize/rename/minimize/close a pane. Waits use " +
 			"daemon events, not polling. A new pane with argv defaults to keep_open, preserving startup failures for capture; " +
@@ -136,7 +138,7 @@ const tuiosControlSchema = `{
     "until":{"type":"array","items":{"type":"string"},"description":"agent-state names; default idle, done, needs_input."},
     "mode":{"type":"string","enum":["command","script"],"description":"For run: optional explicit mode. Omit to infer: a remote (SSH/mosh) pane uses script, a local pane uses command. An explicit command on a remote pane is rejected before anything is written."},
     "command":{"type":"string","maxLength":2048,"description":"For run: short interactive shell command, or the body to run as a script on a remote pane when mode is omitted. No newlines/control characters in command mode."},
-    "script":{"type":"string","maxLength":1048576,"description":"For run: verified POSIX sh script, including multiline content, using only existing system tools on the target. Mutually exclusive with command/expect. Runs in a child shell, stdin closed. Leave a blank shell prompt first; no remote installation required."},
+    "script":{"type":"string","maxLength":1048576,"description":"For run: verified POSIX sh script, including authorized file changes in a local or remote pane, using only existing system tools on the target. Mutually exclusive with command/expect. Runs in a child shell, stdin closed. Leave a blank shell prompt first; no remote installation required."},
     "remote":{"type":"boolean","description":"For run script: require an SSH Linux context on a different kernel from this machine; prevents execution in the local shell after SSH drops. Automatically set when SSH is observed; set explicitly if detection is unavailable."},
     "text":{"type":"string","description":"For send: literal text written to the pane."},
     "submit":{"type":"boolean","description":"For send: submit the text with Enter after a short paste wait."},

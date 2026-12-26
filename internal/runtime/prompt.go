@@ -190,12 +190,9 @@ const choiceGuide = "When a step needs the user to choose between concrete optio
 	"decision only the user can make, never for capability approvals (the approval dialog handles " +
 	"those) or a question you can answer by inspecting the project."
 
-// patchGuide teaches the apply_patch format: the single write-path tool, in
-// the codex patch grammar. Kept compact on purpose — the format is regular,
-// and the few rules that prevent malformed patches (hunk prefixes, context
-// lines, the all-or-nothing match behavior) are the ones the model actually
-// gets wrong.
-const patchGuide = "Edit files with the apply_patch tool: one call carries a patch that can add, " +
+// patchGuide teaches the default local patch workflow without forbidding
+// user-directed file operations in an authorized local or remote terminal pane.
+const patchGuide = "Prefer apply_patch for ordinary local workspace edits. One call carries a patch that can add, " +
 	"update, move, or delete any number of files. The patch is plain text in this format:\n\n" +
 	"*** Begin Patch\n" +
 	"*** Add File: path/new.go        (then one \"+\" line per content line)\n" +
@@ -218,8 +215,22 @@ const patchGuide = "Edit files with the apply_patch tool: one call carries a pat
 	"a line another hunk changes. Paths are workspace-relative. Context matching tolerates " +
 	"whitespace and typographic punctuation, but it cannot invent a line that is not there: a " +
 	"failed hunk writes nothing. Do not resend the same patch; read the closest region named in " +
-	"the error and rebuild only that hunk. Never create or edit files through shell redirection " +
-	"or heredocs; apply_patch is the only write path."
+	"the error and rebuild only that hunk.\n\n" +
+	"For a user-requested task in an existing terminal pane, local or already connected through SSH/mosh, " +
+	"reviewed commands through tuios may create or modify files; the local apply_patch tool cannot " +
+	"reach files available only on the remote host. A user-owned pane needs the applicable " +
+	"one-call host_control:true or operator-confirmed session claim. Pane control or a root login " +
+	"does not itself authorize unrelated effects. When the user requested the exact action and the " +
+	"normal gate permits it, do not require the person to run it merely because it is a pane. " +
+	"For SSH/mosh, inspect the current pane and verify " +
+	"the remote host and account before mutation; use tuios run with script and its remote guard. " +
+	"Do not let a dropped SSH connection redirect remote work into a local shell. For large or " +
+	"multiline pane edits, use tuios run with script. Preserve unrelated content and permissions " +
+	"unless the user requested changing them, and verify the result. Changes to access control " +
+	"such as authorized_keys require the user's " +
+	"explicit intent for the target account and public key; do not read or disclose private keys. " +
+	"All calls remain subject to normal security review, pane-control and credential protections. " +
+	"Do not bypass a refusal; if execution state is unknown, inspect it and never automatically replay."
 
 // codeSearchGuide names the grep tool as THE way to search file contents — the
 // grep the model reaches for, so the reflex lands on a tool that respects the
@@ -260,9 +271,11 @@ const codeSearchGuide = "To search code, use the grep tool (file contents) and t
 	"too). Prefer them over a shell pipeline — they respect the workspace boundary, return " +
 	"bounded results, and batch in parallel — and reach for `rg` through bash only for what " +
 	"the tools have no argument for: multiline mode, and aggregating matches (`rg -l | " +
-	"xargs`, `sort -u`, `wc -l`). Never use `cat`, `sed -n`, `head` or `tail` to view a " +
-	"file: read it with the read tool and its offset/limit, which numbers the lines and " +
-	"says when it truncated. When ripgrep is not installed (the environment block says so), " +
+	"xargs`, `sort -u`, `wc -l`). For ordinary local workspace reads, use the read tool and its " +
+	"offset/limit instead of `cat`, `sed -n`, `head` or `tail`: it numbers the lines and says " +
+	"when it truncated. For a user-directed terminal pane " +
+	"workflow or files accessible only through SSH/mosh, use the authorized pane with bounded output; " +
+	"local read tools do not inspect a remote shell. When ripgrep is not installed (the environment block says so), " +
 	"the tools cannot run at all: search from a shell with `grep` and `find` instead. Inside " +
 	"a shell, prefer `rg` when it is installed and fall back to `grep`/`find` when it is not."
 
@@ -382,10 +395,12 @@ const contextGuide = "The context window is finite. Check the remaining budget w
 // says which envelope the call actually ran in (bash_tool's escapeNote), so the
 // guide can tell the model to read that line instead of assuming its request
 // was granted.
-const sandboxGuide = "Shell commands may run inside an OS sandbox that confines file writes to the " +
-	"working directory and $TMPDIR and turns the network off. Create scratch and temporary files " +
-	"inside the working directory or $TMPDIR — never in sibling or home directories, where writes " +
-	"are denied and nothing can be cleaned up from inside the sandbox. If a command legitimately " +
+const sandboxGuide = "Shell commands launched by bash may run inside an OS sandbox that confines file writes to the " +
+	"working directory and $TMPDIR and turns the network off. For sandboxed bash, create scratch and " +
+	"temporary files inside the working directory or $TMPDIR — never in sibling or home directories, " +
+	"where writes are denied and nothing can be cleaned up from inside the sandbox. A user-owned " +
+	"local or SSH pane may be outside that sandbox; its separate control and review rules still apply. " +
+	"If a sandboxed bash command legitimately " +
 	"needs access the sandbox denies, ask for it with sandbox_permissions=\"require_escalated\" and a " +
 	"short justification; that is a normal request, not a failure. The approval mode decides who " +
 	"answers: the reviewer under auto, the user under ask. The result then says which envelope the " +

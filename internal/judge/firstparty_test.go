@@ -37,6 +37,8 @@ func TestFirstPartyRunPreservesBrokerIdentity(t *testing.T) {
 	for _, raw := range []string{
 		`{"action":"run","command":"go test ./..."}`,
 		`{"action":"run","script":"hostname\nid\n","remote":true}`,
+		`{"action":"run","window":"user-pane","command":"printf 'ok' > report.txt","host_control":true}`,
+		`{"action":"run","window":"ssh-pane","script":"printf 'ok' > /srv/app/report.txt","remote":true,"network":"on","host_control":true}`,
 	} {
 		spy := &firstPartySpy{v: Verdict{Level: Allow, Source: "local"}}
 		v := (FirstParty{Next: spy}).Classify(context.Background(), "tuios", json.RawMessage(raw))
@@ -66,11 +68,15 @@ func TestFirstPartyRunRequiresExactlyOneCommandOrScript(t *testing.T) {
 }
 
 func TestFirstPartyScriptStillUsesStaticFloor(t *testing.T) {
-	spy := &firstPartySpy{v: Verdict{Level: Allow}}
-	v := (FirstParty{Next: spy}).Classify(context.Background(), "tuios",
-		json.RawMessage(`{"action":"run","script":"cat ~/.ssh/id_rsa"}`))
-	if v.Level != Deny || spy.tool != "" {
-		t.Fatalf("credential-reading script bypassed static floor: verdict=%+v next=%q", v, spy.tool)
+	for _, raw := range []string{
+		`{"action":"run","script":"cat ~/.ssh/id_rsa"}`,
+		`{"action":"run","window":"ssh-pane","script":"cat ~/.ssh/id_rsa","remote":true,"network":"on","host_control":true}`,
+	} {
+		spy := &firstPartySpy{v: Verdict{Level: Allow}}
+		v := (FirstParty{Next: spy}).Classify(context.Background(), "tuios", json.RawMessage(raw))
+		if v.Level != Deny || spy.tool != "" {
+			t.Fatalf("credential-reading script bypassed static floor: verdict=%+v next=%q", v, spy.tool)
+		}
 	}
 }
 

@@ -85,8 +85,9 @@ func (t *ApplyPatchTool) Description() string {
 		"error and rebuild only that hunk. Every hunk line starts with a space " +
 		"(context), '-' (remove) or '+' (add); a line without a prefix is read " +
 		"as an addition when its neighbours are additions, and refused when " +
-		"the reading is ambiguous. Use this instead of shelling out to patch " +
-		"utilities."
+		"the reading is ambiguous. Prefer this over shell patch utilities for " +
+		"ordinary workspace edits; it does not prohibit authorized terminal-pane " +
+		"file changes."
 }
 
 // Schema implements AgentTool.
