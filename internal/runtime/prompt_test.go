@@ -177,8 +177,8 @@ func TestBuildSystemPromptAdvertisesBatchedToolCalls(t *testing.T) {
 // TestBuildSystemPromptApprovalGuide pins the capability-approval etiquette:
 // the model must batch calls that share a capability, distinguish one-shot
 // risk-reviewer/sandbox/network refusals from recorded path refusals, allow a
-// fresh decision after new authorization or a switch to ask mode, never retry a
-// PTY failure with an escalation, avoid absolute $HOME operands, and ask for
+// fresh decision after new authorization or a switch to ask mode, allow one
+// reviewed safe-to-repeat PTY retry, avoid absolute $HOME operands, and ask for
 // boundary/network grants up front.
 func TestBuildSystemPromptApprovalGuide(t *testing.T) {
 	got, err := BuildSystemPrompt(PromptConfig{
@@ -199,6 +199,9 @@ func TestBuildSystemPromptApprovalGuide(t *testing.T) {
 		"explicitly asks you to run the same call again",
 		"401/403",
 		"pseudo-terminal",
+		"request one reviewed",
+		"the reviewer decides under auto and the user under ask",
+		"never repeat a command whose effects",
 		"in-process or unit test",
 		"absolute $home path",
 		"/boundary readable|writable add",

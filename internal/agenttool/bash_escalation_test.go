@@ -7,12 +7,14 @@ package agenttool
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/seatbelt"
+	"github.com/getan/golder/internal/toolchain"
 )
 
 // TestBashEscapeNoteTellsTheModelTheEnvelope locks the line that closes the
@@ -392,8 +394,12 @@ func TestLooksPTYUnavailable(t *testing.T) {
 		{"The system has no more ptys.  Ask your system administrator to create more.", true},
 		{"expect: out of ptys", true},
 		{"failed to allocate pty: No such file or directory", true},
+		{"failed to create PTY: operation not permitted", true},
+		{"open /dev/ptmx: permission denied", true},
+		{"open pty slave /dev/ttys001: operation not permitted", true},
 		{"cannot allocate pty", true},
 		{"tests passed; pty helpers skipped", false},
+		{"open /dev/ptmx: simulated diagnostic", false},
 		{"bash: /Users/x/y: Operation not permitted", false},
 	}
 	for _, c := range cases {
@@ -417,33 +423,91 @@ func (ptyRunner) SandboxCall(argv []string, _ string, _ seatbelt.CallPolicy) ([]
 	return []string{argv[0], argv[1], "echo '" + ptyUnavailableOutput + "' >&2; exit 1"}, func() {}, nil
 }
 
-// TestBashPTYUnavailableHint: a PTY allocation failure must not look like a
-// path denial. It gets its own hint, which says an escalation cannot create a
-// PTY and points at in-process tests — even when the call did ask for an
-// escalation. This is the loop-breaker for the repeated path-consent dialogs.
+type ptyDeniedRunner struct{ runs int }
+
+func (r *ptyDeniedRunner) SandboxArgv(shell, flag, _, _ string) ([]string, func(), error) {
+	r.runs++
+	return []string{shell, flag, "echo 'failed to create PTY: operation not permitted' >&2; exit 1"}, func() {}, nil
+}
+
+func (r *ptyDeniedRunner) SandboxCall(argv []string, _ string, _ seatbelt.CallPolicy) ([]string, func(), error) {
+	r.runs++
+	return []string{argv[0], argv[1], "echo 'failed to create PTY: operation not permitted' >&2; exit 1"}, func() {}, nil
+}
+
+// The first sandboxed PTY failure may request a reviewed retry; a contained
+// request, enforced sandbox, or failed unconfined attempt must not loop.
 func TestBashPTYUnavailableHint(t *testing.T) {
-	for _, args := range []map[string]any{
-		{"command": "expect -c 'spawn true'"},
-		{
-			"command":             "expect -c 'spawn true'",
-			"sandbox_permissions": "require_escalated",
-			"justification":       "drive the TUI through a pty",
+	tool := &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}}
+	_, err := runBashErr(t, tool, map[string]any{"command": "expect -c 'spawn true'"})
+	if err == nil {
+		t.Fatal("expected the simulated PTY failure")
+	}
+	for _, want := range []string{"pseudo-terminal", `sandbox_permissions="require_escalated"`, "normal reviewer", "safe to repeat", "Omit any toolchain profile"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PTY failure missing %q: %v", want, err)
+		}
+	}
+	_, err = runBashErr(t, &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}, map[string]any{
+		"command": "expect -c 'spawn true'", "sandbox_permissions": "require_escalated", "justification": "test",
+	})
+	if err == nil || !strings.Contains(err.Error(), "not granted") || !strings.Contains(err.Error(), "Do not repeat") {
+		t.Fatalf("contained escalation did not stop: %v", err)
+	}
+	_, err = runBashErr(t, &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}, map[string]any{"command": "expect -c 'spawn true'"})
+	if err == nil || !strings.Contains(err.Error(), "enforced sandbox") || strings.Contains(err.Error(), `sandbox_permissions="require_escalated"`) {
+		t.Fatalf("enforced sandbox offered an escape: %v", err)
+	}
+	args := map[string]any{"command": "printf 'failed to create PTY: operation not permitted\\n' >&2; exit 1", "sandbox_permissions": "require_escalated", "justification": "test"}
+	_, err = runBashCtx(t, agentcore.WithDirectGrant(context.Background()), &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}}, args, nil)
+	if err == nil || !strings.Contains(err.Error(), "without a command sandbox wrapper") || !strings.Contains(err.Error(), "stop and report") {
+		t.Fatalf("unconfined failure did not stop: %v", err)
+	}
+}
+
+func TestBashPTYDenialDoesNotRetryOrOfferADevicePath(t *testing.T) {
+	runner := &ptyDeniedRunner{}
+	asked := 0
+	tool := &BashTool{
+		Dir: t.TempDir(), Sandbox: runner,
+		OnSandboxDenied: func(_ context.Context, _, _ string) SandboxDenialAnswer {
+			asked++
+			return SandboxDenialReAdmitted
 		},
-	} {
-		tool := &BashTool{Dir: t.TempDir(), Sandbox: ptyRunner{}, ForceSandbox: true}
-		_, err := runBashErr(t, tool, args)
-		if err == nil {
-			t.Fatal("expected the PTY probe to fail")
-		}
-		if !strings.Contains(err.Error(), "pseudo-terminal") || !strings.Contains(err.Error(), "do not retry") {
-			t.Errorf("PTY failure should carry the no-retry hint, got: %v", err)
-		}
-		if strings.Contains(err.Error(), "retry it once with sandbox_permissions") {
-			t.Errorf("PTY failure must not advise an escalation retry: %v", err)
-		}
-		if strings.Contains(err.Error(), "was not granted") {
-			t.Errorf("PTY failure is a capability answer, not a denied escalation: %v", err)
-		}
+	}
+	args := map[string]any{"command": "go test ./example"}
+	res, err := runBashCtx(t, context.Background(), tool, args, nil)
+	if err == nil || !strings.Contains(err.Error(), `sandbox_permissions="require_escalated"`) {
+		t.Fatalf("missing reviewed retry guidance: %v", err)
+	}
+	details, _ := res.Details.(map[string]any)
+	if runner.runs != 1 || asked != 0 || details["ptyUnavailable"] != true || details["envelope"] != "sandbox" {
+		t.Fatalf("runs=%d path prompts=%d details=%v", runner.runs, asked, details)
+	}
+}
+
+func TestPTYStartFailureReportsIntendedEnvelopeWithoutClaimingExecution(t *testing.T) {
+	res := ptyStartFailure(errors.New("open /dev/ptmx: operation not permitted"), true, false, false)
+	details, _ := res.Details.(map[string]any)
+	if !res.IsError || details["ptyUnavailable"] != true || details["commandStarted"] != false || details["intendedEnvelope"] != "sandbox" {
+		t.Fatalf("startup failure metadata = %+v", res)
+	}
+	if _, ok := details["envelope"]; ok || !strings.Contains(resultText(res), "parent process") {
+		t.Fatalf("startup failure claimed execution or omitted its limitation: %+v", res)
+	}
+}
+
+func TestBashPTYFailureWithGoProfileKeepsReviewedRetryHint(t *testing.T) {
+	plan := toolchain.Plan{Name: "go", Binding: "bound", Executable: "/usr/local/go/bin/go"}
+	runner := &ptyDeniedRunner{}
+	tool := &BashTool{
+		Dir: t.TempDir(), Sandbox: runner, Permissions: permissions.New(permissions.Auto),
+		ResolveToolchain: func(context.Context, string, string) (toolchain.Plan, error) { return plan, nil },
+	}
+	ctx := agentcore.WithToolchainGrant(context.Background(), agentcore.ToolchainGrant{Name: plan.Name, Binding: plan.Binding, Executable: plan.Executable})
+	_, err := runBashCtx(t, ctx, tool, map[string]any{"command": "go test ./example", "profile": "go"}, nil)
+	if err == nil || !strings.Contains(err.Error(), `sandbox_permissions="require_escalated"`) || !strings.Contains(err.Error(), "Omit any toolchain profile") || runner.runs != 1 {
+		t.Fatalf("profile PTY failure: runs=%d err=%v", runner.runs, err)
 	}
 }
 

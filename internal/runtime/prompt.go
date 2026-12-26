@@ -437,8 +437,13 @@ const approvalGuide = "Approvals are capability answers for one call, not perman
 	"Never report a refusal as a permanent property of a credential, host, or tool, and never call a " +
 	"credential invalid without an actual authentication result (401/403). Say what happened: which call " +
 	"was turned down, by whom, and what would make it decidable. " +
-	"When the sandbox reports that it cannot allocate a pseudo-terminal (PTY), do not retry with " +
-	"sandbox_permissions=\"require_escalated\"; use an in-process or unit test instead. " +
+	"When a sandboxed command cannot allocate a pseudo-terminal (PTY), assess whether it is safe " +
+	"to repeat and whether sandbox restrictions may be responsible. If so, request one reviewed " +
+	"outside-sandbox retry with sandbox_permissions=\"require_escalated\" and a short justification; " +
+	"the reviewer decides under auto and the user under ask. Never repeat a command whose effects " +
+	"or execution state are unknown. If the request is not granted or the retry fails, stop and " +
+	"report it; an escape may not solve host PTY exhaustion. Use an in-process or unit test when " +
+	"appropriate. " +
 	"Never redirect GOCACHE, GOMODCACHE or GOPATH into the repository to evade the sandbox; use " +
 	"the installed Go defaults, and request the exact cache path once if the boundary denies it. " +
 	"For Go builds/tests, prefer bash profile=\"go\" to request scoped SDK/module reads and build-cache writes; " +

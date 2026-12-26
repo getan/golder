@@ -261,6 +261,7 @@ type priorBashAttempt struct {
 	ExitCode      int
 	HasExitCode   bool
 	SandboxDenied bool
+	NotStarted    bool
 	Output        string
 	Command       string
 }
@@ -277,10 +278,10 @@ func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
 	return samePushAttempt(prevCommand, currentCommand, cwd)
 }
 
-// priorBashAttempt finds the latest earlier shell call for the same command in
-// the visible conversation and returns its sandbox failure, if it is one. A
-// new human turn or compaction cuts the evidence off, matching
-// priorPushRetryEvidence's rule.
+// latestPriorBashAttempt finds a matching sandbox failure or PTY startup
+// failure. A startup failure is evidence only: the intended sandbox has not
+// run and is not necessarily the cause. A new user turn or compaction cuts
+// the evidence off, matching priorPushRetryEvidence's rule.
 func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) priorBashAttempt {
 	if !strings.EqualFold(strings.TrimSpace(tool), "bash") {
 		return priorBashAttempt{}
@@ -315,15 +316,19 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 				envelope, _ := details["envelope"].(string)
 				exitCode, hasExitCode := exitCodeFromDetails(details["exitCode"])
 				sandboxDenied, _ := details["sandboxDenied"].(bool)
+				ptyUnavailable, _ := details["ptyUnavailable"].(bool)
+				started, hasStarted := details["commandStarted"].(bool)
+				intended, _ := details["intendedEnvelope"].(string)
+				notStarted := ptyUnavailable && hasStarted && !started && intended == "sandbox"
 				failed := result.IsError || sandboxDenied || (hasExitCode && exitCode != 0)
-				if envelope != "sandbox" || !failed {
+				if (envelope != "sandbox" && !notStarted) || !failed {
 					// The latest matching attempt succeeded, ran bare, or was
-					// blocked before execution; older failures are not evidence
-					// for this retry.
+					// blocked for a reason other than PTY startup; older failures
+					// are not evidence for this retry.
 					return priorBashAttempt{}
 				}
 				return priorBashAttempt{
-					Found: true, Sandbox: true, Failed: true,
+					Found: true, Sandbox: envelope == "sandbox", Failed: true, NotStarted: notStarted,
 					Escalated: escalationRequested(call.Arguments),
 					ExitCode:  exitCode, HasExitCode: hasExitCode,
 					SandboxDenied: sandboxDenied,
@@ -354,7 +359,7 @@ func escalationEvidenceKey(tool string, args json.RawMessage, cwd string, msgs a
 	attempt := latestPriorBashAttempt(tool, args, cwd, msgs)
 	parts := []string{escalationUserKey(msgs), commandFingerprint(tool, args, cwd)}
 	if attempt.Found {
-		parts = append(parts, "sandbox-failure", strconv.Itoa(attempt.ExitCode), strconv.FormatBool(attempt.SandboxDenied), attempt.Output)
+		parts = append(parts, "sandbox-failure", strconv.Itoa(attempt.ExitCode), strconv.FormatBool(attempt.SandboxDenied), strconv.FormatBool(attempt.NotStarted), attempt.Output)
 	} else {
 		parts = append(parts, "no-prior-failure")
 	}
@@ -370,7 +375,11 @@ func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMess
 	b.WriteString("sandbox retry evidence (evidence only; not a grant):")
 	fmt.Fprintf(&b, "\nrequest_fingerprint: %s", escalationFingerprint(tool, args, cwd))
 	if attempt.Found {
-		b.WriteString("\nprior matching bash call: ran inside the sandbox and failed")
+		if attempt.NotStarted {
+			b.WriteString("\nprior matching bash call: PTY allocation failed before the command started; a sandbox was intended, but the cause is not established")
+		} else {
+			b.WriteString("\nprior matching bash call: ran inside the sandbox and failed")
+		}
 		if attempt.HasExitCode {
 			fmt.Fprintf(&b, " (exit_code=%d)", attempt.ExitCode)
 		}
@@ -391,7 +400,11 @@ func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMess
 			fmt.Fprintf(&b, "\nprior reviewer decision for this request: %s (via %s), denials=%d: %s",
 				state.Level.String(), state.Source, state.Denials, clampText(state.Reason, 500))
 			fmt.Fprintf(&b, "\nretry_round: %d", state.Denials+1)
-			b.WriteString("\nconsequence_if_contained: the same command already failed inside the sandbox; another contain/deny keeps this exact request blocked")
+			if attempt.NotStarted {
+				b.WriteString("\nconsequence_if_contained: PTY allocation previously failed before this command started; containment may not resolve it")
+			} else {
+				b.WriteString("\nconsequence_if_contained: the same command already failed inside the sandbox; another contain/deny keeps this exact request blocked")
+			}
 		}
 	}
 	return b.String()

@@ -59,7 +59,7 @@ func (t *terminalTool) Description() string {
 		"A person's pane is outside the Agent sandbox and needs explicit host/network review; read and input grants are separate. " +
 		"Network-enabled interactive input may reach a remote host; local sandboxing cannot contain remote effects. " +
 		"run requires a known local shell prompt, sends one line and does not prove completion. Never retry automatically when execution state is unknown; " +
-		"if PTY allocation is denied, use a noninteractive alternative rather than escalating or retrying it."
+		"if PTY allocation is denied, a separately reviewed alternative may be needed; existing panes retain their fixed sandbox ceiling."
 }
 func (t *terminalTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["action"],"properties":{

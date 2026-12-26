@@ -334,7 +334,9 @@ func (t *BashTool) Description() string {
 		"asks for a one-call escape (the reviewer decides that under auto, the user " +
 		"under ask; a declined request leaves the command in the sandbox). Network " +
 		"access alone never requires " +
-		"running outside the sandbox. Set tty=true " +
+		"running outside the sandbox. If a sandboxed command cannot allocate a PTY, " +
+		"a safe-to-repeat command may request one reviewed outside-sandbox retry; " +
+		"a request is not an approval and must not bypass the gate. Set tty=true " +
 		"for interactive programs whose stdin must be written (a REPL, a pager, a " +
 		"prompt). The tool has no \"description\" argument: put a short reason in " +
 		"justification. A non-zero " +
@@ -484,6 +486,8 @@ func looksPTYUnavailable(output string) bool {
 		"out of ptys",
 		"no ptys available",
 		"failed to allocate pty",
+		"failed to create pty:",
+		"failed to open pty:",
 		"cannot allocate pty",
 		"could not allocate pty",
 		"unable to allocate pty",
@@ -493,15 +497,34 @@ func looksPTYUnavailable(output string) bool {
 			return true
 		}
 	}
+	if strings.Contains(lower, "open /dev/ptmx:") || strings.Contains(lower, "open pty slave ") {
+		return strings.Contains(lower, "operation not permitted") || strings.Contains(lower, "permission denied")
+	}
 	return false
 }
 
-// ptyUnavailableHint stops the escalation loop a PTY failure would otherwise
-// start. A pseudo-terminal is an OS capability, not a file path: no sandbox
-// escape grants one, so retrying with require_escalated repeats the same
-// human-facing path-consent dialog without ever fixing the failure. The
-// alternative is to test the interactive behavior in-process.
-const ptyUnavailableHint = "\n[pty: this environment cannot allocate a pseudo-terminal (the sandbox provides no PTYs). A sandbox_permissions=\"require_escalated\" retry will not create one — do not retry it. Test the interactive/TUI behavior with an in-process or unit test instead.]"
+// PTY output is evidence of a capability failure, not proof that an escape
+// will fix it. Only the ordinary permission gate can authorize another call.
+func ptyUnavailableHint(sandboxed, requested, enforced bool) string {
+	switch {
+	case !sandboxed:
+		return "\n[pty: a pseudo-terminal could not be allocated without a command sandbox wrapper. An outer sandbox, host restriction or PTY exhaustion may still be responsible; stop and report the failure.]"
+	case requested:
+		return "\n[pty: the requested outside-sandbox execution was not granted; the command remained sandboxed. Do not repeat the same request; report the result.]"
+	case enforced:
+		return "\n[pty: the command is in enforced sandbox mode, which does not allow a one-call escape. Report the limitation or use an in-process test.]"
+	default:
+		return "\n[pty: a pseudo-terminal could not be allocated in a sandboxed command or its startup. If sandbox restrictions may be responsible and the command is safe to repeat, request one retry with sandbox_permissions=\"require_escalated\" and a short justification; the normal reviewer decides under auto and the user under ask. Omit any toolchain profile from the escape request. Do not replay unknown or partial effects. If the request is denied or the retry fails, stop and report it; an escape may not fix host PTY exhaustion or a restriction on the parent process.]"
+	}
+}
+
+// ptyStartFailure reports the envelope that was planned without claiming the
+// command or its sandbox wrapper actually started.
+func ptyStartFailure(err error, sandboxed, requested, enforced bool) agentcore.AgentToolResult {
+	result := errorResult(fmt.Sprintf("bash: could not start command: %v%s", err, ptyUnavailableHint(sandboxed, requested, enforced)))
+	result.Details = map[string]any{"ptyUnavailable": true, "commandStarted": false, "intendedEnvelope": envelopeDetail(sandboxed)}
+	return result
+}
 
 // bashYield clamps the caller's yield window, defaulting to bashDefaultYield.
 func bashYield(ms int) time.Duration {
@@ -671,6 +694,9 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent("")}},
 				fmt.Errorf("bash: could not start shell %q: %v (cwd %q, argv %s). On Windows install Git for Windows (Git Bash) or configure BashTool.Shell; otherwise PowerShell/cmd are used", shell.path, execErr.Err, t.Dir, shellArgvPreview(argv))
 		}
+		if a.TTY && looksPTYUnavailable(err.Error()) {
+			return ptyStartFailure(err, sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), t.ForceSandbox), nil
+		}
 		return errorResult(fmt.Sprintf("bash: could not start command: %v", err)), nil
 	}
 	actualEnvelope = envelopeDetail(sandboxed)
@@ -700,9 +726,8 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	// result content), not to the user's view.
 	hint := ""
 	sandboxDenied := sandboxed && snap.ExitCode != 0 && looksSandboxDenied(out)
-	// A missing PTY is a capability answer, not a sandbox-path denial: no
-	// escalation can create one, so it gets its own hint before the sandbox
-	// advice and the retry loop it would otherwise invite.
+	// PTY failures receive a specific bounded, reviewed retry hint. A sandbox
+	// escape is not guaranteed to fix a host-level PTY failure.
 	ptyUnavailable := snap.ExitCode != 0 && looksPTYUnavailable(out)
 	gitPushFailed := sandboxed && snap.ExitCode != 0 && judge.ContainsLiteralGitPush(a.Command)
 	switch {
@@ -713,7 +738,7 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			hint = gitPushFailureHint
 		}
 	case ptyUnavailable:
-		hint = ptyUnavailableHint
+		hint = ptyUnavailableHint(sandboxed, strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated), t.ForceSandbox)
 	case sandboxDenied:
 		if strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated) {
 			hint = sandboxEscalationDeniedHint
@@ -753,10 +778,10 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	// second denial, leaves the original failure in place. Escalation requests
 	// are skipped: the escape flow already had its say about that path.
 	denialPath := ""
-	if sandboxDenied && a.Profile != "" {
+	if sandboxDenied && !ptyUnavailable && a.Profile != "" {
 		hint = "\n[toolchain profile: scoped permissions were retained inside the sandbox. No automatic retry or escape was performed. Inspect the denied access and request the missing capability in a new reviewed call; go-download additionally requests module-cache writes, while network=on is separate.]"
 	}
-	if sandboxDenied && a.Profile == "" && !gitPushFailed && t.OnSandboxDenied != nil && !sandboxRetryDone(ctx) &&
+	if sandboxDenied && !ptyUnavailable && a.Profile == "" && !gitPushFailed && t.OnSandboxDenied != nil && !sandboxRetryDone(ctx) &&
 		!strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated) {
 		// The denial's own message is the ground truth about which path was
 		// refused: the OS prints the file the syscall failed on, read or write,
@@ -774,7 +799,7 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			}
 		}
 	}
-	if sandboxDenied && !gitPushFailed && denialPath == "" {
+	if sandboxDenied && !ptyUnavailable && !gitPushFailed && denialPath == "" {
 		// Every path the OS named was system-protected or credential material.
 		// Offering a one-click path grant would be a lie: SIP will still refuse
 		// /private/var/select/sh, and ~/.ssh/known_hosts is not something this
@@ -816,6 +841,9 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		}
 		if sandboxDenied {
 			details["sandboxDenied"] = true
+		}
+		if ptyUnavailable {
+			details["ptyUnavailable"] = true
 		}
 		if rgMissing {
 			details["rgMissing"] = true

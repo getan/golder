@@ -74,6 +74,58 @@ func TestEscalationReviewReceivesFailureAndPriorDenialEvidence(t *testing.T) {
 	}
 }
 
+func TestPTYRetryEvidenceIsReviewedNotAnAutomaticGrant(t *testing.T) {
+	cwd := t.TempDir()
+	command := "go test ./example"
+	args := escalationArgsJSON(t, command, "the sandbox could not allocate the PTY needed by the test")
+	msgs := failedSandboxMessages(command, "failed to create PTY: operation not permitted")
+	ctx := agentcore.WithMessageSnapshot(context.Background(), msgs)
+	evidence := priorEscalationEvidence(ctx, "bash", args, cwd, msgs)
+	if !strings.Contains(evidence, "evidence only; not a grant") || !strings.Contains(evidence, "failed to create PTY") {
+		t.Fatalf("PTY failure evidence missing: %s", evidence)
+	}
+	classifier := &countingConsentClassifier{v: Verdict{Level: Contain, Source: "llm", Reasons: []string{"keep isolated"}}}
+	gate := ConsentGate(ConsentOpts{
+		Mode: permissions.New(permissions.Auto), Cwd: cwd, Classifier: classifier,
+		Escalation: NewEscalationMemo(), Sandboxed: func(string) bool { return true },
+	})
+	decision := gate(ctx, agentcore.AgentToolCall{ID: "pty-retry", Name: "bash", Arguments: args})
+	if classifier.calls != 1 || decision == nil || decision.Direct || !decision.Sandbox {
+		t.Fatalf("PTY retry bypassed review or containment: calls=%d decision=%+v", classifier.calls, decision)
+	}
+	approved := &countingConsentClassifier{v: Verdict{Level: Confirm, Source: "llm", Risk: "low", Reasons: []string{"bounded retry"}}}
+	gate = ConsentGate(ConsentOpts{
+		Mode: permissions.New(permissions.Auto), Cwd: cwd, Classifier: approved,
+		Escalation: NewEscalationMemo(), Sandboxed: func(string) bool { return true },
+	})
+	decision = gate(ctx, agentcore.AgentToolCall{ID: "pty-approved", Name: "bash", Arguments: args})
+	if approved.calls != 1 || decision == nil || decision.Block || !decision.Direct || decision.Sandbox {
+		t.Fatalf("approved PTY retry did not receive one reviewed direct grant: calls=%d decision=%+v", approved.calls, decision)
+	}
+}
+
+func TestPTYStartupFailureEvidenceDoesNotClaimSandboxRan(t *testing.T) {
+	cwd := t.TempDir()
+	command := "interactive-test"
+	args := escalationArgsJSON(t, command, "PTY allocation failed")
+	msgs := failedSandboxMessages(command, "open /dev/ptmx: operation not permitted")
+	msgs[2] = agentcore.ToolResultMessage{
+		RoleField: agentcore.RoleToolResult, ToolCallID: "old-call", ToolName: "bash", IsError: true,
+		Content: agentcore.ContentList{agentcore.NewTextContent("open /dev/ptmx: operation not permitted")},
+		Details: map[string]any{"ptyUnavailable": true, "commandStarted": false, "intendedEnvelope": "sandbox"},
+	}
+	evidence := priorEscalationEvidence(context.Background(), "bash", args, cwd, msgs)
+	if !strings.Contains(evidence, "before the command started") || !strings.Contains(evidence, "cause is not established") || strings.Contains(evidence, "ran inside the sandbox") {
+		t.Fatalf("startup failure evidence misstates execution: %s", evidence)
+	}
+	result := msgs[2].(agentcore.ToolResultMessage)
+	result.Details = map[string]any{"ptyUnavailable": true, "commandStarted": false, "intendedEnvelope": "bare"}
+	msgs[2] = result
+	if attempt := latestPriorBashAttempt("bash", args, cwd, msgs); attempt.Found {
+		t.Fatalf("unconfined startup failure was presented as sandbox evidence: %+v", attempt)
+	}
+}
+
 type countingConsentClassifier struct {
 	calls int
 	v     Verdict
