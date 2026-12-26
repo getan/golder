@@ -14,9 +14,10 @@ import (
 const displaySettingsVersion = 1
 
 type DisplaySettings struct {
-	Version   int     `json:"version"`
-	Theme     string  `json:"theme"`
-	FontScale float32 `json:"font_scale"`
+	Version             int     `json:"version"`
+	Theme               string  `json:"theme"`
+	FontScale           float32 `json:"font_scale"`
+	ShowAllTitleActions bool    `json:"show_all_title_actions,omitempty"`
 }
 
 func DefaultDisplaySettings() DisplaySettings {

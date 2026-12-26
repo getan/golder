@@ -1,6 +1,7 @@
 package mygoui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,28 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/getan/golder/gui/appsession"
 )
+
+func TestTodoCardRendersPlanStatesAndMultilineTasks(t *testing.T) {
+	output := "Todos:\n  [x] Investigate\n  [~] Implement\nsecond line\n  [ ] Verify (tests completed)\n(1/3 completed)"
+	want := []todoEntry{{status: "x", text: "Investigate"}, {status: "~", text: "Implement\nsecond line"}, {status: " ", text: "Verify (tests completed)"}}
+	if got := todoEntries(output); !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %#v, want %#v", got, want)
+	}
+	for _, dark := range []bool{false, true} {
+		tt := ui.NewTester(func(c *ui.Context) { renderTodoCard(c, output, c.Theme()) }, 600, 300)
+		tt.SetDark(dark)
+		for _, text := range []string{"Plan", "1 / 3 completed", "Investigate", "Implement\nsecond line", "Verify (tests completed)"} {
+			if !tt.HasText(text) {
+				t.Fatalf("dark=%t: missing %q in %q", dark, text, tt.Texts())
+			}
+		}
+		for _, label := range []string{"Completed", "In progress", "Pending"} {
+			if _, ok := tt.Find(label); !ok {
+				t.Fatalf("dark=%t: missing status %q", dark, label)
+			}
+		}
+	}
+}
 
 func TestTranscriptCtrlLFindsNewestPlan(t *testing.T) {
 	for _, focus := range []string{"composer", "none"} {

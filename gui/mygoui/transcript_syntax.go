@@ -71,21 +71,6 @@ func shellWords(out []ui.Span, plain ui.Span, command, dark bool) ([]ui.Span, bo
 	return out, command
 }
 
-func todoSpans(text string, t *ui.Theme) []ui.Span {
-	var spans []ui.Span
-	for line := range strings.SplitAfterSeq(text, "\n") {
-		span := ui.Span{Text: line, Color: t.TextMuted}
-		switch {
-		case strings.HasPrefix(line, "  [~]"):
-			span.Color, span.Weight = t.Accent, 600
-		case strings.HasPrefix(line, "  [ ]"):
-			span.Color = t.Text
-		}
-		spans = append(spans, span)
-	}
-	return spans
-}
-
 func todoStats(text string) (done, total, active int) {
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -103,45 +88,66 @@ func todoStats(text string) (done, total, active int) {
 	return done, total, active
 }
 
-func todoLineSpans(line string, t *ui.Theme) []ui.Span {
-	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "[x]") || strings.HasPrefix(trimmed, "[X]") {
-		return []ui.Span{{Text: line, Color: t.TextMuted, Weight: 400}}
-	}
-	if strings.HasPrefix(trimmed, "[~]") {
-		return []ui.Span{{Text: line, Color: t.Accent, Weight: 600}}
-	}
-	if strings.HasPrefix(trimmed, "[ ]") {
-		return []ui.Span{{Text: line, Color: t.Text}}
-	}
-	return []ui.Span{{Text: line, Color: t.TextMuted}}
+type todoEntry struct {
+	status string
+	text   string
 }
 
-// renderTodoCard follows Alma's TaskList shape: a compact progress header,
-// explicit active/completed counts, and a checklist whose current item keeps
-// the accent while completed items recede into muted text.
-func renderTodoCard(c *ui.Context, output string, t *ui.Theme) {
-	done, total, active := todoStats(output)
-	ui.Column(c.Key("todo-plan")).Padding(8, 10).Gap(6).Radius(8).Background(t.Surface).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "☑").TextColor(t.Accent).FontWeight(700)
-			ui.Text(c, "Plan").FontWeight(600)
-			ui.Text(c, fmt.Sprintf("%d/%d completed", done, total)).FontSize(11.5).TextColor(t.TextMuted)
-			if active > 0 {
-				ui.Text(c, fmt.Sprintf("· %d active", active)).FontSize(11.5).TextColor(t.Accent)
-			}
-		})
-		if total > 0 {
-			ui.Row(c).Height(3).FillWidth().Background(t.Border).Children(func() {
-				ui.Box(c).WidthPercent(float32(done) / float32(total) * 100).FillHeight().Background(t.Success)
-			})
+func todoEntries(output string) []todoEntry {
+	var entries []todoEntry
+	for _, line := range strings.Split(truncate(output, 12000), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "Todos:") {
+			continue
 		}
-		for _, line := range strings.Split(truncate(output, 12000), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || strings.HasPrefix(trimmed, "Todos:") || strings.HasSuffix(trimmed, "completed)") {
+		if len(trimmed) >= 3 && trimmed[0] == '[' && trimmed[2] == ']' {
+			status := strings.ToLower(trimmed[1:2])
+			if status == "x" || status == "~" || status == " " {
+				entries = append(entries, todoEntry{status: status, text: strings.TrimSpace(trimmed[3:])})
 				continue
 			}
-			ui.RichText(c, todoLineSpans(line, t)...).FontSize(12.5).Selectable().Wrap()
+		}
+		if strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, " completed)") {
+			continue
+		}
+		if len(entries) > 0 {
+			entries[len(entries)-1].text += "\n" + trimmed
+		} else {
+			entries = append(entries, todoEntry{text: trimmed})
+		}
+	}
+	return entries
+}
+
+var todoPendingIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>`))
+var todoActiveIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8" opacity=".3"/><path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg>`))
+var todoDoneIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m8 12 2.7 2.7L16.5 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+
+// A quiet checklist, inspired by the compact Codex plan dropdown: the status
+// lives in the icon, while the task text remains easy to scan and select.
+func renderTodoCard(c *ui.Context, output string, t *ui.Theme) {
+	done, total, _ := todoStats(output)
+	entries := todoEntries(output)
+	ui.Column(c.Key("todo-plan")).Padding(12, 14).Gap(10).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Plan").FontSize(12.5).FontWeight(600).Grow(1)
+			ui.Text(c, fmt.Sprintf("%d / %d completed", done, total)).FontSize(11).TextColor(t.TextMuted)
+		})
+		if len(entries) == 0 {
+			ui.Text(c, "No tasks").FontSize(12).TextColor(t.TextMuted)
+		}
+		for _, entry := range entries {
+			icon, iconColor, textColor, label := todoPendingIcon, t.TextMuted, t.Text, "Pending"
+			switch entry.status {
+			case "x":
+				icon, textColor, label = todoDoneIcon, t.TextMuted, "Completed"
+			case "~":
+				icon, iconColor, label = todoActiveIcon, t.Accent, "In progress"
+			}
+			ui.Row(c).Gap(9).AlignItems(ui.Start).Children(func() {
+				ui.Icon(c, icon).Size(16, 16).TextColor(iconColor).Label(label)
+				ui.Text(c, entry.text).FontSize(12.5).TextColor(textColor).Grow(1).Selectable().Wrap()
+			})
 		}
 	})
 }

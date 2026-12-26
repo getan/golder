@@ -148,8 +148,9 @@ Two optional surfaces need runtime pieces:
   read-only and names the active writer;
 - turns: streamed Markdown, thinking (collapsed), compact failure panels and
   grouped, indentation-preserving `apply_patch` diff cards with bounded output,
-  compaction and provider notices, cancel. Messages entered during a run are
-  queued per session and delivered after the current tool batch or response;
+  compaction and provider notices, cancel. Restored compaction checkpoints
+  show a short notice; expand it to inspect the saved summary. Messages entered
+  during a run are queued per session and delivered after the current tool batch or response;
   edit or remove a pending message before delivery. Stop interrupts the run and
   sends any remaining queued input next. Pending inputs remain in memory until
   delivered and persisted in the conversation;
@@ -185,7 +186,13 @@ Two optional surfaces need runtime pieces:
   alone does not change this loaded/saved status. No environment variable is
   needed for normal GUI configuration. `GOLDER_PROXY`, when set, overrides the saved URL. Browser
   proxy URLs cannot include credentials or paths.
-- extensions: a native manager for checksummed first-party package install,
+- title actions: the toolbar starts collapsed. Actions appear when their panel
+  is active or the current conversation uses the associated tool; the ellipsis
+  expands or collapses all six actions and remembers the choice across restarts;
+- extensions: the native Extension Market lists installed and configured
+  extensions first, followed by available packages. Select a row to expand its
+  management details; custom configured sources appear alongside packages.
+  It supports checksummed first-party package install,
   exact source review, named-secret configuration, browser OAuth, safe
   phase-coded failures, one-click helper update/rebinding, separate bundled /
   installed / active and application/user-auth status, test, enable/disable,

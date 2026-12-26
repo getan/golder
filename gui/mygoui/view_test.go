@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/getan/golder/gui/appsession"
+	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/remotecontrol"
 )
 
@@ -25,7 +26,7 @@ func testApp() *App {
 		exploreCache:    map[string]explorePresentationCache{},
 		fileEntries:     map[string][]appsession.ProjectFileEntry{},
 		fileLoading:     map[string]bool{},
-		display:         appsession.DisplaySettings{Theme: "system", FontScale: 1},
+		display:         appsession.DisplaySettings{Theme: "system", FontScale: 1, ShowAllTitleActions: true},
 		status: appsession.Status{
 			Model:      "test-model",
 			Provider:   "test-provider",
@@ -253,6 +254,8 @@ func TestExtensionsSettingsRendersManagedLarkWizard(t *testing.T) {
 	a := testApp()
 	a.settingsOpen = true
 	a.settingsTab = 2
+	a.marketPackages = []extensions.PackageView{{ID: "lark", Name: "Lark + Project", Installed: true}}
+	a.marketSelected = "mcp:lark"
 	a.extension = appsession.LarkExtensionSettings{
 		ExtensionPackageView: appsession.ExtensionPackageView{
 			ID: "lark", Name: "Lark + Project", Description: "Lark services",

@@ -17,12 +17,12 @@ func TestDisplaySettingsDefaultAndRoundTrip(t *testing.T) {
 	if err != nil || defaults.Theme != "system" || defaults.FontScale <= 1 {
 		t.Fatalf("defaults=%+v err=%v", defaults, err)
 	}
-	want := DisplaySettings{Theme: "dark", FontScale: 1.2}
+	want := DisplaySettings{Theme: "dark", FontScale: 1.2, ShowAllTitleActions: true}
 	if err := SaveDisplaySettings(want); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadDisplaySettings()
-	if err != nil || got.Theme != "dark" || math.Abs(float64(got.FontScale-1.2)) > .001 {
+	if err != nil || got.Theme != "dark" || math.Abs(float64(got.FontScale-1.2)) > .001 || !got.ShowAllTitleActions {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 	info, err := os.Stat(filepath.Join(home, golderhome.GUIDisplayFile))

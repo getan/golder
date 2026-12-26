@@ -45,6 +45,7 @@ type transcriptWindow struct {
 	hasScrollY      bool
 	jumpPending     bool
 	upScrollPending bool
+	historyPending  bool
 	followSelection bool
 	unseen          int
 	remeasure       bool
@@ -174,6 +175,11 @@ func (a *App) allTranscriptText(rows []transcriptRow) string {
 		case appsession.ItemThinking:
 			if a.thinkingOpen[item.ID] && item.Text != "" {
 				paragraphs = append(paragraphs, item.Text)
+			}
+		case appsession.ItemCompaction:
+			paragraphs = append(paragraphs, item.Text)
+			if a.thinkingOpen[item.ID] && item.Details != "" {
+				paragraphs = append(paragraphs, item.Details)
 			}
 		}
 	}
@@ -317,7 +323,7 @@ func (a *App) toggleAllTranscriptDetails() {
 	open := !anyOpen
 	for _, item := range a.items {
 		switch item.Kind {
-		case appsession.ItemThinking:
+		case appsession.ItemThinking, appsession.ItemCompaction:
 			a.thinkingOpen[item.ID] = open
 		case appsession.ItemTool:
 			if item.Tool != nil && (!a.toolPinned[item.ID] || open) {

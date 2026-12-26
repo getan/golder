@@ -137,7 +137,8 @@ func (a *App) saveMCPAdd(enable bool) {
 				if strings.HasPrefix(f.err, "MCP saved") {
 					f.drafts = nil
 					f.selection, f.phase = "", "done"
-					f.note = "The source was saved. Close this panel, then use Authorize or Test below."
+					f.note = "The source was saved. Close this panel, then use Authorize or Test in its market details."
+					a.marketSelected = "mcp:" + draft.ID
 				}
 				a.loadExtensionSettings()
 				return
@@ -157,6 +158,7 @@ func (a *App) saveMCPAdd(enable bool) {
 			} else {
 				f.selection = f.drafts[0].ID
 			}
+			a.marketSelected = "mcp:" + draft.ID
 			a.loadExtensionSettings()
 		})
 	}()

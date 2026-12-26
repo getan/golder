@@ -202,10 +202,10 @@ func (a *App) titleBar(c *ui.Context) {
 		}
 		ui.Text(c, name).FontSize(13).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(320)
 		ui.Spacer(c)
-		if remoteTitleIconButton(c, a.remoteServer != nil).Clicked() {
+		if (a.display.ShowAllTitleActions || a.remoteOpen || a.remoteServer != nil) && remoteTitleIconButton(c, a.remoteServer != nil).Clicked() {
 			a.remoteOpen = true
 		}
-		if titleIconButton(c, "files", filesMonochromeIcon, "Files", "Browse project files", a.filesOpen, false).Clicked() {
+		if (a.display.ShowAllTitleActions || a.filesOpen || a.titleActionsUsed["files"]) && titleIconButton(c, "files", filesMonochromeIcon, "Files", "Browse project files", a.filesOpen, false).Clicked() {
 			if a.filesOpen {
 				a.filesOpen = false
 			} else {
@@ -216,7 +216,7 @@ func (a *App) titleBar(c *ui.Context) {
 		if changes > 0 {
 			changesTip = fmt.Sprintf("Git · %d files · +%d −%d", changes, a.changes.Added, a.changes.Deleted)
 		}
-		if titleIconButton(c, "changes", changesMonochromeIcon, "Git", changesTip, a.changesOpen, false).Clicked() {
+		if (a.display.ShowAllTitleActions || a.changesOpen || a.titleActionsUsed["changes"]) && titleIconButton(c, "changes", changesMonochromeIcon, "Git", changesTip, a.changesOpen, false).Clicked() {
 			if a.changesOpen {
 				a.closeChangesPanel()
 			} else {
@@ -226,7 +226,7 @@ func (a *App) titleBar(c *ui.Context) {
 			}
 		}
 		computerPresent := a.computerOpen || a.computerSession != nil && a.computerSession.Status().Active
-		if titleIconButton(c, "computer", computerMonochromeIcon, "Computer Use", "Select or view a controlled application window", a.rightPanelVisible(rightPanelComputer), computerPresent).Clicked() {
+		if (a.display.ShowAllTitleActions || computerPresent || a.computerSuggested != "" || a.computerPickerOpen || a.titleActionsUsed["computer"]) && titleIconButton(c, "computer", computerMonochromeIcon, "Computer Use", "Select or view a controlled application window", a.rightPanelVisible(rightPanelComputer), computerPresent).Clicked() {
 			if !a.revealRequestedPanel(rightPanelComputer) {
 				a.filesOpen = false
 				a.closeChangesPanel()
@@ -240,7 +240,7 @@ func (a *App) titleBar(c *ui.Context) {
 		if len(a.browsers) > 0 {
 			browserTip = fmt.Sprintf("Browser · %d active", len(a.browsers))
 		}
-		if titleIconButton(c, "browser", browserMonochromeIcon, "Browser", browserTip, a.rightPanelVisible(rightPanelBrowser), a.browserPanelOpen || len(a.browsers) > 0).Clicked() {
+		if (a.display.ShowAllTitleActions || a.browserOpen || a.browserPanelOpen || len(a.browsers) > 0 || a.titleActionsUsed["browser"]) && titleIconButton(c, "browser", browserMonochromeIcon, "Browser", browserTip, a.rightPanelVisible(rightPanelBrowser), a.browserPanelOpen || len(a.browsers) > 0).Clicked() {
 			if !a.revealRequestedPanel(rightPanelBrowser) {
 				a.filesOpen = false
 				a.closeChangesPanel()
@@ -262,7 +262,7 @@ func (a *App) titleBar(c *ui.Context) {
 			project := a.terminals[a.currentTerminalScope()]
 			terminalExists = project != nil && project.root != nil
 		}
-		if titleIconButton(c, "terminal", terminalMonochromeIcon, "Terminal", "Show or hide conversation terminals", a.rightPanelVisible(rightPanelTerminal), a.terminalOpen || terminalExists).Clicked() {
+		if (a.display.ShowAllTitleActions || a.terminalOpen || terminalExists || a.titleActionsUsed["terminal"]) && titleIconButton(c, "terminal", terminalMonochromeIcon, "Terminal", "Show or hide conversation terminals", a.rightPanelVisible(rightPanelTerminal), a.terminalOpen || terminalExists).Clicked() {
 			if !a.revealRequestedPanel(rightPanelTerminal) {
 				a.filesOpen = false
 				a.closeChangesPanel()
@@ -270,6 +270,16 @@ func (a *App) titleBar(c *ui.Context) {
 				if a.terminalOpen {
 					a.rightPreferred = rightPanelTerminal
 				}
+			}
+		}
+		label, tip := "Expand toolbar", "Show all toolbar actions"
+		if a.display.ShowAllTitleActions {
+			label, tip = "Collapse toolbar", "Show toolbar actions only when used"
+		}
+		if titleIconButton(c, "title-actions", titleActionsIcon, label, tip, false, false).Clicked() {
+			a.display.ShowAllTitleActions = !a.display.ShowAllTitleActions
+			if err := appsession.SaveDisplaySettings(a.display); err != nil {
+				a.banner, a.bannerErr = "Could not save toolbar preference: "+err.Error(), true
 			}
 		}
 	})
@@ -495,7 +505,7 @@ func (a *App) center(c *ui.Context) {
 			}
 			if selectAll {
 				window.copyAll = false
-				return transfer.TextData(a.allTranscriptText(rows))
+				return transfer.TextData(a.allTranscriptText(a.projectedTranscriptRows()))
 			}
 			text, hasObjects := window.copyText(parts)
 			if hasObjects {
@@ -525,6 +535,9 @@ func (a *App) center(c *ui.Context) {
 			}
 		})
 		window.refreshListMetrics(list)
+		if a.loadEarlierTranscriptIfNeeded(rows) {
+			c.Invalidate()
+		}
 		if !list.FocusWithin() {
 			window.focusKey = ""
 		}

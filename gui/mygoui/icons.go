@@ -58,6 +58,7 @@ var sidebarIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><path d="M3 4
 var archiveIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><path d="M4 8h16v12H4zM3 4h18v4H3zM9 12h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`))
 var settingsIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`))
 var updateIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><path d="M12 3v12M8 11l4 4 4-4M4 17v3h16v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+var titleActionsIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>`))
 
 // Title actions have no default tile; the short line distinguishes a visible
 // view from a requested but temporarily obscured one. Focus remains outlined.

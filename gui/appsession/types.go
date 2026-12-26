@@ -16,6 +16,8 @@ const (
 	ItemAssistant ItemKind = "assistant"
 	// ItemThinking is reasoning text, shown collapsed by the view.
 	ItemThinking ItemKind = "thinking"
+	// ItemCompaction is a restored context checkpoint with optional details.
+	ItemCompaction ItemKind = "compaction"
 	// ItemTool is one tool call and its (bounded) result.
 	ItemTool ItemKind = "tool"
 	// ItemNote is a permission-gate verdict (approval, denial, sandbox routing).
@@ -33,6 +35,8 @@ type Item struct {
 	ID   string
 	Kind ItemKind
 	Text string
+	// Details holds the optional full summary of a compaction checkpoint.
+	Details string
 	// Images retains user image blocks for both live and restored transcripts.
 	Images []agentcore.ImageContent
 	// Done is true once the item can no longer change. Streaming assistant text

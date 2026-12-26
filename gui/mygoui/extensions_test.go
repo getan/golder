@@ -111,6 +111,8 @@ func TestExpiredAuthorizationURLButtonIsHidden(t *testing.T) {
 	a := testApp()
 	a.settingsOpen = true
 	a.settingsTab = 2
+	a.marketPackages = []extensions.PackageView{{ID: "lark", Name: "Lark + Project", Installed: true}}
+	a.marketSelected = "mcp:lark"
 	a.extension = appsession.LarkExtensionSettings{
 		ExtensionPackageView: appsession.ExtensionPackageView{
 			Installed: true, Configured: true, Enabled: true, Version: "1.5.54", Authentication: "required",
@@ -289,6 +291,8 @@ func TestLarkHelperMismatchShowsOneClickUpdate(t *testing.T) {
 	a := testApp()
 	a.settingsOpen = true
 	a.settingsTab = 2
+	a.marketPackages = []extensions.PackageView{{ID: "lark", Name: "Lark + Project", Installed: true}}
+	a.marketSelected = "mcp:lark"
 	a.extension = appsession.LarkExtensionSettings{
 		ExtensionPackageView: appsession.ExtensionPackageView{
 			Installed: true, Configured: true, Enabled: true,

@@ -90,6 +90,7 @@ type App struct {
 	rightSplit        float32
 	rightStackSplit   float32
 	rightPreferred    rightPanel
+	titleActionsUsed  map[string]bool
 	updateBusy        bool
 	updatePhase       string
 	updateTag         string
@@ -164,6 +165,7 @@ type App struct {
 	extension                  appsession.LarkExtensionSettings
 	extensionDocx              appsession.DocxExtensionSettings
 	marketPackages             []extensions.PackageView
+	marketSelected             string
 	docxProgress               string
 	extensionSources           []appsession.ExtensionSourceView
 	extensionEdit              appsession.LarkExtensionEdit
@@ -510,8 +512,10 @@ func (a *App) applySnapshot(snap appsession.Snapshot) {
 	}
 	a.items = append(a.items[:0], snap.Items...)
 	a.index = make(map[string]int, len(a.items))
+	a.titleActionsUsed = nil
 	for i, it := range a.items {
 		a.index[it.ID] = i
+		a.noteTitleAction(it)
 	}
 	a.list.noteRestoredItems(tail, a.items, a.index)
 	a.pending = append(a.pending[:0], snap.Pending...)
@@ -529,6 +533,7 @@ func (a *App) applyEvent(ev appsession.Event) {
 		if ev.Item == nil {
 			return
 		}
+		a.noteTitleAction(*ev.Item)
 		if _, ok := a.index[ev.Item.ID]; ok {
 			a.replaceItem(*ev.Item)
 			return
@@ -538,6 +543,7 @@ func (a *App) applyEvent(ev appsession.Event) {
 		a.items = append(a.items, *ev.Item)
 	case appsession.EventItemUpdated:
 		if ev.Item != nil {
+			a.noteTitleAction(*ev.Item)
 			a.replaceItem(*ev.Item)
 		}
 	case appsession.EventApproval:
@@ -572,6 +578,7 @@ func (a *App) applyEvent(ev appsession.Event) {
 	case appsession.EventStatus:
 		if ev.Status != nil {
 			if a.status.SessionID != "" && a.status.SessionID != ev.Status.SessionID {
+				a.titleActionsUsed = nil
 				a.stopComputer()
 				a.resetBrowserSession()
 				a.resetTerminalDialogs()

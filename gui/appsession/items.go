@@ -222,10 +222,11 @@ func (c *Controller) seed(history []agentcore.Message) {
 				summary = "(empty summary)"
 			}
 			c.appendChild(Item{
-				ID:   next("h-compaction"),
-				Kind: ItemNotice,
-				Text: fmt.Sprintf("Context compacted: %d tokens before. %s", msg.TokensBefore, summary),
-				Done: true,
+				ID:      next("h-compaction"),
+				Kind:    ItemCompaction,
+				Text:    fmt.Sprintf("Context compacted: %d tokens before", msg.TokensBefore),
+				Details: summary,
+				Done:    true,
 			})
 		}
 	}

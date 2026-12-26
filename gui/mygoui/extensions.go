@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -102,10 +103,10 @@ func (a *App) applyExtensionAuthorizationStatus(seq uint64, ctrl *appsession.Con
 
 func (a *App) loadExtensionSettings() {
 	a.resetExtensionAuthorizationStatus()
+	a.extensionErr = ""
 	settings, err := a.ctrl.ExtensionSettings()
 	if err != nil {
 		a.extensionErr = err.Error()
-		return
 	}
 	a.extension = settings
 	if docx, docxErr := a.ctrl.DocxExtensionSettings(); docxErr == nil {
@@ -126,7 +127,6 @@ func (a *App) loadExtensionSettings() {
 		AppID: settings.AppID, CredentialName: settings.CredentialName,
 		Domains: append([]string(nil), settings.Domains...), ProjectHost: settings.ProjectHost,
 	}
-	a.extensionErr = ""
 }
 
 func isStableRelease(version string) bool {
@@ -797,13 +797,86 @@ func (a *App) uninstallMarketPackage(id string) {
 	})
 }
 
-// marketPackageCards renders every non-Lark market entry through the generic
-// lifecycle. Lark stays in its typed card below, but is still sourced from the
-// same market catalog and package registry.
+type marketEntry struct {
+	key, name, state string
+	installed        bool
+}
+
+// marketEntries merges catalog packages with custom configured sources. A
+// source already represented by a catalog package must not appear twice.
+func (a *App) marketEntries() []marketEntry {
+	entries := make([]marketEntry, 0, len(a.marketPackages)+len(a.extensionSources))
+	seen := make(map[string]bool, len(a.marketPackages))
+	for _, p := range a.marketPackages {
+		key := "mcp:" + p.ID
+		seen[key] = true
+		entries = append(entries, marketEntry{key: key, name: emptyFallback(p.Name, p.ID), state: emptyFallback(p.State, "not installed"), installed: p.Installed || p.Configured})
+	}
+	for _, source := range a.extensionSources {
+		key := source.Kind + ":" + source.ID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		entries = append(entries, marketEntry{key: key, name: key, state: emptyFallback(source.State, "configured"), installed: true})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].installed != entries[j].installed {
+			return entries[i].installed
+		}
+		return strings.ToLower(entries[i].name) < strings.ToLower(entries[j].name)
+	})
+	return entries
+}
+
+func (a *App) marketList(c *ui.Context) {
+	t := c.Theme()
+	entries := a.marketEntries()
+	ui.Text(c, "Extension Market").FontSize(14).FontWeight(600)
+	ui.Text(c, "Installed and configured extensions appear first. Select an extension to view and manage it.").FontSize(11).TextColor(t.TextMuted).Wrap()
+	if len(entries) == 0 {
+		ui.Text(c, "No extensions available. Refresh the market or add an MCP server.").FontSize(12).TextColor(t.TextMuted).Wrap()
+	}
+	for _, entry := range entries {
+		entry := entry
+		button := ui.ButtonBase(c.Key("market:"+entry.key)).FillWidth().Padding(9, 12).Radius(8).Label("Details: " + entry.name)
+		if button.Hovered() || a.marketSelected == entry.key {
+			button.Background(t.SurfaceHover)
+		} else {
+			button.Background(t.Surface)
+		}
+		button.Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, entry.name).FontSize(12).FontWeight(600).Grow(1)
+				ui.Text(c, entry.state).FontSize(11).TextColor(t.TextMuted)
+				if a.marketSelected == entry.key {
+					ui.Text(c, "−").TextColor(t.TextMuted)
+				} else {
+					ui.Text(c, "+").TextColor(t.TextMuted)
+				}
+			})
+		})
+		if button.Clicked() {
+			if a.marketSelected == entry.key {
+				a.marketSelected = ""
+			} else {
+				a.marketSelected = entry.key
+			}
+			a.extensionConfirm, a.extensionSourceConfirm = "", ""
+			a.mcpApproval, a.mcpRemove = nil, nil
+			a.mcpToolsID = ""
+		}
+		if a.marketSelected == entry.key {
+			a.marketSelectedDetails(c)
+		}
+	}
+}
+
+// marketPackageCards renders the selected generic package's lifecycle.
 func (a *App) marketPackageCards(c *ui.Context) {
 	theme := c.Theme()
 	for _, p := range a.marketPackages {
-		if p.ID == "lark" {
+		if a.marketSelected != "mcp:"+p.ID || p.ID == "lark" {
 			continue
 		}
 		state := p.State
@@ -937,15 +1010,25 @@ func (a *App) extensionsSettingsView(c *ui.Context) {
 		if a.mcpOAuth != nil {
 			a.mcpAuthorizationView(c)
 		}
-		a.marketPackageCards(c)
-		a.larkExtensionCard(c)
+		a.marketList(c)
+		if a.marketSelected == "" {
+			a.extensionStatus(c)
+		}
+	})
+}
 
-		if len(a.extensionSources) > 0 {
-			ui.Text(c, "Configured sources").FontWeight(600).Padding(8, 0, 0, 0)
+func (a *App) marketSelectedDetails(c *ui.Context) {
+	theme := c.Theme()
+	ui.Column(c).Gap(10).Children(func() {
+		if a.marketSelected == "mcp:lark" {
+			a.larkExtensionCard(c)
+		} else {
+			a.marketPackageCards(c)
+			a.extensionStatus(c)
 		}
 		for _, source := range a.extensionSources {
 			source := source
-			if source.Kind == "mcp" && (source.ID == "lark" || source.ID == "docx") {
+			if a.marketSelected != source.Kind+":"+source.ID || source.Kind == "mcp" && source.ID == "lark" {
 				continue
 			}
 			ui.Row(c.Key(source.Kind+":"+source.ID)).Padding(10, 12).Gap(8).Radius(9).Background(theme.Surface).Border(1, theme.Border).AlignItems(ui.Center).Wrap().Children(func() {

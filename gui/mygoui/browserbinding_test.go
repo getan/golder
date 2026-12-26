@@ -49,6 +49,7 @@ func TestBindingOpensExactBrowserWithoutTranscript(t *testing.T) {
 
 func TestSessionSwitchClearsBrowserAndRejectsLateABAResults(t *testing.T) {
 	a, old := browserBindingApp(t)
+	a.display.ShowAllTitleActions = true
 	first := a.ctrl
 	preview := appsession.BrowserPreview{Socket: "/tmp/old.sock", Browser: "old", Title: "Google"}
 	old.binding.Select(preview.Endpoint())

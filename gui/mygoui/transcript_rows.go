@@ -42,7 +42,7 @@ func (a *App) transcriptRowsForWindow(rows []transcriptRow) []transcriptRow {
 		return rows
 	}
 	visible := make([]transcriptRow, 0, len(rows)-start+1)
-	visible = append(visible, transcriptRow{key: "transcript-history-earlier", historyBefore: start})
+	visible = append(visible, transcriptRow{key: "transcript-history-earlier", itemIndex: -1, approvalIndex: -1, historyBefore: start})
 	visible = append(visible, rows[start:]...)
 	return visible
 }
@@ -54,8 +54,26 @@ func (a *App) loadEarlierTranscript(before int) {
 	a.transcriptStart = max(before-transcriptHistoryPage, 0)
 	a.transcriptHistoryPinned = true
 	if a.list != nil {
+		a.list.state.HoldPlace()
 		a.list.remeasure = true
 	}
+}
+
+// Prepend a page before the user reaches the edge. The list's keyed anchor
+// keeps the visible message in place when the presentation window grows.
+func (a *App) loadEarlierTranscriptIfNeeded(rows []transcriptRow) bool {
+	if a.list != nil && a.list.historyPending {
+		// Visible() still describes the old row indices until the newly
+		// prepended rows have gone through layout.
+		a.list.historyPending = false
+		return false
+	}
+	if a.list == nil || a.list.follow || a.list.first < 0 || a.list.last < a.list.first || a.list.first > 5 || len(rows) == 0 || rows[0].historyBefore <= 0 {
+		return false
+	}
+	a.list.historyPending = true
+	a.loadEarlierTranscript(rows[0].historyBefore)
+	return true
 }
 
 // toolPresentationKey is only a display association, never an authorization
@@ -203,9 +221,7 @@ func approvalRowIndex(rows []transcriptRow, pending []appsession.ApprovalView, i
 
 func (a *App) transcriptRowView(c *ui.Context, row transcriptRow) {
 	if row.historyBefore > 0 {
-		if subtleButton(c, "Load earlier messages").Clicked() {
-			a.loadEarlierTranscript(row.historyBefore)
-		}
+		ui.Text(c, "Loading earlier messages…").FontSize(11).TextColor(c.Theme().TextMuted)
 		return
 	}
 	if len(row.members) > 0 {

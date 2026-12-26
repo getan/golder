@@ -287,13 +287,13 @@ func TestTranscriptSelectionAcrossApprovalAndReviewCards(t *testing.T) {
 func TestTranscriptSelectAllIncludesVirtualRows(t *testing.T) {
 	a := testApp()
 	var want []string
-	for i := range 100 {
+	for i := range 600 {
 		text := fmt.Sprintf("Message %03d", i)
 		want = append(want, text)
 		a.items = append(a.items, appsession.Item{ID: fmt.Sprintf("entry-%03d", i), Kind: appsession.ItemAssistant, Text: text, Done: true})
 	}
 	tt := ui.NewTester(a.view, 1200, 500)
-	last, ok := tt.Find("Message 099")
+	last, ok := tt.Find("Message 599")
 	if !ok {
 		t.Fatal("last message missing")
 	}

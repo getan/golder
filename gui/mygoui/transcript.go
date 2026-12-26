@@ -23,6 +23,12 @@ func (a *App) itemView(c *ui.Context, it appsession.Item) {
 		a.assistantBlock(c, it)
 	case appsession.ItemThinking:
 		a.thinkingBlock(c, it)
+	case appsession.ItemCompaction:
+		open := a.thinkingOpen[it.ID]
+		ui.Collapsible(c.Key(it.ID), it.Text, &open, func() {
+			ui.Text(c, it.Details).FontSize(12).TextColor(c.Theme().TextMuted).Selectable().Wrap()
+		})
+		a.thinkingOpen[it.ID] = open
 	case appsession.ItemTool:
 		a.toolCard(c, it)
 	case appsession.ItemNote:
