@@ -15,6 +15,7 @@ import (
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/execsess"
+	"github.com/getan/golder/internal/judge"
 )
 
 const (
@@ -139,6 +140,40 @@ func sessionStatusLine(s execsess.Snapshot) string {
 	}
 }
 
+// backgroundSandboxFailureHint describes the completed attempt without
+// deciding whether a retry is authorized or whether any side effect occurred.
+func backgroundSandboxFailureHint(snap execsess.Snapshot, denied bool) string {
+	if snap.Sandbox.Envelope != "sandbox" || snap.ExitCode == 0 {
+		return ""
+	}
+	switch {
+	case snap.ExitCode < 0 || snap.TimedOut || snap.Interrupted || snap.TTY:
+		return "\n[sandboxed: this session was interrupted, timed out, terminated by a signal, or was interactive; inspect its effects and do not automatically replay it.]"
+	case judge.ContainsLiteralGitPush(snap.Command):
+		if snap.Sandbox.Enforced {
+			return sandboxEnforcedHint
+		}
+		if snap.Sandbox.EscalationRequested {
+			return gitPushEscalationDeniedHint
+		}
+		return gitPushFailureHint
+	case denied && snap.Sandbox.Enforced:
+		return sandboxEnforcedHint + sandboxFalseNegativeNote
+	case denied && snap.Sandbox.Profile:
+		return "\n[toolchain profile: scoped permissions remained inside the sandbox. Inspect the denial and request the missing capability in a new reviewed call; no automatic retry or escape was performed.]"
+	case denied && snap.Sandbox.EscalationRequested:
+		hint := sandboxEscalationDeniedHint
+		if snap.Sandbox.AutoReview {
+			hint += sandboxEscalationAutoNote
+		}
+		return hint
+	case denied:
+		return sandboxEscalationHint
+	default:
+		return ""
+	}
+}
+
 // Execute implements AgentTool. It returns output produced since the previous
 // read plus a status line, waits up to the yield window for either new output
 // or exit, and never fails the call for a non-zero exit code: the status line
@@ -188,12 +223,23 @@ func (t *WriteStdinTool) Execute(ctx context.Context, id string, args json.RawMe
 	if out != "" {
 		text = out + "\n" + status
 	}
-	details := map[string]any{"bash_id": snap.ID, "status": string(snap.Status)}
+	details := map[string]any{
+		"bash_id": snap.ID, "execution_id": snap.ExecutionID, "status": string(snap.Status),
+		"cwd": snap.Dir, "tty": snap.TTY,
+	}
+	if snap.Sandbox.Envelope != "" {
+		details["envelope"] = snap.Sandbox.Envelope
+	}
 	if snap.Status == execsess.StatusExited {
 		details["exitCode"] = snap.ExitCode
+		details["timedOut"] = snap.TimedOut
+		details["interrupted"] = snap.Interrupted
 		if snap.Err != "" {
 			details["processError"] = snap.Err
 		}
+		denied := snap.Sandbox.Envelope == "sandbox" && snap.ExitCode != 0 && looksSandboxDenied(sess.RetainedOutput())
+		details["sandboxDenied"] = denied
+		text += backgroundSandboxFailureHint(snap, denied)
 	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(text)},

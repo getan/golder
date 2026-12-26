@@ -9,6 +9,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
@@ -129,5 +130,74 @@ func TestNoTodoToolKeepsNaturalEnd(t *testing.T) {
 	}
 	if cfg.UnfinishedWork != nil {
 		t.Fatal("UnfinishedWork was derived without a todo tool")
+	}
+}
+
+func TestUnfinishedTodoGuidanceSeparatesChoicesFromApprovals(t *testing.T) {
+	msg := unfinishedWorkContinuation()
+	text := textContentOf(msg.Content)
+	for _, want := range []string{"ask_user", "capability approvals", "approval dialog", "do not repeat"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("continuation missing %q: %s", want, text)
+		}
+	}
+}
+
+func TestUnfinishedTodoCanWaitForChoiceAndContinue(t *testing.T) {
+	store := agenttool.NewTodoStore()
+	p := &fauxProvider{turns: []fauxTurn{
+		planTurn("plan", `[{"content":"choose format","status":"in_progress"}]`),
+		textTurn("I need a format choice."),
+		toolCallTurn("choice", "ask_user", `{"question":"Which format?","options":[{"label":"JSON"},{"label":"CSV"}]}`),
+		planTurn("done", `[{"content":"choose format","status":"completed"}]`),
+		textTurn("Done."),
+	}}
+	entered := make(chan struct{})
+	answer := make(chan struct{})
+	choice := &agenttool.AskUserTool{Ask: func(ctx context.Context, req agenttool.AskUserRequest) (agenttool.AskUserAnswer, error) {
+		close(entered)
+		select {
+		case <-answer:
+			return agenttool.AskUserAnswer{Index: 0, Label: req.Options[0].Label}, nil
+		case <-ctx.Done():
+			return agenttool.AskUserAnswer{}, ctx.Err()
+		}
+	}}
+	cfg := newFauxRunCfg(p, &agenttool.TodoTool{Store: store}, choice)
+	cfg.LoopConfig.Model = "faux"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream := agentLoop(ctx, userTurn(), cfg)
+	done := make(chan error, 1)
+	go func() {
+		for range stream.Events() {
+		}
+		_, err := stream.Result(context.Background())
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("choice was not presented")
+	}
+	if calls := p.callCount(); calls != 3 {
+		t.Fatalf("provider advanced while the choice was unanswered: calls=%d", calls)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("run settled before the choice was answered: %v", err)
+	default:
+	}
+	close(answer)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("run did not continue after the choice")
+	}
+	if p.callCount() != 5 || agenttool.HasOpenTodos(store.Snapshot()) {
+		t.Fatalf("calls=%d todos=%+v", p.callCount(), store.Snapshot())
 	}
 }

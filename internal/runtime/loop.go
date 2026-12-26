@@ -750,7 +750,10 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			guidance := firstTurnNudgeGuidance()
 			if needFirstTodo {
 				guidance = agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(
-					"If this request needs tools, briefly explain the approach and call todo first, alone. If a concrete decision or authorization is needed, ask instead; otherwise answer directly if no tools are needed.")}}
+					"If this request needs tools, briefly explain the approach and call todo first, alone. " +
+						"For a concrete choice only the user can make, call ask_user. Capability approvals use the " +
+						"reviewed tool's approval dialog, not ask_user; do not repeat a refused approval. " +
+						"Otherwise answer directly if no tools are needed.")}}
 			}
 			agentCtx.Messages = append(agentCtx.Messages, guidance)
 			checkpoint(false)
@@ -1118,8 +1121,9 @@ func firstTurnNudgeGuidance() agentcore.UserMessage {
 				"edit or command — do it now instead of describing it: call the next tool. Do not " +
 				"restate the plan. If the answer above is already complete, say so in one line and " +
 				"stop. If you are waiting on a decision only the user can make and it has concrete " +
-				"options, call ask_user so the user picks one and the run continues; otherwise state " +
-				"the question plainly and stop.")},
+				"options, call ask_user so the user picks one and the run continues. Capability approvals " +
+				"use the reviewed tool's approval dialog, not ask_user; do not repeat a refused approval. " +
+				"Otherwise state the question plainly and stop.")},
 	}
 }
 
@@ -1135,7 +1139,10 @@ func unfinishedWorkContinuation() agentcore.UserMessage {
 				"describing the next step. Call the next tool now and continue working until every item is " +
 				"completed. Mark each item completed as you finish it. Only stop to ask the user when a real " +
 				"either/or decision needs their answer — if it has concrete options, call ask_user to show " +
-				"a choice card and continue with the pick — or to report a concrete blocker.")},
+				"a choice card and continue with the pick — or to report a concrete blocker. Never use " +
+				"ask_user for capability approvals: the reviewed tool's approval dialog handles those and " +
+				"waits for the answer. If approval was refused or unavailable, report the blocker once; " +
+				"do not repeat the same confirmation or replay an unknown action.")},
 	}
 }
 

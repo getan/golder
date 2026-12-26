@@ -14,6 +14,7 @@ package execsess
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +52,16 @@ const (
 	StatusExited Status = "exited"
 )
 
+// SandboxInfo records the actual launch envelope and workflow constraints.
+// It is descriptive evidence, not a capability or an authorization.
+type SandboxInfo struct {
+	Envelope            string
+	EscalationRequested bool
+	Enforced            bool
+	Profile             bool
+	AutoReview          bool
+}
+
 // StartRequest configures one session spawn.
 type StartRequest struct {
 	// Command is the original shell command line, kept for display and for
@@ -82,19 +93,26 @@ type StartRequest struct {
 	// (after the inherited one). TTY sessions add their own sanitation
 	// entries; callers rarely set this directly.
 	Env []string
+	// Sandbox records how the caller launched this session, for later polls.
+	Sandbox SandboxInfo
 }
 
 // Snapshot is a copy of a session's state at one instant.
 type Snapshot struct {
-	ID         string
-	Command    string
-	Status     Status
-	ExitCode   int
-	Err        string
-	TimedOut   bool
-	Timeout    time.Duration
-	StartedAt  time.Time
-	FinishedAt time.Time
+	ID          string
+	ExecutionID string
+	Command     string
+	Dir         string
+	TTY         bool
+	Sandbox     SandboxInfo
+	Status      Status
+	ExitCode    int
+	Err         string
+	TimedOut    bool
+	Interrupted bool
+	Timeout     time.Duration
+	StartedAt   time.Time
+	FinishedAt  time.Time
 }
 
 // WaitMode selects what a Wait call returns early for.
@@ -320,12 +338,16 @@ type Session struct {
 	// StartedAt is when the session was registered.
 	StartedAt time.Time
 
-	argv     []string
-	dir      string
-	timeout  time.Duration
-	observer func(string)
-	tty      bool
-	env      []string
+	// executionID distinguishes reused short handles across manager lifetimes;
+	// it is a correlation identifier, not authority to operate the session.
+	executionID string
+	argv        []string
+	dir         string
+	timeout     time.Duration
+	observer    func(string)
+	tty         bool
+	env         []string
+	sandbox     SandboxInfo
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -341,6 +363,7 @@ type Session struct {
 	exitCode      int
 	errMsg        string
 	timedOut      bool
+	stopped       bool
 	finished      time.Time
 	cleanup       func()
 	// lastUsed is when the session was last interacted with (spawn, poll,
@@ -362,6 +385,7 @@ type Session struct {
 func newSession(id string, req StartRequest) *Session {
 	return &Session{
 		ID:          id,
+		executionID: rand.Text(),
 		Command:     req.Command,
 		StartedAt:   time.Now(),
 		argv:        req.Argv,
@@ -370,6 +394,7 @@ func newSession(id string, req StartRequest) *Session {
 		observer:    req.Observer,
 		tty:         req.TTY,
 		env:         req.Env,
+		sandbox:     req.Sandbox,
 		buf:         newHeadTailBuffer(OutputCapBytes),
 		status:      StatusRunning,
 		cleanup:     req.Cleanup,
@@ -674,16 +699,32 @@ func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Snapshot{
-		ID:         s.ID,
-		Command:    s.Command,
-		Status:     s.status,
-		ExitCode:   s.exitCode,
-		Err:        s.errMsg,
-		TimedOut:   s.timedOut,
-		Timeout:    s.timeout,
-		StartedAt:  s.StartedAt,
-		FinishedAt: s.finished,
+		ID:          s.ID,
+		ExecutionID: s.executionID,
+		Command:     s.Command,
+		Dir:         s.dir,
+		TTY:         s.tty,
+		Sandbox:     s.sandbox,
+		Status:      s.status,
+		ExitCode:    s.exitCode,
+		Err:         s.errMsg,
+		TimedOut:    s.timedOut,
+		Interrupted: s.stopped || s.interrupts > 0,
+		Timeout:     s.timeout,
+		StartedAt:   s.StartedAt,
+		FinishedAt:  s.finished,
 	}
+}
+
+// RetainedOutput returns the bounded head and tail without advancing the reader.
+func (s *Session) RetainedOutput() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	head, tail, omitted, _ := s.buf.readFrom(0)
+	if omitted == 0 {
+		return string(head) + string(tail)
+	}
+	return string(head) + fmt.Sprintf("\n[truncated %d bytes]\n", omitted) + string(tail)
 }
 
 // TailOutput returns up to maxBytes from the end of the retained output
@@ -811,6 +852,9 @@ func (s *Session) Kill() {
 		proc = s.cmd.Process
 	}
 	running := s.status == StatusRunning
+	if running {
+		s.stopped = true
+	}
 	s.mu.Unlock()
 	if !running {
 		return

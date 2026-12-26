@@ -59,6 +59,21 @@ func TestHeadTailBufferSmallWritesStayExact(t *testing.T) {
 	}
 }
 
+func TestSessionExecutionIdentityAndRetainedOutput(t *testing.T) {
+	a := newSession("bash_1", StartRequest{})
+	b := newSession("bash_1", StartRequest{})
+	if a.Snapshot().ExecutionID == "" || a.Snapshot().ExecutionID == b.Snapshot().ExecutionID {
+		t.Fatal("reused short handles did not get distinct execution identities")
+	}
+	a.buf.Write([]byte("operation not permitted"))
+	if got := a.RetainedOutput(); got != "operation not permitted" {
+		t.Fatalf("retained output = %q", got)
+	}
+	if got := a.ReadNew(); got != "operation not permitted" {
+		t.Fatalf("retained output advanced the read cursor: %q", got)
+	}
+}
+
 func TestSessionRunToExit(t *testing.T) {
 	requireShell(t)
 	m := NewManager()
@@ -177,6 +192,9 @@ func TestSessionKill(t *testing.T) {
 	if !s.Exited() {
 		t.Fatal("session still running after Kill")
 	}
+	if !s.Snapshot().Interrupted {
+		t.Fatal("killed session was not marked interrupted")
+	}
 }
 
 func TestSessionInterrupt(t *testing.T) {
@@ -190,6 +208,9 @@ func TestSessionInterrupt(t *testing.T) {
 	s.Interrupt()
 	if !s.Wait(context.Background(), 3*time.Second, WaitExit) {
 		t.Fatal("session did not exit after interrupt")
+	}
+	if !s.Snapshot().Interrupted {
+		t.Fatal("interrupted session was not marked interrupted")
 	}
 }
 
@@ -232,8 +253,8 @@ func TestSessionTimeout(t *testing.T) {
 		t.Fatal("session did not exit at its deadline")
 	}
 	snap := s.Snapshot()
-	if !snap.TimedOut || snap.Status != StatusExited {
-		t.Fatalf("snapshot = %+v, want timed out + exited", snap)
+	if !snap.TimedOut || !snap.Interrupted || snap.Status != StatusExited {
+		t.Fatalf("snapshot = %+v, want timed out + interrupted + exited", snap)
 	}
 	if snap.Timeout != 150*time.Millisecond {
 		t.Fatalf("timeout = %s, want 150ms", snap.Timeout)

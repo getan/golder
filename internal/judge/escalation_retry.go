@@ -214,9 +214,31 @@ func shortHash(text string) string {
 }
 
 func canonicalArgsForFingerprint(args json.RawMessage, drop ...string) string {
-	var object map[string]any
+	var object map[string]json.RawMessage
 	if err := json.Unmarshal(args, &object); err != nil {
 		return strings.TrimSpace(string(args))
+	}
+	// Normalize only representations that bash executes identically. Retain all
+	// unknown and effectful options without rounding numeric values.
+	var escape string
+	if json.Unmarshal(object["sandbox_permissions"], &escape) == nil && strings.EqualFold(strings.TrimSpace(escape), "require_escalated") {
+		object["sandbox_permissions"] = json.RawMessage(`"require_escalated"`)
+	}
+	var tty bool
+	if json.Unmarshal(object["tty"], &tty) == nil && !tty {
+		delete(object, "tty")
+	}
+	var timeout int64
+	if json.Unmarshal(object["timeout_ms"], &timeout) == nil && timeout <= 0 {
+		delete(object, "timeout_ms")
+	}
+	var profile string
+	if json.Unmarshal(object["profile"], &profile) == nil && profile == "" {
+		delete(object, "profile")
+	}
+	var network string
+	if json.Unmarshal(object["network"], &network) == nil && (network == "" || network == "off") {
+		delete(object, "network")
 	}
 	for _, key := range drop {
 		delete(object, key)
@@ -229,11 +251,11 @@ func canonicalArgsForFingerprint(args json.RawMessage, drop ...string) string {
 }
 
 // escalationFingerprint identifies one exact capability request. The model's
-// prose justification is not part of the identity: rewording the same retry is
-// not new evidence.
+// prose justification and output-polling delay do not change the capability;
+// varying either must not reset a denial or bypass the bounded review.
 func escalationFingerprint(tool string, args json.RawMessage, cwd string) string {
 	payload := strings.ToLower(strings.TrimSpace(tool)) + "\x00" + permissions.Canonical(cwd) +
-		"\x00" + canonicalArgsForFingerprint(args, "justification")
+		"\x00" + canonicalArgsForFingerprint(args, "justification", "yield_time_ms")
 	return shortHash(payload)
 }
 
@@ -269,7 +291,7 @@ func duplicateEscalationInBatch(call agentcore.AgentToolCall, cwd string, msgs a
 
 func commandFingerprint(tool string, args json.RawMessage, cwd string) string {
 	payload := strings.ToLower(strings.TrimSpace(tool)) + "\x00" + permissions.Canonical(cwd) +
-		"\x00" + canonicalArgsForFingerprint(args, "justification", "sandbox_permissions")
+		"\x00" + canonicalArgsForFingerprint(args, "justification", "sandbox_permissions", "yield_time_ms")
 	return shortHash(payload)
 }
 
@@ -300,6 +322,7 @@ type priorBashAttempt struct {
 	OutsideFailed bool
 	Sandbox       bool
 	Escalated     bool
+	CrossTurn     bool
 	ExitCode      int
 	HasExitCode   bool
 	SandboxDenied bool
@@ -320,9 +343,9 @@ func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
 	return samePushAttempt(prevCommand, currentCommand, cwd)
 }
 
-// latestPriorBashAttempt finds the latest matching structured bash result in
-// this user turn. It handles foreground results and completed background
-// sessions uniformly. A PTY startup failure does not establish its cause.
+// latestPriorBashAttempt finds a matching result in this user turn, or a
+// strictly correlated background completion observed after its start. Neither
+// a failure nor a PTY startup failure establishes its cause or authorization.
 func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs agentcore.MessageList) priorBashAttempt {
 	if !strings.EqualFold(strings.TrimSpace(tool), "bash") {
 		return priorBashAttempt{}
@@ -344,7 +367,7 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 			if msg.Synthetic {
 				continue
 			}
-			return priorBashAttempt{}
+			return crossTurnBackgroundAttempt(args, cwd, msgs, i)
 		case agentcore.CompactionMessage:
 			return priorBashAttempt{}
 		case agentcore.AssistantMessage:
@@ -371,11 +394,12 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 					if bashID == "" {
 						return priorBashAttempt{Unknown: true}
 					}
-					code, output, ok := completedBackgroundBash(msgs, entry.index+1, bashID, agentcore.ContentToText(result.Content))
-					if !ok || code < 0 {
+					executionID, _ := details["execution_id"].(string)
+					completion := completedBackgroundBash(msgs, entry.index+1, bashID, executionID, agentcore.ContentToText(result.Content))
+					if !completion.Known || completion.Unsafe || completion.Code < 0 {
 						return priorBashAttempt{Unknown: true}
 					}
-					if code == 0 {
+					if completion.Code == 0 {
 						return priorBashAttempt{}
 					}
 					if envelope == "bare" {
@@ -386,7 +410,7 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 					}
 					return priorBashAttempt{
 						Found: true, Sandbox: true, Escalated: escalationRequested(call.Arguments), GitPush: isPush,
-						ExitCode: code, HasExitCode: true, Output: output,
+						ExitCode: completion.Code, HasExitCode: true, SandboxDenied: completion.SandboxDenied, Output: completion.Output,
 					}
 				}
 				exitCode, hasExitCode := exitCodeFromDetails(details["exitCode"])
@@ -441,18 +465,26 @@ func failureOutputExcerpt(text string) string {
 	return text[:head] + marker + text[tail:]
 }
 
-// completedBackgroundBash links the original sandboxed bash call to a later
-// write_stdin exit for the same session. The boolean means a structured exit
-// was observed, including exit zero; a running or missing session is unknown.
-func completedBackgroundBash(msgs agentcore.MessageList, start int, bashID, initialOutput string) (int, string, bool) {
+type backgroundCompletion struct {
+	Code          int
+	Output        string
+	Known         bool
+	Unsafe        bool
+	SandboxDenied bool
+}
+
+// completedBackgroundBash links the original bash call to a later exit. New
+// sessions bind the poll to an opaque execution ID and reject interrupted,
+// timed-out or interactive outcomes; old transcripts retain legacy behavior.
+func completedBackgroundBash(msgs agentcore.MessageList, start int, bashID, executionID, initialOutput string) backgroundCompletion {
 	output := failureOutputExcerpt(initialOutput)
 	for _, msg := range msgs[start:] {
 		switch m := msg.(type) {
 		case agentcore.CompactionMessage:
-			return 0, "", false
+			return backgroundCompletion{}
 		case agentcore.UserMessage:
 			if !m.Synthetic {
-				return 0, "", false
+				return backgroundCompletion{}
 			}
 		case agentcore.ToolResultMessage:
 			if !strings.EqualFold(m.ToolName, "write_stdin") {
@@ -463,17 +495,31 @@ func completedBackgroundBash(msgs agentcore.MessageList, start int, bashID, init
 			if id != bashID {
 				continue
 			}
+			if executionID != "" {
+				id, _ := details["execution_id"].(string)
+				if id != executionID {
+					return backgroundCompletion{}
+				}
+			}
 			if chunk := agentcore.ContentToText(m.Content); chunk != "" {
 				output = failureOutputExcerpt(output + "\n" + chunk)
 			}
 			status, _ := details["status"].(string)
 			if status == "exited" {
 				code, ok := exitCodeFromDetails(details["exitCode"])
-				return code, output, ok
+				result := backgroundCompletion{Code: code, Output: output, Known: ok}
+				result.SandboxDenied, _ = details["sandboxDenied"].(bool)
+				if executionID != "" {
+					timedOut, hasTimeout := details["timedOut"].(bool)
+					interrupted, hasInterrupted := details["interrupted"].(bool)
+					tty, hasTTY := details["tty"].(bool)
+					result.Unsafe = !hasTimeout || timedOut || !hasInterrupted || interrupted || !hasTTY || tty
+				}
+				return result
 			}
 		}
 	}
-	return 0, "", false
+	return backgroundCompletion{}
 }
 
 // A completed nonzero sandbox result or a proven PTY startup failure is
@@ -484,7 +530,9 @@ func observedEscalationFailure(attempt priorBashAttempt) bool {
 }
 
 func canReReviewEscalation(attempt priorBashAttempt) bool {
-	return !attempt.Escalated && observedEscalationFailure(attempt)
+	// A completed cross-turn background failure is new evidence for this user's
+	// request, not a carried-over approval or an extra same-turn retry.
+	return (!attempt.Escalated || attempt.CrossTurn) && observedEscalationFailure(attempt)
 }
 
 func exitCodeFromDetails(value any) (int, bool) {
@@ -521,6 +569,9 @@ func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMess
 	b.WriteString("sandbox retry evidence (evidence only; not a grant):")
 	fmt.Fprintf(&b, "\nrequest_fingerprint: %s", escalationFingerprint(tool, args, cwd))
 	if attempt.Found {
+		if attempt.CrossTurn {
+			b.WriteString("\nbackground_completion: observed after the current user message; prior authorization is not carried forward and partial effects remain possible")
+		}
 		if attempt.NotStarted {
 			b.WriteString("\nprior matching bash call: PTY allocation failed before the command started; a sandbox was intended, but the cause is not established")
 		} else {

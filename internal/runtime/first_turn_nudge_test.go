@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/agenttool"
 )
 
 func TestFirstTurnNudgeContinuesOnceThenSettles(t *testing.T) {
@@ -76,5 +77,29 @@ func TestFirstTurnNudgeOffKeepsHistoricalBehavior(t *testing.T) {
 	collectStream(t, agentLoop(context.Background(), userTurn(), cfg))
 	if p.callCount() != 1 {
 		t.Fatalf("provider called %d times with the nudge disabled, want 1", p.callCount())
+	}
+}
+
+func TestFirstTurnNudgesSeparateChoicesFromApprovals(t *testing.T) {
+	p := &fauxProvider{turns: []fauxTurn{textTurn("I will inspect the config and fix it."), textTurn("Done.")}}
+	cfg := newFauxRunCfg(p, &agenttool.TodoTool{Store: agenttool.NewTodoStore()})
+	cfg.FirstTurnNudge = true
+	cfg.RequireInitialTodo = true
+	_, msgs := collectStream(t, agentLoop(context.Background(), userTurn(), cfg))
+	guides := []string{textContentOf(firstTurnNudgeGuidance().Content)}
+	for _, msg := range msgs {
+		if user, ok := msg.(agentcore.UserMessage); ok && user.Synthetic {
+			guides = append(guides, textContentOf(user.Content))
+		}
+	}
+	if len(guides) != 2 {
+		t.Fatalf("got %d guidance messages, want default and initial-todo nudge", len(guides))
+	}
+	for _, guide := range guides {
+		for _, want := range []string{"ask_user", "Capability approvals", "approval dialog", "do not repeat"} {
+			if !strings.Contains(guide, want) {
+				t.Errorf("guidance missing %q: %s", want, guide)
+			}
+		}
 	}
 }

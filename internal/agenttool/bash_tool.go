@@ -686,6 +686,13 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		Observer: observer,
 		TTY:      a.TTY,
 		Env:      profileEnv,
+		Sandbox: execsess.SandboxInfo{
+			Envelope:            envelopeDetail(sandboxed),
+			EscalationRequested: strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated),
+			Enforced:            t.ForceSandbox || t.InspectOnly,
+			Profile:             a.Profile != "",
+			AutoReview:          t.Permissions != nil && t.Permissions.Mode() == permissions.Auto,
+		},
 	})
 	if err != nil {
 		var execErr *exec.Error
@@ -824,6 +831,7 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			Content: agentcore.ContentList{agentcore.NewTextContent(text)},
 			Details: map[string]any{
 				"bash_id": sess.ID, "status": string(execsess.StatusRunning),
+				"execution_id": snap.ExecutionID, "cwd": snap.Dir, "tty": snap.TTY,
 				"envelope": envelopeDetail(sandboxed),
 			},
 		}, nil
@@ -895,8 +903,8 @@ func escapeNote(perms string, sandboxed bool) string {
 		return ""
 	}
 	if sandboxed {
-		return "\n[escape not granted: this call ran inside the sandbox; repeating the same request will " +
-			"not change that]"
+		return "\n[escape not granted: this call ran inside the sandbox; inspect its completed outcome " +
+			"before considering any further reviewed request]"
 	}
 	return "\n[escape granted: this call ran outside the sandbox]"
 }
