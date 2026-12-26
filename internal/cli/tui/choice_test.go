@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,140 @@ func TestChoiceCardOtherAcceptsTypedAnswer(t *testing.T) {
 	}
 	if m.approval.active {
 		t.Error("the card must close after the typed answer is sent")
+	}
+}
+
+func TestChoiceCardOtherReceivesPastedText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{"bracketed paste", tea.PasteMsg{Content: "https://golder-cli.pages.dev"}},
+		{"clipboard response", tea.ClipboardMsg{Content: "https://golder-cli.pages.dev"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := make(chan agenttool.AskUserAnswer, 1)
+			m := NewModel(Options{})
+			m.input.SetValue("existing composer draft")
+			m.openChoice(testChoiceRequest(), reply)
+			m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'o', Text: "o"})
+			m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: '是', Text: "是这个 "})
+			next, cmd := m.Update(tc.msg)
+			m = next.(Model)
+			if got, want := m.approval.choiceDraft, "是这个 https://golder-cli.pages.dev"; got != want {
+				t.Fatalf("choice draft = %q, want %q", got, want)
+			}
+			if got := m.input.Value(); got != "existing composer draft" {
+				t.Fatalf("paste leaked into composer: %q", got)
+			}
+			if cmd == nil {
+				t.Fatal("paste did not reassert keyboard protocol")
+			}
+			if raw, ok := cmd().(tea.RawMsg); !ok || !strings.Contains(fmt.Sprint(raw.Msg), "\x1b[=1;1u") {
+				t.Fatal("paste did not restore the keyboard protocol")
+			}
+			select {
+			case answer := <-reply:
+				t.Fatalf("paste submitted without Enter: %+v", answer)
+			default:
+			}
+			m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if answer := awaitChoice(t, reply); !answer.Custom || answer.Label != "是这个 https://golder-cli.pages.dev" {
+				t.Fatalf("custom answer = %+v", answer)
+			}
+		})
+	}
+}
+
+func TestChoiceCardMultilinePastePreservesAnswerAndLayout(t *testing.T) {
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m := NewModel(Options{})
+	m.openChoice(testChoiceRequest(), reply)
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'o', Text: "o"})
+	const text = "first\n第二行\tvalue\r\nlast"
+	next, _ := m.Update(tea.PasteMsg{Content: text})
+	m = next.(Model)
+	if got := m.approval.choiceDraft; got != text {
+		t.Fatalf("multiline paste changed answer: %q", got)
+	}
+	view := stripANSI(m.approvalView(100))
+	if strings.Count(view, "\n") != 2 || !strings.Contains(view, "first↵第二行⇥value↵last") {
+		t.Fatalf("multiline preview broke the three-row dialog: %q", view)
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if answer := awaitChoice(t, reply); !answer.Custom || answer.Label != text {
+		t.Fatalf("multiline answer = %+v", answer)
+	}
+}
+
+func TestChoiceCardLongPasteDoesNotUseComposerPlaceholder(t *testing.T) {
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m := NewModel(Options{})
+	m.openChoice(testChoiceRequest(), reply)
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'o', Text: "o"})
+	text := strings.Repeat("x", pasteCollapseChars+1)
+	next, _ := m.Update(tea.PasteMsg{Content: text})
+	m = next.(Model)
+	if m.approval.choiceDraft != text || m.input.Value() != "" || len(m.pastes) != 0 {
+		t.Fatal("long choice paste was changed or stored in the composer")
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if answer := awaitChoice(t, reply); !answer.Custom || answer.Label != text {
+		t.Fatalf("long answer was not delivered intact: length=%d", len(answer.Label))
+	}
+}
+
+func TestChoiceCardOtherPasteKeysRequestTextClipboard(t *testing.T) {
+	for _, key := range []tea.KeyPressMsg{{Code: 'v', Mod: tea.ModCtrl}, {Code: 'v', Mod: tea.ModSuper}} {
+		m := NewModel(Options{})
+		m.openChoice(testChoiceRequest(), make(chan agenttool.AskUserAnswer, 1))
+		m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'o', Text: "o"})
+		next, cmd := m.Update(key)
+		m = next.(Model)
+		if cmd == nil || !m.approval.active || !m.approval.choiceTyping || m.input.Value() != "" {
+			t.Fatalf("%s did not request clipboard while retaining choice focus", key.String())
+		}
+		if got, want := fmt.Sprintf("%T", cmd()), fmt.Sprintf("%T", tea.ReadClipboard()); got != want {
+			t.Fatalf("%s command = %s, want clipboard request %s", key.String(), got, want)
+		}
+	}
+}
+
+func TestChoiceCardSwallowsPasteUntilOtherSelected(t *testing.T) {
+	for _, msg := range []tea.Msg{tea.PasteMsg{Content: "2"}, tea.ClipboardMsg{Content: "2"}} {
+		reply := make(chan agenttool.AskUserAnswer, 1)
+		m := NewModel(Options{})
+		m.input.SetValue("existing composer draft")
+		m.openChoice(testChoiceRequest(), reply)
+		next, _ := m.Update(msg)
+		m = next.(Model)
+		if !m.approval.active || m.approval.choiceTyping || m.input.Value() != "existing composer draft" {
+			t.Fatalf("paste escaped or answered the choice: approval=%+v input=%q", m.approval, m.input.Value())
+		}
+		select {
+		case answer := <-reply:
+			t.Fatalf("paste unexpectedly selected an option: %+v", answer)
+		default:
+		}
+	}
+}
+
+func TestApprovalModalDoesNotLeakPastedText(t *testing.T) {
+	for _, msg := range []tea.Msg{tea.PasteMsg{Content: "yes"}, tea.ClipboardMsg{Content: "yes"}} {
+		reply := make(chan judge.ApprovalAnswer, 1)
+		m := NewModel(Options{})
+		m.input.SetValue("existing composer draft")
+		m.openApproval(testApprovalRequest(), reply)
+		next, _ := m.Update(msg)
+		m = next.(Model)
+		if !m.approval.active || m.input.Value() != "existing composer draft" {
+			t.Fatalf("paste escaped the approval modal: active=%t input=%q", m.approval.active, m.input.Value())
+		}
+		select {
+		case answer := <-reply:
+			t.Fatalf("paste unexpectedly answered approval: %+v", answer)
+		default:
+		}
 	}
 }
 

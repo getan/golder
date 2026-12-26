@@ -1591,6 +1591,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.larkWizard != nil {
 			return m.larkWizardPaste(msg.Content)
 		}
+		if m.approval.active {
+			return m.handleApprovalPaste(msg.Content)
+		}
 		// Bracketed paste (e.g. Cmd+V / right-click paste): the terminal delivers
 		// the whole clipboard payload as one message. A multi-line paste is
 		// collapsed to a compact placeholder (expanded at submit); a single-line
@@ -1607,6 +1610,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.larkWizard != nil {
 			return m.larkWizardPaste(msg.Content)
+		}
+		if m.approval.active {
+			return m.handleApprovalPaste(msg.Content)
 		}
 		// OSC52 clipboard read reply (from tea.ReadClipboard on Ctrl+V / Cmd+V).
 		// Route through the same collapse-or-insert path as bracketed paste.
@@ -2321,6 +2327,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// shell's hard interrupt so a pending dialog can never dead-lock the
 	// keyboard; cancelling the run resolves the dialog fail-closed.
 	if m.approval.active {
+		if m.approval.kind == "choice" && m.approval.choiceTyping && (msg.String() == "ctrl+v" || msg.String() == "super+v") {
+			return m, tea.ReadClipboard
+		}
 		if m.approvalKey(msg.String(), msg.Text) {
 			m.relayout()
 			return m, nil

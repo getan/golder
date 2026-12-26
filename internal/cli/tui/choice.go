@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -228,6 +229,36 @@ func (m *Model) choiceTypingKey(key, text string) {
 			d.choiceDraft += text
 		}
 	}
+}
+
+// handleApprovalPaste keeps pasted text in the active modal. Only the choice
+// card's Other field accepts it; other dialogs must not leak it to the composer
+// or interpret it as a shortcut. Pasting never submits an answer.
+func (m Model) handleApprovalPaste(content string) (tea.Model, tea.Cmd) {
+	if m.approval.kind == "choice" && m.approval.choiceTyping {
+		m.approval.choiceDraft += content
+		m.relayout()
+	}
+	return m, reassertKeyboardProtocol()
+}
+
+// choiceDraftPreview keeps the custom answer's preview on one terminal row
+// without changing the text that will be sent to the waiting tool call.
+func choiceDraftPreview(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\r':
+			return '↵'
+		case '\t':
+			return '⇥'
+		default:
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}
+	}, text)
 }
 
 // submitChoiceDraft sends the typed Other answer when it is not blank and
