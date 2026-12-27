@@ -187,7 +187,7 @@ func TestProviderCommandListsDecisionModelApart(t *testing.T) {
 	}
 }
 
-// TestProvidersAvailableFirstOrdersReadyFirst pins Golder Gateway first and
+// TestProvidersAvailableFirstOrdersReadyFirst pins golder-gateway first and
 // retains ready-first registry order among the other conversation providers.
 // The decision-only endpoint is deliberately absent from the picker.
 func TestProvidersAvailableFirstOrdersReadyFirst(t *testing.T) {
@@ -216,7 +216,7 @@ func TestProvidersAvailableFirstOrdersReadyFirst(t *testing.T) {
 		}
 	}
 	if specs[0].Name != provider.GolderGatewayProvider {
-		t.Errorf("first spec = %q, want Golder Gateway even without a key", specs[0].Name)
+		t.Errorf("first spec = %q, want golder-gateway even without a key", specs[0].Name)
 	}
 	if specs[1].Name != "deepseek" {
 		t.Errorf("second spec = %q, want the configured provider deepseek", specs[1].Name)

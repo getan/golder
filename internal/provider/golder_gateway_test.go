@@ -19,11 +19,11 @@ func TestGolderGatewayProviderSession(t *testing.T) {
 		t.Fatalf("provider ID = %q, want golder-gateway", GolderGatewayProvider)
 	}
 	spec, ok := LookupProviderSpec(GolderGatewayProvider)
-	if !ok || spec.DisplayName != "Golder Gateway" || spec.SessionHeader != GolderSessionHeader {
-		t.Fatalf("Golder Gateway provider = %+v, found=%t", spec, ok)
+	if !ok || spec.DisplayName != "golder-gateway" || spec.SessionHeader != GolderSessionHeader {
+		t.Fatalf("golder-gateway provider = %+v, found=%t", spec, ok)
 	}
 	if len(spec.EnvVars) != 1 || spec.EnvVars[0] != "GOLDER_GATEWAY_API_KEY" {
-		t.Fatalf("Golder Gateway credential variables = %v", spec.EnvVars)
+		t.Fatalf("golder-gateway credential variables = %v", spec.EnvVars)
 	}
 	if _, exists := LookupProviderSpec("golder"); exists {
 		t.Fatal("ambiguous golder provider name must not be registered")

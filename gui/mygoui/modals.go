@@ -35,7 +35,7 @@ func (a *App) modelModal(c *ui.Context) {
 				}
 				label := provider.DisplayProviderName(a.providerSelection)
 				selection := ui.Select(c, &label, displayProviderOptions(a.providers)).Grow(1).Disabled(a.status.Running).
-					Tooltip("Golder Gateway and configured providers; manage credentials in Settings")
+					Tooltip("golder-gateway and configured providers; manage credentials in Settings")
 				if selection.Changed() {
 					a.providerSelection = provider.ProviderNameForDisplay(label)
 					if a.providerSelection != a.status.Provider {

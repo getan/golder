@@ -85,8 +85,8 @@ func TestGolderGatewaySelectableWithoutConfiguredKey(t *testing.T) {
 	if err := tester.Click("openai"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Golder Gateway"); err != nil {
-		t.Fatalf("Golder Gateway is not selectable without a key: %v", err)
+	if err := tester.Click("golder-gateway"); err != nil {
+		t.Fatalf("golder-gateway is not selectable without a key: %v", err)
 	}
 	if got := c.Snapshot().Status.Provider; got != provider.GolderGatewayProvider {
 		t.Fatalf("provider = %q, want %q", got, provider.GolderGatewayProvider)

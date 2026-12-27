@@ -151,7 +151,7 @@ func (c *Controller) StatusSnapshot() Status {
 	return c.statusWithQueueLocked()
 }
 
-// Providers pins Golder Gateway even when unconfigured, then lists configured
+// Providers pins golder-gateway even when unconfigured, then lists configured
 // conversation providers. The active provider remains visible even if custom.
 func (c *Controller) Providers() []string {
 	c.mu.Lock()

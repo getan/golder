@@ -629,7 +629,7 @@ func SetDefaultProviderText(name string, creds *provider.CredentialStore) string
 	return b.String()
 }
 
-// ProvidersAvailableFirst pins Golder Gateway first, then orders the other
+// ProvidersAvailableFirst pins golder-gateway first, then orders the other
 // conversation providers by credential availability, keeping registry order
 // within each group.
 func ProvidersAvailableFirst(creds *provider.CredentialStore) []provider.ProviderSpec {
@@ -705,6 +705,46 @@ func applySavedProviderCredential(creds *provider.CredentialStore, name string, 
 	if key := credential.ResolvedValue(); key != "" {
 		creds.SetOverride(name, key)
 	}
+}
+
+// SaveProviderCredential stores one provider API key in the encrypted named
+// credential file, records its reference in that provider's config profile,
+// and updates the live credential store. It returns the credential reference
+// name, never the key itself.
+func SaveProviderCredential(name, key string, creds *provider.CredentialStore) (string, error) {
+	canonical := launchcfg.CanonicalProviderName(name)
+	if _, ok := provider.LookupProviderSpec(canonical); !ok {
+		return "", fmt.Errorf("unknown provider %q", name)
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", fmt.Errorf("API key is required")
+	}
+	if strings.ContainsAny(key, "\r\n") {
+		return "", fmt.Errorf("API key must be a single line")
+	}
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err != nil {
+		return "", err
+	}
+	profile, _, _ := launchcfg.ProviderConnection(cfg, canonical)
+	_, savedProfile := launchcfg.SavedProviderProfile(cfg, canonical)
+	credentialName := strings.TrimSpace(profile.Credential)
+	if credentialName == "" {
+		credentialName = canonical + "-default"
+	}
+	if err := provider.SaveCredential(provider.CredentialFilePath(), credentialName, key); err != nil {
+		return "", fmt.Errorf("cannot save API key: %w", err)
+	}
+	profile.Credential = credentialName
+	clearLegacy := !savedProfile && launchcfg.LegacyProviderName(cfg) == canonical
+	if err := config.SetProviderProfile(canonical, profile, clearLegacy); err != nil {
+		return "", fmt.Errorf("cannot save provider credential reference: %w", err)
+	}
+	if creds != nil {
+		creds.SetOverride(canonical, key)
+	}
+	return credentialName, nil
 }
 
 func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, creds *provider.CredentialStore) {
@@ -916,7 +956,7 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 					envs = strings.Join(spec.EnvVars, " / ")
 				}
 				line := fmt.Sprintf("  %-*s  %-*s  %s", nameWidth, spec.Name, envWidth, envs, CredentialSummary(creds, spec.Name))
-				if spec.DisplayName != "" {
+				if spec.DisplayName != "" && spec.DisplayName != spec.Name {
 					line += "  (" + spec.DisplayName + ")"
 				}
 				if spec.Name == live.ProviderName {
@@ -951,7 +991,7 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 			fmt.Fprintf(&b, "provider: %s\ndefault for new sessions: %s\nswitch with /provider <name>; make one the default with /provider default <name>; set any one of the listed variables (earlier ones win)",
 				live.ProviderName, defaultLabel)
 			if gateway != nil {
-				b.WriteString("\n\nGolder Gateway:")
+				b.WriteString("\n\n" + gateway.Name + ":")
 				b.WriteString("\n" + row(*gateway))
 			}
 			if len(ready) == 0 && (gateway == nil || !CredentialAvailable(creds, gateway.Name)) {

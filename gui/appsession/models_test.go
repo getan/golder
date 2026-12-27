@@ -33,7 +33,7 @@ func TestProvidersOnlyIncludesConfigured(t *testing.T) {
 	}
 	providers := c.Providers()
 	if len(providers) == 0 || providers[0] != provider.GolderGatewayProvider {
-		t.Fatalf("provider order = %v, want Golder Gateway first even without a key", providers)
+		t.Fatalf("provider order = %v, want golder-gateway first even without a key", providers)
 	}
 	for _, name := range []string{"test-provider", "openai", "deepseek", "anthropic"} {
 		if !slices.Contains(providers, name) {

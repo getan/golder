@@ -150,6 +150,9 @@ type slashMenu struct {
 	// pickModel is the stage-1 model kept pending while the stage-2 reasoning
 	// level picker is open (pickKind "model-level"); "" otherwise.
 	pickModel string
+	// pickProvider is the provider whose action menu is open
+	// (pickKind "provider-action"); "" otherwise.
+	pickProvider string
 	// pickHint is the persistent key legend rendered under the picker. A
 	// transcript line scrolls away; a hint that sits under the list is how a
 	// key nobody typed before is discoverable at the moment it matters.
@@ -164,13 +167,14 @@ type slashMenu struct {
 
 // pickFrame is one remembered picker level.
 type pickFrame struct {
-	pick        []pickItem
-	pickMark    string
-	pickKind    string
-	pickModel   string
-	pickHint    string
-	pickDefault bool
-	selected    int
+	pick         []pickItem
+	pickMark     string
+	pickKind     string
+	pickModel    string
+	pickProvider string
+	pickHint     string
+	pickDefault  bool
+	selected     int
 }
 
 // pickItem is one picker row: Title renders first, Detail (dimmer context)
@@ -595,6 +599,7 @@ func (mn *slashMenu) close() {
 	mn.pickMark = ""
 	mn.pickKind = ""
 	mn.pickModel = ""
+	mn.pickProvider = ""
 	mn.pickHint = ""
 	mn.pickDefault = false
 	mn.pickStack = nil
@@ -618,6 +623,7 @@ func (mn *slashMenu) openPickerDetailed(items []pickItem, mark, kind string) {
 	mn.pickMark = mark
 	mn.pickKind = kind
 	mn.pickModel = ""
+	mn.pickProvider = ""
 	mn.pickHint = ""
 	mn.pickDefault = false
 	mn.active = len(items) > 0
@@ -631,7 +637,7 @@ func (mn *slashMenu) openPickerDrill(items []pickItem, mark, kind string) {
 	if mn.picking() {
 		mn.pickStack = append(mn.pickStack, pickFrame{
 			pick: mn.pick, pickMark: mn.pickMark, pickKind: mn.pickKind,
-			pickModel: mn.pickModel, pickHint: mn.pickHint,
+			pickModel: mn.pickModel, pickProvider: mn.pickProvider, pickHint: mn.pickHint,
 			pickDefault: mn.pickDefault, selected: mn.selected,
 		})
 	}
@@ -647,7 +653,7 @@ func (mn *slashMenu) popPicker() bool {
 	last := mn.pickStack[len(mn.pickStack)-1]
 	mn.pickStack = mn.pickStack[:len(mn.pickStack)-1]
 	mn.pick, mn.pickMark, mn.pickKind = last.pick, last.pickMark, last.pickKind
-	mn.pickModel, mn.pickHint, mn.pickDefault = last.pickModel, last.pickHint, last.pickDefault
+	mn.pickModel, mn.pickProvider, mn.pickHint, mn.pickDefault = last.pickModel, last.pickProvider, last.pickHint, last.pickDefault
 	mn.selected = last.selected
 	mn.active = len(mn.pick) > 0
 	mn.filtered = nil

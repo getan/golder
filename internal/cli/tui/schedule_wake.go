@@ -199,7 +199,7 @@ func (m Model) canStartScheduledRun() bool {
 // content may hold credentials and none of it is sent to the model or saved.
 func (m Model) privateOperation() bool {
 	return m.mcpWizard != nil || m.mcpOAuth != nil || m.larkWizard != nil || m.docxWizard != nil ||
-		m.mcpRemoval != nil || m.larkUpdate != nil || m.extensionSetupText != ""
+		m.providerKey != nil || m.mcpRemoval != nil || m.larkUpdate != nil || m.extensionSetupText != ""
 }
 
 // armScheduleWake re-arms the session timer when the model has just returned to

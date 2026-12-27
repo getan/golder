@@ -149,6 +149,7 @@ type Model struct {
 	mcpOAuthEpoch       uint64
 	larkWizard          *larkSetupWizard // transient operator input; may contain credentials
 	docxWizard          *docxInstallWizard
+	providerKey         *providerKeyWizard // transient operator input; may contain credentials
 	mcpRemoval          *extensions.MCPEdit
 	larkUpdate          *larkHelperUpdate
 
@@ -691,7 +692,7 @@ func (m Model) openProviderPicker() (tea.Model, tea.Cmd) {
 		m.transcript.addSystem("No active session.")
 		return m, nil
 	}
-	// Golder Gateway is pinned first; other providers keep ready-first order.
+	// golder-gateway is pinned first; other providers keep ready-first order.
 	specs := prompts.ProvidersAvailableFirst(m.session.creds)
 	// The default lives in config.toml and applies to NEW sessions, so it is a
 	// separate tag from "current": one row can carry both, and the picker says
@@ -733,8 +734,8 @@ func (m Model) openProviderPicker() (tea.Model, tea.Cmd) {
 		}
 	}
 	m.menu.openPickerDetailed(picks, m.live.ProviderName, "provider")
-	m.menu.pickHint = "↑↓ select · Enter switch · d set default · Esc cancel"
-	m.transcript.addSystem("Select a provider (↑↓ + Enter, d makes it the default for new sessions, Esc cancels):")
+	m.menu.pickHint = "↑↓ select · Enter confirm · d set default · Esc cancel"
+	m.transcript.addSystem("Select a provider (↑↓ + Enter; a provider that needs a key prompts for it, d sets the default, Esc cancels):")
 	m.relayout()
 	return m, nil
 }
@@ -1252,6 +1253,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.larkWizard != nil {
 			m.larkWizard.input.SetWidth(max(10, msg.Width-8))
 		}
+		if m.providerKey != nil {
+			m.providerKey.input.SetWidth(max(10, msg.Width-8))
+		}
 		// Re-wrapping re-indexes every content line, so a live selection would
 		// point at the wrong text: drop it (and any autoscroll loop).
 		m.sel = selection{}
@@ -1590,6 +1594,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.larkWizard != nil {
 			return m.larkWizardPaste(msg.Content)
 		}
+		if m.providerKey != nil {
+			return m.providerKeyPaste(msg.Content)
+		}
 		if m.approval.active {
 			return m.handleApprovalPaste(msg.Content)
 		}
@@ -1609,6 +1616,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.larkWizard != nil {
 			return m.larkWizardPaste(msg.Content)
+		}
+		if m.providerKey != nil {
+			return m.providerKeyPaste(msg.Content)
 		}
 		if m.approval.active {
 			return m.handleApprovalPaste(msg.Content)
@@ -2261,7 +2271,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// gate); when idle it is echoed as a user block and run — as a slash command
 		// if it starts with "/", else a normal prompt.
 		text := strings.TrimSpace(msg.text)
-		privateOperation := m.mcpWizard != nil || m.larkWizard != nil || m.docxWizard != nil || m.mcpRemoval != nil || m.larkUpdate != nil || m.extensionSetupText != ""
+		privateOperation := m.mcpWizard != nil || m.larkWizard != nil || m.docxWizard != nil || m.providerKey != nil || m.mcpRemoval != nil || m.larkUpdate != nil || m.extensionSetupText != ""
 		if m.running || privateOperation || text == "" {
 			if text != "" {
 				if m.running {
@@ -2319,6 +2329,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.docxWizard != nil {
 		return m.handleDocxInstallKey(msg)
+	}
+	if m.providerKey != nil {
+		return m.handleProviderKeyKey(msg)
 	}
 	// A pending tool-call approval owns every key except Ctrl+C: the decision
 	// must not be dismissed or answered accidentally, and typing behind it
@@ -2942,6 +2955,28 @@ func (m Model) submitSlashSelected() (tea.Model, tea.Cmd) {
 				m.transcript.addSystem(out.Message)
 			}
 			return m.reopenProxyPicker(strings.Fields(item)[0], false)
+		}
+		if kind == "provider-action" && ok {
+			name := m.menu.pickProvider
+			m.menu.close()
+			m.input.Clear()
+			if item == "replace" {
+				return m.openProviderKeyWizard(name, false)
+			}
+			if m.live != nil && m.live.ProviderName == name {
+				m.relayout()
+				return m, nil
+			}
+			m.recordHistory("/provider " + name)
+			return m.runSlash("/provider " + name)
+		}
+		if kind == "provider" && ok && m.session != nil {
+			if spec, found := provider.LookupProviderSpec(item); found && !spec.DecisionOnly && len(spec.EnvVars) > 0 {
+				if !prompts.CredentialAvailable(m.session.creds, spec.Name) {
+					return m.openProviderKeyWizard(spec.Name, m.live != nil && m.live.ProviderName != spec.Name)
+				}
+				return m.openProviderActionPicker(spec.Name)
+			}
 		}
 		// Stage 1 of the /model flow: after the model, pick its reasoning level
 		// when the catalog (or the family fallback) says it has one — the
@@ -4714,6 +4749,9 @@ func (m Model) view() tea.View {
 	}
 	if m.docxWizard != nil {
 		return tea.View{Content: m.docxWizard.view(), AltScreen: m.altScreen()}
+	}
+	if m.providerKey != nil {
+		return tea.View{Content: m.providerKey.view(), AltScreen: m.altScreen()}
 	}
 	if m.swarmViewActive() {
 		return tea.View{Content: m.applySelection(m.swarmView()), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}

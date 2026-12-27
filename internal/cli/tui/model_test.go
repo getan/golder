@@ -1391,6 +1391,7 @@ func TestModelPickerAsyncFetch(t *testing.T) {
 func TestProviderPickerSelectSwitches(t *testing.T) {
 	t.Setenv("GOLDER_HOME", t.TempDir())
 	t.Setenv("GOLDER_WIRE_PROBE", "off")
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
 	m := NewModel(Options{})
 	m.session = &runSession{}
 	m.live.Model = "muse-spark-1.3-contributor"
@@ -1407,8 +1408,8 @@ func TestProviderPickerSelectSwitches(t *testing.T) {
 	if gm.menu.pickMark != "opencode-go" {
 		t.Errorf("pickMark = %q, want the current provider", gm.menu.pickMark)
 	}
-	if len(gm.menu.pick) == 0 || gm.menu.pick[0].Value != provider.GolderGatewayProvider || gm.menu.pick[0].Title != "Golder Gateway" {
-		t.Fatalf("first provider picker row = %+v, want Golder Gateway", gm.menu.pick)
+	if len(gm.menu.pick) == 0 || gm.menu.pick[0].Value != provider.GolderGatewayProvider || gm.menu.pick[0].Title != "golder-gateway" {
+		t.Fatalf("first provider picker row = %+v, want golder-gateway", gm.menu.pick)
 	}
 	// Rows carry a credential badge; the highlighted row's labeled detail
 	// block names the env var it can be configured with (value-free) and the
@@ -1436,7 +1437,9 @@ func TestProviderPickerSelectSwitches(t *testing.T) {
 		t.Errorf("deepseek row = %q, want a credential badge", found)
 	}
 
-	// Move from the first row to deepseek (registry order), then confirm.
+	// Move from the first row to deepseek (registry order), then confirm. A
+	// provider with a configured key first shows the action popup; its default
+	// "Use this provider" row switches on the next Enter.
 	for i := 0; i < len(gm.menu.pick); i++ {
 		if gm.menu.pick[gm.menu.selected].Value == "deepseek" {
 			break
@@ -1445,19 +1448,27 @@ func TestProviderPickerSelectSwitches(t *testing.T) {
 	}
 	got2, _ := gm.submitSlashSelected()
 	gm2 := got2.(Model)
-	if gm2.live.ProviderName != "deepseek" {
-		t.Errorf("live.ProviderName = %q, want deepseek", gm2.live.ProviderName)
+	if !gm2.menu.picking() || gm2.menu.pickKind != "provider-action" || gm2.menu.pickProvider != "deepseek" {
+		t.Fatalf("existing-key provider did not open its action picker: picking=%v kind=%q provider=%q", gm2.menu.picking(), gm2.menu.pickKind, gm2.menu.pickProvider)
 	}
-	if gm2.live.Model != "deepseek-v4-flash" {
-		t.Errorf("live.Model = %q, want the deepseek default model", gm2.live.Model)
+	if sel, ok := gm2.menu.pickCurrent(); !ok || sel != "use" {
+		t.Fatalf("existing-key action default = %q, %v; want use", sel, ok)
+	}
+	got3, _ := gm2.submitSlashSelected()
+	gm3 := got3.(Model)
+	if gm3.live.ProviderName != "deepseek" {
+		t.Errorf("live.ProviderName = %q, want deepseek", gm3.live.ProviderName)
+	}
+	if gm3.live.Model != "deepseek-v4-flash" {
+		t.Errorf("live.Model = %q, want the deepseek default model", gm3.live.Model)
 	}
 	// The bar is the surface the user reads: both blocks move with the live
 	// configuration, so the model must not keep naming the gateway just left.
-	if gm2.statusBar.provider != "deepseek" || gm2.statusBar.model != "deepseek-v4-flash" {
+	if gm3.statusBar.provider != "deepseek" || gm3.statusBar.model != "deepseek-v4-flash" {
 		t.Errorf("status bar = (%q, %q), want the switched (deepseek, deepseek-v4-flash)",
-			gm2.statusBar.provider, gm2.statusBar.model)
+			gm3.statusBar.provider, gm3.statusBar.model)
 	}
-	if gm2.menu.picking() {
+	if gm3.menu.picking() {
 		t.Error("picker should close after confirm")
 	}
 }

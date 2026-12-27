@@ -187,7 +187,7 @@ const (
 var providerRegistry = []ProviderSpec{
 	{
 		Name:           GolderGatewayProvider,
-		DisplayName:    "Golder Gateway",
+		DisplayName:    "golder-gateway",
 		EnvVars:        []string{"GOLDER_GATEWAY_API_KEY"},
 		DefaultBaseURL: "https://golder-gateway.getanlinux.workers.dev/v1",
 		Protocol:       ProtocolOpenAI,

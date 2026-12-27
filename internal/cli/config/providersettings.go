@@ -123,6 +123,64 @@ func SetProviderDefaults(s ProviderDefaults) error {
 	return writeConfigFile(path, out)
 }
 
+// SetProviderProfile writes one provider's saved connection profile without
+// changing the default provider or model. When clearLegacy is set, the
+// top-level legacy connection fields are removed after they have been copied
+// into the profile, so a migrated literal API key does not remain in
+// config.toml. Comments and unrelated keys are preserved.
+func SetProviderProfile(name string, profile ProviderProfile, clearLegacy bool) error {
+	path := FileConfigPath()
+	if path == "" {
+		return fmt.Errorf("cannot locate the config directory")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("cannot save provider profile without a provider")
+	}
+	unlock, err := lockConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	var old FileConfig
+	if err := toml.Unmarshal(data, &old); err != nil {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	profile.BaseURL = strings.TrimSpace(profile.BaseURL)
+	profile.Credential = strings.TrimSpace(profile.Credential)
+	profile.Protocol = strings.TrimSpace(profile.Protocol)
+	profile.ProtocolModel = strings.TrimSpace(profile.ProtocolModel)
+	text := string(data)
+	hadTrailingNewline := text == "" || strings.HasSuffix(text, "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if text == "" {
+		lines = nil
+	}
+	lines = setProviderProfile(lines, name, profile)
+	if clearLegacy {
+		lines = setTopLevel(lines, baseURLKey, "")
+		lines = setTopLevel(lines, protocolKey, "")
+		lines = setTopLevel(lines, credentialKey, "")
+		lines = setTopLevel(lines, apiKeyKey, "")
+	}
+	out := strings.Join(lines, "\n")
+	if hadTrailingNewline && out != "" {
+		out += "\n"
+	}
+	if out == text {
+		return nil
+	}
+	var updated FileConfig
+	if err := toml.Unmarshal([]byte(out), &updated); err != nil {
+		return fmt.Errorf("cannot update provider profile without invalidating config %s: %w", path, err)
+	}
+	return writeConfigFile(path, out)
+}
+
 func setProviderProfile(lines []string, name string, p ProviderProfile) []string {
 	table := "provider_profiles." + quoteTOMLKey(name)
 	lines = setTableValue(lines, table, baseURLKey, p.BaseURL)
