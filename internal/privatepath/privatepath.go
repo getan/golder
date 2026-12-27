@@ -122,6 +122,27 @@ func tightenUnreadableDir(dir string) error {
 	return nil
 }
 
+// CheckOwnedDir checks a directory without changing its permissions. Read
+// access by others is allowed, but other users must not be able to replace
+// files within it. The final path component must not be a symlink.
+func CheckOwnedDir(dir string) error {
+	f, info, err := openPrivate(dir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	defer f.Close()
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if !ownedByUs(info) {
+		return fmt.Errorf("%s %w", dir, ErrForeignOwner)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by others", dir)
+	}
+	return nil
+}
+
 // CheckFile reports whether path is a private file this process may trust: not
 // a symlink, a regular file, owned by this user where the platform tracks
 // owners, and no wider than perm (so 0600 for a file golder itself wrote).

@@ -190,6 +190,10 @@ func TestGuardianHelperServesAuthenticatedReservations(t *testing.T) {
 	client := &GuardianClient{root: root}
 	operation, stopOperation := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopOperation()
+	observed, running, err := client.ProbeExisting(operation)
+	if err != nil || !running || !observed.Monitoring || observed.Active != 0 || observed.Limits.MaxJobs != 2 {
+		t.Fatalf("existing guardian probe: status=%+v running=%t err=%v", observed, running, err)
+	}
 	conn, token, err := client.Connect(operation)
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +213,9 @@ func TestGuardianHelperServesAuthenticatedReservations(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("guardian did not stop")
+	}
+	if _, running, err := client.ProbeExisting(t.Context()); err != nil || running {
+		t.Fatalf("stopped guardian probe: running=%t err=%v", running, err)
 	}
 }
 

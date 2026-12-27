@@ -55,6 +55,10 @@ func (s *Supervisor) Status() Status { return s.monitor.Status() }
 
 func (s *Supervisor) EnableOwnerAccounting() error { return s.monitor.EnableOwnerAccounting() }
 
+func (s *Supervisor) SetPolicySource(load func(uint64) (Limits, error)) error {
+	return s.monitor.SetPolicySource(load)
+}
+
 // Run must be owned by a host lifecycle, not by an individual model turn.
 func (s *Supervisor) Run(ctx context.Context, interval time.Duration, report func(Decision, error)) error {
 	return s.monitor.Run(ctx, interval, report)

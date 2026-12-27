@@ -23,6 +23,10 @@ type GuardianClient struct{}
 
 func NewGuardianClient() *GuardianClient { return &GuardianClient{} }
 
+func (*GuardianClient) ProbeExisting(context.Context) (Status, bool, error) {
+	return Status{}, false, errors.New("resourceguard: guardian unsupported on this platform")
+}
+
 func (*GuardianClient) Connect(context.Context) (net.Conn, string, error) {
 	return nil, "", errors.New("resourceguard: guardian unsupported on this platform")
 }

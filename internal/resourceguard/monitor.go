@@ -39,8 +39,9 @@ type Monitor struct {
 	sampler     Sampler
 	admission   *Admission
 	checkMu     sync.Mutex
-	recovery    int  // protected by checkMu
-	ownerMemory bool // protected by checkMu
+	recovery    int                          // protected by checkMu
+	ownerMemory bool                         // protected by checkMu
+	policy      func(uint64) (Limits, error) // protected by checkMu
 	mu          sync.Mutex
 	jobs        map[string]*monitoredJob
 	running     bool
@@ -52,20 +53,24 @@ type Monitor struct {
 // Monitoring is false when the sampling loop is not running; an old successful
 // sample must never be displayed as active protection.
 type Status struct {
-	ProtocolVersion int
-	Limits          Limits
-	Monitoring      bool
-	Healthy         bool
-	Ready           bool
-	ObservedAt      time.Time
-	Decision        Decision
-	Jobs            []Usage
-	OwnerBytes      uint64
-	OwnerCount      int
-	OwnersKnown     bool
-	Error           string
-	Active          int
-	Waiting         int
+	ProtocolVersion       int
+	Limits                Limits
+	Monitoring            bool
+	Healthy               bool
+	Ready                 bool
+	ObservedAt            time.Time
+	Decision              Decision
+	Jobs                  []Usage
+	OwnerBytes            uint64
+	OwnerCount            int
+	OwnersKnown           bool
+	Error                 string
+	PolicyError           string
+	PolicyPending         bool
+	PolicyReloadSupported bool
+	RequestedLimits       *Limits
+	Active                int
+	Waiting               int
 }
 
 func NewMonitor(l Limits, sampler Sampler) (*Monitor, error) {
@@ -101,16 +106,36 @@ func (m *Monitor) EnableOwnerAccounting() error {
 	return nil
 }
 
+// SetPolicySource installs a trusted per-user loader before monitoring starts.
+// Policy changes drain active work before being applied; malformed changes
+// pause new admission while the last known policy still protects active work.
+func (m *Monitor) SetPolicySource(load func(uint64) (Limits, error)) error {
+	m.checkMu.Lock()
+	defer m.checkMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if load == nil || m.running || len(m.jobs) != 0 {
+		return fmt.Errorf("resourceguard: policy source must be configured before monitoring")
+	}
+	m.policy = load
+	return nil
+}
+
 func (m *Monitor) Status() Status {
 	m.mu.Lock()
 	status := m.last
 	status.Limits = m.limits
 	status.Monitoring = m.running
+	status.PolicyReloadSupported = m.policy != nil
 	maxAge := max(2*m.interval, time.Second)
-	status.Healthy = status.Monitoring && !status.ObservedAt.IsZero() && time.Since(status.ObservedAt) <= maxAge && !status.Decision.Unknown && status.Error == ""
+	status.Healthy = status.Monitoring && !status.ObservedAt.IsZero() && time.Since(status.ObservedAt) <= maxAge && !status.Decision.Unknown && status.Error == "" && status.PolicyError == ""
 	status.Ready = status.Healthy && !status.Decision.BlockNew
 	status.Decision.Warnings = append([]string(nil), status.Decision.Warnings...)
 	status.Jobs = slices.Clone(status.Jobs)
+	if status.RequestedLimits != nil {
+		requested := *status.RequestedLimits
+		status.RequestedLimits = &requested
+	}
 	m.mu.Unlock()
 	status.Active, status.Waiting = m.admission.Counts()
 	return status
@@ -281,6 +306,9 @@ func (m *Monitor) Check(ctx context.Context) (decision Decision, observationErr 
 	var observed []Usage
 	var ownerBytes uint64
 	var ownerCount int
+	var policyErr error
+	var policyPending bool
+	var requested *Limits
 	ownersKnown := m.ownerMemory
 	defer func() {
 		m.mu.Lock()
@@ -289,6 +317,11 @@ func (m *Monitor) Check(ctx context.Context) (decision Decision, observationErr 
 		m.last.Decision.Warnings = append([]string(nil), decision.Warnings...)
 		m.last.Jobs = slices.Clone(observed)
 		m.last.OwnerBytes, m.last.OwnerCount, m.last.OwnersKnown = ownerBytes, ownerCount, ownersKnown
+		m.last.PolicyError = ""
+		if policyErr != nil {
+			m.last.PolicyError = policyErr.Error()
+		}
+		m.last.PolicyPending, m.last.RequestedLimits = policyPending, requested
 		m.last.Error = ""
 		if observationErr != nil {
 			m.last.Error = observationErr.Error()
@@ -303,6 +336,27 @@ func (m *Monitor) Check(ctx context.Context) (decision Decision, observationErr 
 	if !host.PressureKnown {
 		m.pauseForRecovery()
 		return Decision{BlockNew: true, Unknown: true}, fmt.Errorf("resourceguard: host pressure capability unavailable")
+	}
+	if m.policy != nil {
+		var desired Limits
+		desired, policyErr = m.policy(host.Total)
+		if policyErr == nil {
+			policyErr = desired.Validate()
+		}
+		if policyErr != nil {
+			m.admission.rejectWaiters(fmt.Errorf("resourceguard: policy unavailable; command not started: %w", policyErr))
+		} else if desired != m.limits {
+			requested = &desired
+			if m.admission.reconfigureWhenIdle(desired.MaxJobs) {
+				m.mu.Lock()
+				m.limits = desired
+				m.mu.Unlock()
+				m.recovery = 2
+				requested = nil
+			} else {
+				policyPending = true
+			}
+		}
 	}
 	m.mu.Lock()
 	jobs := make([]*monitoredJob, 0, len(m.jobs))
@@ -420,6 +474,9 @@ func (m *Monitor) Check(ctx context.Context) (decision Decision, observationErr 
 	d := Evaluate(m.limits, sample)
 	if scopeStop != "" && d.Cause != CauseSystemPressure && d.Cause != CauseJobMemory {
 		d.BlockNew, d.StopID, d.Cause = true, scopeStop, CauseJobMemory
+	}
+	if policyErr != nil || policyPending {
+		d.BlockNew = true
 	}
 	for _, j := range jobs {
 		if j.stopping {

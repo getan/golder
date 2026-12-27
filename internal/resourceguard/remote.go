@@ -249,6 +249,40 @@ func NewRemoteWorkForScope(ctx context.Context, conn net.Conn, token string, sco
 	return newAuthenticatedRemoteWork(ctx, conn, token, scope, NewSystemSampler())
 }
 
+// NewGuardianWorkForScope also verifies that a legacy guardian without live
+// policy reload is enforcing the currently configured budgets. This check is
+// made on the same authenticated connection that obtains the reservation.
+func NewGuardianWorkForScope(ctx context.Context, conn net.Conn, token string, scope Scope) (*RemoteWork, error) {
+	sampler := NewSystemSampler()
+	return newAuthenticatedRemoteWorkWithCheck(ctx, conn, token, scope, sampler, func(status Status) error {
+		return compatibleGuardianPolicy(ctx, status, sampler, UserLimits)
+	})
+}
+
+func compatibleGuardianPolicy(ctx context.Context, status Status, sampler Sampler, load func(uint64) (Limits, error)) error {
+	if status.ProtocolVersion != guardianProtocolVersion {
+		return errors.New("resourceguard: incompatible guardian protocol; command not started")
+	}
+	if status.PolicyError != "" {
+		return fmt.Errorf("%w: guardian policy invalid; command not started: %s", ErrInvalidConfig, status.PolicyError)
+	}
+	if status.PolicyReloadSupported {
+		return nil
+	}
+	host, err := sampler.Host(ctx)
+	if err != nil {
+		return fmt.Errorf("resourceguard: cannot verify legacy guardian policy: %w", err)
+	}
+	desired, err := load(host.Total)
+	if err != nil {
+		return err
+	}
+	if desired != status.Limits {
+		return errors.New("resourceguard: existing guardian does not support live policy reload and its limits differ from the configured policy; command not started; safely restart the guardian after active work is confirmed stopped")
+	}
+	return nil
+}
+
 // ProbeRemote authenticates a guardian before requesting its aggregate health.
 // It does not acquire a reservation or authorize any command.
 func ProbeRemote(ctx context.Context, conn net.Conn, token string) (Status, error) {
@@ -282,6 +316,10 @@ func probeRemote(ctx context.Context, conn net.Conn, token string, sampler Sampl
 }
 
 func newAuthenticatedRemoteWork(ctx context.Context, conn net.Conn, token string, scope Scope, sampler Sampler) (*RemoteWork, error) {
+	return newAuthenticatedRemoteWorkWithCheck(ctx, conn, token, scope, sampler, nil)
+}
+
+func newAuthenticatedRemoteWorkWithCheck(ctx context.Context, conn net.Conn, token string, scope Scope, sampler Sampler, check func(Status) error) (*RemoteWork, error) {
 	if conn == nil || token == "" {
 		return nil, errors.New("resourceguard: remote supervisor unavailable")
 	}
@@ -293,12 +331,16 @@ func newAuthenticatedRemoteWork(ctx context.Context, conn net.Conn, token string
 		_ = conn.Close()
 		return nil, err
 	}
-	return newRemoteWorkUnverified(ctx, conn, token, scope)
+	return newRemoteWorkUnverifiedWithCheck(ctx, conn, token, scope, check)
 }
 
 // The unverified transport is restricted to in-process protocol tests. A host
 // must authenticate the peer before sending its token on a real connection.
 func newRemoteWorkUnverified(ctx context.Context, conn net.Conn, token string, scope Scope) (*RemoteWork, error) {
+	return newRemoteWorkUnverifiedWithCheck(ctx, conn, token, scope, nil)
+}
+
+func newRemoteWorkUnverifiedWithCheck(ctx context.Context, conn net.Conn, token string, scope Scope, check func(Status) error) (*RemoteWork, error) {
 	if conn == nil || token == "" {
 		return nil, errors.New("resourceguard: remote supervisor unavailable")
 	}
@@ -310,6 +352,17 @@ func newRemoteWorkUnverified(ctx context.Context, conn net.Conn, token string, s
 	work := &RemoteWork{}
 	work.peer = workerproto.NewPeer(session, workerproto.HandlerFunc(work.handle))
 	go work.peer.Serve()
+	if check != nil {
+		var status Status
+		if err := work.peer.Call(ctx, workerproto.ChannelControl, "status", json.RawMessage(`{}`), &status); err != nil {
+			_ = work.peer.Close()
+			return nil, fmt.Errorf("resourceguard: guardian policy status unavailable; command not started: %w", err)
+		}
+		if err := check(status); err != nil {
+			_ = work.peer.Close()
+			return nil, err
+		}
+	}
 	request, err := json.Marshal(struct {
 		Version int   `json:"version"`
 		Scope   Scope `json:"scope"`

@@ -113,7 +113,7 @@ func (a GuardianAdmission) Acquire(ctx context.Context, scope resourceguard.Scop
 	if err != nil {
 		return nil, err
 	}
-	return resourceguard.NewRemoteWorkForScope(ctx, conn, token, scope)
+	return resourceguard.NewGuardianWorkForScope(ctx, conn, token, scope)
 }
 
 func (a RemoteResourceAdmission) Acquire(ctx context.Context, scope resourceguard.Scope) (execsess.LaunchGuard, error) {

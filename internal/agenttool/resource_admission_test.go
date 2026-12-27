@@ -84,6 +84,26 @@ func TestResourceAdmissionPrecedesGateAndReleasesOnDenial(t *testing.T) {
 	}
 }
 
+func TestResourceAdmissionFailureReportsCommandNotStarted(t *testing.T) {
+	tool := execTool{name: "bash", run: func(context.Context, string, json.RawMessage, agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+		t.Fatal("command ran after admission failed")
+		return agentcore.AgentToolResult{}, nil
+	}}
+	cfg := newExecCfg(t, tool)
+	cfg.ResourceAdmission = admissionFunc(func(context.Context, resourceguard.Scope) (execsess.LaunchGuard, error) {
+		return nil, resourceguard.ErrInvalidConfig
+	})
+	cfg.BeforeToolCall = func(context.Context, agentcore.AgentToolCall) *agentcore.BeforeToolCallDecision {
+		t.Fatal("security gate ran after admission failed")
+		return nil
+	}
+	result, _ := executeToolCall(t.Context(), cfg, agentcore.AgentToolCall{ID: "call", Name: "bash", Arguments: json.RawMessage(`{}`)}, nil)
+	text := agentcore.ContentToText(result.Content)
+	if !result.IsError || !strings.Contains(text, "command was not started") || !strings.Contains(text, "guardian reservation state may need inspection") {
+		t.Fatalf("admission failure = %+v text=%q", result, text)
+	}
+}
+
 func TestGuardedBashIsNeverRetriedAfterTransientError(t *testing.T) {
 	guard := &admissionGuard{}
 	var attempts int

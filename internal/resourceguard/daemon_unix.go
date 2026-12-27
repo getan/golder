@@ -142,7 +142,7 @@ func RunGuardianFromFD(ctx context.Context) error {
 }
 
 func runGuardianHelper(ctx context.Context, root string, ready io.Writer) (result error) {
-	return runGuardianHelperWithProbe(ctx, root, ready, verifyOwnGroupSignal)
+	return runGuardianHelperWithPolicy(ctx, root, ready, verifyOwnGroupSignal, NewSystemSampler(), UserLimits)
 }
 
 func runGuardianHelperWithProbe(ctx context.Context, root string, ready io.Writer, probe func(context.Context) error) (result error) {
@@ -150,6 +150,10 @@ func runGuardianHelperWithProbe(ctx context.Context, root string, ready io.Write
 }
 
 func runGuardianHelperWithSampler(ctx context.Context, root string, ready io.Writer, probe func(context.Context) error, sampler Sampler) (result error) {
+	return runGuardianHelperWithPolicy(ctx, root, ready, probe, sampler, DefaultLimits)
+}
+
+func runGuardianHelperWithPolicy(ctx context.Context, root string, ready io.Writer, probe func(context.Context) error, sampler Sampler, limitsForHost func(uint64) (Limits, error)) (result error) {
 	announced := false
 	defer func() {
 		if !announced && ready != nil {
@@ -158,6 +162,8 @@ func runGuardianHelperWithSampler(ctx context.Context, root string, ready io.Wri
 				code = "recovery_required"
 			} else if errors.Is(result, ErrGroupSignalUnavailable) {
 				code = "signal_unavailable"
+			} else if errors.Is(result, ErrInvalidConfig) {
+				code = "invalid_config"
 			}
 			_ = json.NewEncoder(ready).Encode(guardianReady{Error: code})
 		}
@@ -184,7 +190,10 @@ func runGuardianHelperWithSampler(ctx context.Context, root string, ready io.Wri
 	if err != nil {
 		return err
 	}
-	limits, err := DefaultLimits(host.Total)
+	if limitsForHost == nil {
+		return errors.New("resourceguard: policy loader unavailable")
+	}
+	limits, err := limitsForHost(host.Total)
 	if err != nil {
 		return err
 	}
@@ -193,6 +202,9 @@ func runGuardianHelperWithSampler(ctx context.Context, root string, ready io.Wri
 		return err
 	}
 	if err := supervisor.EnableOwnerAccounting(); err != nil {
+		return err
+	}
+	if err := supervisor.SetPolicySource(limitsForHost); err != nil {
 		return err
 	}
 	service, err := NewRemoteService(supervisor, journal, token)
@@ -284,6 +296,33 @@ func (c *GuardianClient) dialExisting(ctx context.Context) (net.Conn, string, er
 	return conn, token, nil
 }
 
+// ProbeExisting never starts a guardian or reserves a slot. A running
+// service is authenticated before aggregate status is returned.
+func (c *GuardianClient) ProbeExisting(ctx context.Context) (Status, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, err := os.Lstat(c.root); errors.Is(err, os.ErrNotExist) {
+		return Status{}, false, nil
+	} else if err != nil {
+		return Status{}, false, err
+	}
+	if err := privatepath.CheckOwnedDir(c.root); err != nil {
+		return Status{}, false, err
+	}
+	conn, token, err := c.dialExisting(ctx)
+	if errors.Is(err, errGuardianNotRunning) {
+		return Status{}, false, nil
+	}
+	if err != nil {
+		return Status{}, false, err
+	}
+	status, err := ProbeRemote(ctx, conn, token)
+	if err != nil {
+		return Status{}, false, err
+	}
+	return status, true, nil
+}
+
 func (c *GuardianClient) Connect(ctx context.Context) (net.Conn, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -300,7 +339,7 @@ func (c *GuardianClient) Connect(ctx context.Context) (net.Conn, string, error) 
 		return nil, "", err
 	}
 	startErr := startGuardianHelper(ctx)
-	if errors.Is(startErr, ErrRecoveryRequired) || errors.Is(startErr, ErrGroupSignalUnavailable) {
+	if errors.Is(startErr, ErrRecoveryRequired) || errors.Is(startErr, ErrGroupSignalUnavailable) || errors.Is(startErr, ErrInvalidConfig) {
 		return nil, "", startErr
 	}
 	// A concurrent session may have won the singleton lock while its listener
@@ -372,6 +411,9 @@ func startGuardianHelper(ctx context.Context) error {
 			}
 			if r.ready.Error == "signal_unavailable" {
 				return ErrGroupSignalUnavailable
+			}
+			if r.ready.Error == "invalid_config" {
+				return fmt.Errorf("%w: inspect ~/.golder/resource-guardian.toml; command not started", ErrInvalidConfig)
 			}
 			return errors.New("resourceguard: guardian startup unavailable")
 		}

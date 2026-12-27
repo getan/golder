@@ -1,6 +1,7 @@
 package resourceguard
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 
 // ErrRecoveryRequired means an earlier guardian ended with work whose cleanup
 // was not confirmed. A replacement must not silently discard that uncertainty.
-var ErrRecoveryRequired = errors.New("resourceguard: previous guardian cleanup is unconfirmed")
+var ErrRecoveryRequired = errors.New("resourceguard: previous guardian cleanup is unconfirmed; inspect resource_guard status before requesting human-approved recovery")
 
 // Journal holds the per-user guardian's singleton lock and durable active-work
 // marker. It stores no commands, credentials, paths from a model, or PIDs.
@@ -60,7 +61,7 @@ func (j *Journal) Begin() error {
 		if err != nil {
 			return fmt.Errorf("resourceguard: cannot establish cleanup marker: %w", err)
 		}
-		_, writeErr := file.WriteString("golder-resource-guardian-v1\n")
+		_, writeErr := file.WriteString(journalMarkerPrefix + rand.Text() + "\n")
 		if writeErr == nil {
 			writeErr = file.Sync()
 		}

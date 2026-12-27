@@ -116,11 +116,11 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 			if baseCtx.Err() == nil && !ResourceStopRequested(baseCtx) {
 				markResourceStop(ctx, "resource_unavailable")
 			}
-			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission unavailable: "+err.Error()), true, emit)
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission unavailable; command was not started; guardian reservation state may need inspection: "+err.Error()), true, emit)
 		}
 		if guard == nil {
 			markResourceStop(ctx, "resource_unavailable")
-			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission returned no reservation"), true, emit)
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission returned no reservation; command was not started"), true, emit)
 		}
 		ticket := &resourceTicket{guard: guard}
 		defer ticket.release()

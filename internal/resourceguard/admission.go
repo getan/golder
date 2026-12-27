@@ -19,6 +19,7 @@ type Admission struct {
 type waiter struct {
 	ready   chan struct{}
 	granted bool
+	err     error
 }
 
 // Lease represents one admitted job; Release is idempotent.
@@ -42,6 +43,9 @@ func (a *Admission) Acquire(ctx context.Context) (*Lease, error) {
 	a.mu.Unlock()
 	select {
 	case <-w.ready:
+		if w.err != nil {
+			return nil, w.err
+		}
 		lease := &Lease{a: a}
 		if err := ctx.Err(); err != nil {
 			lease.Release()
@@ -71,6 +75,34 @@ func (a *Admission) SetPaused(paused bool) {
 	a.paused = paused
 	a.grantLocked()
 	a.mu.Unlock()
+}
+
+// rejectWaiters fails queued, not-yet-launched calls when configuration is
+// invalid. A caller can fix the policy and explicitly issue a new call; no
+// command has run and no call is automatically replayed.
+func (a *Admission) rejectWaiters(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.paused = true
+	for _, w := range a.waiters {
+		w.err = err
+		close(w.ready)
+	}
+	a.waiters = nil
+}
+
+// reconfigureWhenIdle atomically pauses admission before checking the active
+// count, so no launch can race a policy transition. Existing waiters stay
+// queued and are released only after the new policy is sampled.
+func (a *Admission) reconfigureWhenIdle(limit int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.paused = true
+	if a.active != 0 {
+		return false
+	}
+	a.limit = limit
+	return true
 }
 
 func (a *Admission) Counts() (active, waiting int) {
