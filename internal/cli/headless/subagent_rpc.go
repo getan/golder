@@ -26,6 +26,7 @@ import (
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/resourceguard"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/trust"
 )
@@ -168,6 +169,10 @@ func handleSubAgentRequest(ctx context.Context, enc *json.Encoder, req *jsonrpc.
 	// used as given rather than appended to.
 	if params.Origin != "" {
 		ctx = agentcore.WithAgentOrigin(ctx, params.Origin)
+	}
+	if params.ResourceScope != nil {
+		// The RPC field only labels observations; it grants no process authority.
+		ctx = resourceguard.WithScope(ctx, *params.ResourceScope)
 	}
 	// Wire hooks uniformly with every other driver (#425): the child sub-agent runs
 	// its own PreToolUse/PostToolUse (and Stop) hooks from the trust-gated hook set

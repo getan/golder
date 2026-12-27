@@ -31,13 +31,13 @@ func (m *Manager) restoreLeases() error {
 		}
 		// Old records had a lease id but no deadline. They never get a fresh
 		// two hours on every manager restart.
-		if task.WriteScope.LeaseExpiresAt.IsZero() {
+		if !task.CleanupPending && task.WriteScope.LeaseExpiresAt.IsZero() {
 			task.WriteScope.LeaseExpiresAt = task.UpdatedAt.Add(taskLeaseTTL)
 			if _, err := m.tasks.Append(EventTaskProgress, task); err != nil {
 				return err
 			}
 		}
-		if !now.Before(task.WriteScope.LeaseExpiresAt) {
+		if !task.CleanupPending && !now.Before(task.WriteScope.LeaseExpiresAt) {
 			if err := m.expireLeaseLocked(task); err != nil {
 				return err
 			}
@@ -49,7 +49,7 @@ func (m *Manager) restoreLeases() error {
 		}
 		m.leases.leases[task.WriteScope.LeaseID] = Lease{ID: task.WriteScope.LeaseID, Repo: repo,
 			TaskID: task.ID, WorkerID: task.Assignee, WorkerInstance: task.WorkerInstance,
-			CreatedAt: task.UpdatedAt, ExpiresAt: task.WriteScope.LeaseExpiresAt}
+			CreatedAt: task.UpdatedAt, ExpiresAt: task.WriteScope.LeaseExpiresAt, CleanupHold: task.CleanupPending}
 	}
 	return nil
 }
@@ -101,6 +101,9 @@ func (m *Manager) pruneLegacyDiscoveredWorkers() error {
 			if task.Assignee != worker.ID {
 				continue
 			}
+			if task.CleanupPending {
+				continue
+			}
 			switch {
 			case task.Status == TaskQueued || task.Status == TaskBlocked && task.BlockedReason == "dispatch_unknown":
 				if task.WriteScope.LeaseID != "" {
@@ -147,7 +150,7 @@ func (m *Manager) expireLeaseLocked(task Task) error {
 
 func (m *Manager) sweepLeasesLocked(now time.Time) error {
 	for _, task := range m.tasks.List() {
-		if task.Status != TaskDone && task.Status != TaskFailed && task.WriteScope.LeaseID != "" &&
+		if !task.CleanupPending && task.Status != TaskDone && task.Status != TaskFailed && task.WriteScope.LeaseID != "" &&
 			!task.WriteScope.LeaseExpiresAt.IsZero() && !now.Before(task.WriteScope.LeaseExpiresAt) {
 			if err := m.expireLeaseLocked(task); err != nil {
 				return err

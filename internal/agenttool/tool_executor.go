@@ -19,6 +19,7 @@ import (
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/redact"
+	"github.com/getan/golder/internal/resourceguard"
 )
 
 // toolResultMaxBytes is the executor-layer budget for a single tool result's
@@ -45,6 +46,8 @@ type ToolExecutorConfig struct {
 	// preparation and returns a release function for the entire call. A host can
 	// stop admitting calls and wait for already admitted calls to finish.
 	BeginToolCall func(context.Context, agentcore.AgentToolCall) (func(), error)
+	// ResourceAdmission reserves external-command capacity before the gate runs.
+	ResourceAdmission ResourceAdmission
 	// GateChain, when set, is published onto every tool call's context so a tool
 	// that spawns a derived run (the sub-agent tool) hands the child the same
 	// gates instead of building its own. It carries the gate seams plus the
@@ -88,14 +91,42 @@ func (c ToolExecutorConfig) redactor() *redact.Redactor {
 // terminate. emit may be nil (no events). It never returns a Go error: every
 // failure is encoded into the returned message with IsError=true.
 func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore.AgentToolCall, emit agentcore.EmitFunc) (agentcore.ToolResultMessage, bool) {
-	ctx = agentcore.WithToolCallID(ctx, call.ID)
+	baseCtx := agentcore.WithToolCallID(ctx, call.ID)
+	if ResourceStopRequested(baseCtx) {
+		return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: task stopped; this call was not executed"), true, emit)
+	}
+	ctx, cancelResource := resourceStopContext(baseCtx)
+	defer cancelResource()
+	if cfg.ResourceAdmission != nil {
+		ctx = context.WithValue(ctx, resourceAdmissionKey{}, cfg.ResourceAdmission)
+	}
 	if cfg.BeginToolCall != nil {
 		release, err := cfg.BeginToolCall(ctx, call)
 		if err != nil {
-			return finalizeToolCall(ctx, cfg, call, call.Arguments, errorResult(err.Error()), true, emit)
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult(err.Error()), true, emit)
 		}
 		if release != nil {
 			defer release()
+		}
+	}
+	if call.Name == "bash" && cfg.ResourceAdmission != nil {
+		scope, _ := resourceguard.ScopeFromContext(ctx)
+		guard, err := cfg.ResourceAdmission.Acquire(ctx, scope)
+		if err != nil {
+			if baseCtx.Err() == nil && !ResourceStopRequested(baseCtx) {
+				markResourceStop(ctx, "resource_unavailable")
+			}
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission unavailable: "+err.Error()), true, emit)
+		}
+		if guard == nil {
+			markResourceStop(ctx, "resource_unavailable")
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: admission returned no reservation"), true, emit)
+		}
+		ticket := &resourceTicket{guard: guard}
+		defer ticket.release()
+		ctx = context.WithValue(ctx, resourceTicketKey{}, ticket)
+		if ctx.Err() != nil || ResourceStopRequested(baseCtx) {
+			return finalizeToolCall(baseCtx, cfg, call, call.Arguments, errorResult("resourceguard: task stopped before authorization; command was not executed"), true, emit)
 		}
 	}
 	// 1. prepare: lookup, prepareArguments, validate, beforeToolCall.
@@ -109,7 +140,10 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 		if args == nil {
 			args = call.Arguments
 		}
-		return finalizeToolCall(ctx, cfg, call, args, *prep, isError, emit)
+		return finalizeToolCall(baseCtx, cfg, call, args, *prep, isError, emit)
+	}
+	if execCtx.Err() != nil || ResourceStopRequested(baseCtx) {
+		return finalizeToolCall(baseCtx, cfg, call, args, errorResult("resourceguard: task stopped before execution; call was not executed"), true, emit)
 	}
 
 	// 2. execute.
@@ -129,6 +163,7 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 		}
 	}
 	result, isError := runToolWithRetry(execCtx, cfg, tool, call, execArgs, emit)
+	noteResourceStop(execCtx, tool, result, isError)
 	if r := cfg.redactor(); r != nil {
 		result = r.ToolResult(call.Name, result)
 		isError = isError || result.IsError
@@ -138,7 +173,7 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 	}
 
 	// 3. finalize: afterToolCall overrides.
-	return finalizeToolCall(ctx, cfg, call, args, result, isError, emit)
+	return finalizeToolCall(baseCtx, cfg, call, args, result, isError, emit)
 }
 
 // prepareToolCall performs the prepare phase. On success it returns the tool and
@@ -362,6 +397,11 @@ func repairNoteFrom(ctx context.Context) string {
 // outer ctx is never retried.
 func runToolWithRetry(ctx context.Context, cfg ToolExecutorConfig, tool agentcore.AgentTool, call agentcore.AgentToolCall, args json.RawMessage, emit agentcore.EmitFunc) (agentcore.AgentToolResult, bool) {
 	retryCap := toolRetryCap(cfg.MaxToolRetries)
+	if call.Name == "bash" && cfg.ResourceAdmission != nil {
+		// A reservation can transfer to one process only. A retry could repeat
+		// side effects or run without the already-consumed reservation.
+		retryCap = 0
+	}
 
 	var lastResult agentcore.AgentToolResult
 	var lastIsError bool

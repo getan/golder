@@ -20,11 +20,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/getan/golder/internal/resourceguard"
 )
 
 // maxSessions caps concurrently tracked sessions per manager. It is a var so
@@ -62,6 +65,44 @@ type SandboxInfo struct {
 	AutoReview          bool
 }
 
+// LaunchGuard is supplied by trusted runtime wiring, never by tool arguments.
+// A reservation is acquired before authorization and retained until cleanup.
+type LaunchGuard interface {
+	AttachPID(context.Context, int) error
+	Release(context.Context, func() error) error
+	Complete(context.Context) resourceguard.Outcome
+	Stop(context.Context, resourceguard.Event) resourceguard.Outcome
+}
+
+// GuardedLaunchError distinguishes a refused launch from a partial barrier
+// release. A failed release must never be presented as a definite non-execution.
+type GuardedLaunchError struct {
+	Cause         error
+	EffectUnknown bool
+}
+
+func (e *GuardedLaunchError) Error() string {
+	return fmt.Sprintf("execsess: guarded launch failed; effect_unknown=%t; cleanup may be unconfirmed: %v", e.EffectUnknown, e.Cause)
+}
+
+func (e *GuardedLaunchError) Unwrap() error { return e.Cause }
+
+type launchGroupAnchor interface {
+	resourceguard.GroupStopper
+	verify() error
+	interrupt() error
+	waitExit(context.Context) error
+	reap() error
+}
+
+type anchoredLaunchGuard interface {
+	LaunchGuard
+	RequiresGroupAnchor() bool
+	BindGroup(resourceguard.GroupStopper) error
+	Quarantine()
+	RecheckCleanup(context.Context) (resourceguard.Outcome, error)
+}
+
 // StartRequest configures one session spawn.
 type StartRequest struct {
 	// Command is the original shell command line, kept for display and for
@@ -95,6 +136,13 @@ type StartRequest struct {
 	Env []string
 	// Sandbox records how the caller launched this session, for later polls.
 	Sandbox SandboxInfo
+	// Scope is correlation metadata from trusted run wiring, not authority.
+	Scope resourceguard.Scope
+	// Guard is optional until the shared guardian is available. When present,
+	// the actual command is held behind a fail-closed launch barrier.
+	Guard LaunchGuard
+	// Context applies only to launch, not to an asynchronous session lifetime.
+	Context context.Context
 }
 
 // Snapshot is a copy of a session's state at one instant.
@@ -105,6 +153,9 @@ type Snapshot struct {
 	Dir         string
 	TTY         bool
 	Sandbox     SandboxInfo
+	Scope       resourceguard.Scope
+	Guarded     bool
+	Resource    *resourceguard.Outcome
 	Status      Status
 	ExitCode    int
 	Err         string
@@ -301,6 +352,11 @@ func (m *Manager) pruneLocked() *Session {
 }
 
 func cleanup(req StartRequest) {
+	if req.Guard != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		req.Guard.Stop(ctx, resourceguard.Event{})
+		cancel()
+	}
 	if req.Cleanup != nil {
 		req.Cleanup()
 	}
@@ -348,6 +404,10 @@ type Session struct {
 	tty         bool
 	env         []string
 	sandbox     SandboxInfo
+	scope       resourceguard.Scope
+	guard       LaunchGuard
+	launchCtx   context.Context
+	groupAnchor launchGroupAnchor
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -362,6 +422,7 @@ type Session struct {
 	onStateChange func()
 	exitCode      int
 	errMsg        string
+	resource      *resourceguard.Outcome
 	timedOut      bool
 	stopped       bool
 	finished      time.Time
@@ -395,6 +456,9 @@ func newSession(id string, req StartRequest) *Session {
 		tty:         req.TTY,
 		env:         req.Env,
 		sandbox:     req.Sandbox,
+		scope:       req.Scope,
+		guard:       req.Guard,
+		launchCtx:   req.Context,
 		buf:         newHeadTailBuffer(OutputCapBytes),
 		status:      StatusRunning,
 		cleanup:     req.Cleanup,
@@ -408,6 +472,16 @@ func newSession(id string, req StartRequest) *Session {
 // start spawns the process and begins reaping it.
 func (s *Session) start() error {
 	cmd := exec.Command(s.argv[0], s.argv[1:]...)
+	var barrier *launchBarrier
+	if s.guard != nil {
+		var err error
+		cmd, barrier, err = guardedCommand(s.argv)
+		if err != nil {
+			return err
+		}
+		defer barrier.abort()
+		cmd.WaitDelay = 2 * time.Second
+	}
 	if s.dir != "" {
 		cmd.Dir = s.dir
 	}
@@ -446,6 +520,84 @@ func (s *Session) start() error {
 			slave.Close()
 		}
 		return err
+	}
+	if barrier != nil {
+		ctx := s.launchCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		err := barrier.parentStarted()
+		if binder, ok := s.guard.(anchoredLaunchGuard); err == nil && ok && binder.RequiresGroupAnchor() {
+			s.groupAnchor, err = newLaunchGroupAnchor(cmd)
+			if err == nil {
+				err = s.groupAnchor.verify()
+			}
+			if err == nil {
+				err = binder.BindGroup(s.groupAnchor)
+			}
+		}
+		if err == nil {
+			err = s.guard.AttachPID(ctx, cmd.Process.Pid)
+		}
+		releaseAttempted := false
+		if err == nil {
+			err = s.guard.Release(ctx, func() error {
+				releaseAttempted = true
+				return barrier.release()
+			})
+		}
+		if err != nil {
+			barrier.abort()
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.guard.Stop(cleanupCtx, resourceguard.Event{})
+			cancel()
+			if s.groupAnchor != nil {
+				// Keep the leader unreaped until group signaling has stopped. If
+				// exit cannot be observed, retain the anchor in the background.
+				reapAndRecheck := func() {
+					_ = s.groupAnchor.reap()
+					if guard, ok := s.guard.(anchoredLaunchGuard); ok {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						_, _ = guard.RecheckCleanup(ctx)
+						cancel()
+					}
+				}
+				waitCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+				waitErr := s.groupAnchor.waitExit(waitCtx)
+				stop()
+				if waitErr == nil {
+					reapAndRecheck()
+				} else {
+					if !errors.Is(waitErr, context.DeadlineExceeded) {
+						if guard, ok := s.guard.(anchoredLaunchGuard); ok {
+							guard.Quarantine()
+						}
+					}
+					go func() {
+						if s.groupAnchor.waitExit(context.Background()) == nil {
+							reapAndRecheck()
+						}
+					}()
+				}
+			} else {
+				// The unreaped bootstrap is our direct child. Never wait forever
+				// if a partial release may already have started user code.
+				_ = cmd.Process.Kill()
+				done := make(chan struct{})
+				go func() { _ = cmd.Wait(); close(done) }()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+				}
+			}
+			if s.master != nil {
+				_ = s.master.Close()
+			}
+			if slave != nil {
+				_ = slave.Close()
+			}
+			return &GuardedLaunchError{Cause: err, EffectUnknown: releaseAttempted}
+		}
 	}
 	if slave != nil {
 		// The child holds the slave as its stdio + controlling terminal; the
@@ -493,8 +645,53 @@ func (s *Session) closeTree() {
 
 // reap waits for the process and records its terminal state.
 func (s *Session) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
+	var err error
+	var resource *resourceguard.Outcome
+	if s.groupAnchor != nil {
+		observationErr := s.groupAnchor.waitExit(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if observationErr != nil {
+			if guard, ok := s.guard.(anchoredLaunchGuard); ok {
+				guard.Quarantine()
+			}
+			outcome := s.guard.Stop(ctx, resourceguard.Event{})
+			outcome.Cleanup.Unknown = true
+			outcome.Cleanup.Errors = append(outcome.Cleanup.Errors, observationErr.Error())
+			cancel()
+			// Do not reap a potentially live anchor or report an exit that was
+			// never observed. Keep the reservation and session visible as unknown.
+			s.mu.Lock()
+			s.resource = &outcome
+			s.mu.Unlock()
+			if s.onStateChange != nil {
+				s.onStateChange()
+			}
+			return
+		}
+		outcome := s.guard.Complete(ctx)
+		cancel()
+		err = s.groupAnchor.reap()
+		if guard, ok := s.guard.(anchoredLaunchGuard); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if checked, checkErr := guard.RecheckCleanup(ctx); checkErr == nil {
+				outcome = checked
+			} else {
+				outcome.Cleanup.Unknown = true
+				outcome.Cleanup.Errors = append(outcome.Cleanup.Errors, checkErr.Error())
+			}
+			cancel()
+		}
+		resource = &outcome
+	} else {
+		err = cmd.Wait()
+	}
 	s.closeTree()
+	if s.guard != nil && resource == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		outcome := s.guard.Complete(ctx)
+		cancel()
+		resource = &outcome
+	}
 	exitCode := 0
 	errMsg := ""
 	if err != nil {
@@ -509,6 +706,7 @@ func (s *Session) reap(cmd *exec.Cmd) {
 	s.status = StatusExited
 	s.exitCode = exitCode
 	s.errMsg = errMsg
+	s.resource = resource
 	s.finished = time.Now()
 	cleanupFn := s.cleanup
 	s.cleanup = nil
@@ -698,6 +896,13 @@ func (s *Session) SetObserver(fn func(string)) {
 func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var resource *resourceguard.Outcome
+	if s.resource != nil {
+		copy := *s.resource
+		copy.Cleanup.Remaining = slices.Clone(copy.Cleanup.Remaining)
+		copy.Cleanup.Errors = slices.Clone(copy.Cleanup.Errors)
+		resource = &copy
+	}
 	return Snapshot{
 		ID:          s.ID,
 		ExecutionID: s.executionID,
@@ -705,6 +910,9 @@ func (s *Session) Snapshot() Snapshot {
 		Dir:         s.dir,
 		TTY:         s.tty,
 		Sandbox:     s.sandbox,
+		Scope:       s.scope,
+		Guarded:     s.guard != nil,
+		Resource:    resource,
 		Status:      s.status,
 		ExitCode:    s.exitCode,
 		Err:         s.errMsg,
@@ -835,7 +1043,16 @@ func (s *Session) Interrupt() {
 	s.interrupts++
 	first := s.interrupts == 1
 	pid := s.pid
+	anchor := s.groupAnchor
 	s.mu.Unlock()
+	if first && anchor != nil {
+		if anchor.interrupt() == nil {
+			return
+		}
+		// Never fall back to a bare group ID after an anchored signal fails.
+		s.Kill()
+		return
+	}
 	if first && pid > 0 && interruptProcessGroup(pid) {
 		return
 	}
@@ -852,11 +1069,27 @@ func (s *Session) Kill() {
 		proc = s.cmd.Process
 	}
 	running := s.status == StatusRunning
+	anchor := s.groupAnchor
+	guard := s.guard
 	if running {
 		s.stopped = true
 	}
 	s.mu.Unlock()
 	if !running {
+		return
+	}
+	if anchor != nil {
+		if guard != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			guard.Stop(ctx, resourceguard.Event{})
+			cancel()
+		}
+		// If cleanup cannot be confirmed, leave the session tracked as running
+		// rather than signal a potentially reused process-group ID or hang.
+		select {
+		case <-s.exitedCh:
+		case <-time.After(5 * time.Second):
+		}
 		return
 	}
 	if pid > 0 && terminateProcessGroup(pid) {

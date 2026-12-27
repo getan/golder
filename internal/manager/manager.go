@@ -275,8 +275,30 @@ func (m *Manager) BlockTask(ctx context.Context, taskID string, attempt int, ins
 	if task.Status != TaskDispatching && task.Status != TaskRunning && task.Status != TaskBlocked {
 		return Task{}, fmt.Errorf("manager: cannot block a %s task", task.Status)
 	}
+	if task.CleanupPending {
+		return task, nil
+	}
+	var hold Lease
+	if strings.HasPrefix(reason, "resource_exceeded:") || strings.HasPrefix(reason, "resource_unavailable:") || strings.HasPrefix(reason, "cleanup_incomplete:") {
+		task.CleanupPending = true
+		if task.WriteScope.LeaseID != "" {
+			repo, err := canonicalRepo(task.WriteScope.Repo)
+			if err != nil {
+				return Task{}, err
+			}
+			hold = Lease{ID: task.WriteScope.LeaseID, Repo: repo, TaskID: task.ID, WorkerID: task.Assignee, WorkerInstance: task.WorkerInstance, CreatedAt: task.UpdatedAt}
+			task.WriteScope.LeaseExpiresAt = time.Time{}
+		}
+	}
 	task.Status, task.BlockedReason = TaskBlocked, Brief(reason, 160)
-	return m.appendWorkerTaskLocked(ctx, EventTaskBlocked, task)
+	updated, err := m.appendWorkerTaskLocked(ctx, EventTaskBlocked, task)
+	if err != nil {
+		return Task{}, err
+	}
+	// Persist the hold first: recovery can reconstruct it if this process dies
+	// before the in-memory lease store is updated.
+	m.leases.HoldCleanup(hold)
+	return updated, nil
 }
 
 // FailTask marks a task failed at the worker's request.
@@ -289,6 +311,9 @@ func (m *Manager) FailTask(ctx context.Context, taskID string, attempt int, inst
 	}
 	if task.Status != TaskDispatching && task.Status != TaskRunning && task.Status != TaskBlocked {
 		return Task{}, fmt.Errorf("manager: cannot fail a %s task", task.Status)
+	}
+	if task.CleanupPending {
+		return Task{}, errors.New("manager: resource cleanup is unconfirmed")
 	}
 	task.Status, task.BlockedReason = TaskFailed, Brief(reason, 160)
 	code, retryable := ClassifyFailure(reason)
@@ -737,6 +762,9 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	if !ok {
 		return Task{}, ErrTaskNotFound
 	}
+	if task.CleanupPending {
+		return Task{}, errors.New("manager: resource cleanup is unconfirmed")
+	}
 	if task.Status != TaskQueued && !(task.Status == TaskBlocked && (task.BlockedReason == "lease_busy" || task.BlockedReason == "worker_stopped" || task.BlockedReason == "lease_expired" || task.BlockedReason == "dispatch_unknown" || task.BlockedReason == "worker_unreachable")) {
 		return Task{}, fmt.Errorf("manager: task %s is %s", taskID, task.Status)
 	}
@@ -887,6 +915,9 @@ func (m *Manager) SubmitReview(ctx context.Context, taskID string, attempt int, 
 	if err != nil {
 		return Task{}, err
 	}
+	if task.CleanupPending {
+		return Task{}, errors.New("manager: resource cleanup is unconfirmed")
+	}
 	switch task.Status {
 	case TaskDispatching, TaskRunning, TaskBlocked, TaskChangesRequested:
 	default:
@@ -908,6 +939,9 @@ func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest
 	task, ok := m.tasks.Get(taskID)
 	if !ok {
 		return Task{}, ErrTaskNotFound
+	}
+	if task.CleanupPending {
+		return Task{}, errors.New("manager: resource cleanup is unconfirmed")
 	}
 	if task.Status != TaskReview {
 		return Task{}, fmt.Errorf("manager: task %s is not in review", taskID)
@@ -1003,6 +1037,9 @@ func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
 // being asked would discard work the operator never saw. A single dismissal
 // passes true — it names one task, which is the operator asking.
 func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string) {
+	if task.CleanupPending {
+		return false, "resource cleanup is unconfirmed"
+	}
 	_, alive := m.registry.Get(task.Assignee)
 	switch task.Status {
 	case TaskFailed:
@@ -1099,6 +1136,9 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	task, ok := m.tasks.Get(taskID)
 	if !ok {
 		return Task{}, ErrTaskNotFound
+	}
+	if task.CleanupPending {
+		return Task{}, errors.New("manager: resource cleanup is unconfirmed")
 	}
 	if attempt != 0 && (task.Attempt != attempt || task.WorkerInstance != instance) {
 		return Task{}, errors.New("manager: task attempt changed; request fresh confirmation")
@@ -1466,6 +1506,9 @@ func (m *Manager) activeWorkerTasksLocked(workerID string) []Task {
 
 func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind, status TaskStatus) error {
 	for _, task := range m.activeWorkerTasksLocked(workerID) {
+		if task.CleanupPending {
+			continue
+		}
 		leaseID := task.WriteScope.LeaseID
 		task.Status, task.BlockedReason = status, reason
 		task.WriteScope.LeaseID = ""
@@ -1483,6 +1526,9 @@ func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind
 func (m *Manager) blockUnsettledWorkerTasksLocked(workerID, instance, reason string) error {
 	for _, task := range m.activeWorkerTasksLocked(workerID) {
 		if task.WorkerInstance != instance {
+			continue
+		}
+		if task.CleanupPending {
 			continue
 		}
 		leaseID := task.WriteScope.LeaseID

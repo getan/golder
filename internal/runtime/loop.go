@@ -34,6 +34,7 @@ import (
 	"github.com/getan/golder/internal/contextbudget"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
+	"github.com/getan/golder/internal/resourceguard"
 )
 
 // nowMillis returns the current Unix time in milliseconds, the timestamp unit
@@ -223,6 +224,12 @@ type LoopEventStream = agentcore.EventStream[agentcore.AgentEvent, []agentcore.A
 // EventStream; a producer goroutine drives the loop and closes the stream when
 // the run ends.
 func agentLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfig) *LoopEventStream {
+	if cfg.Batch.ResourceAdmission == nil {
+		cfg.Batch.ResourceAdmission = agenttool.DefaultResourceAdmission()
+	}
+	if _, ok := resourceguard.ScopeFromContext(ctx); !ok {
+		ctx = resourceguard.WithScope(ctx, resourceguard.NewScope(ctx, resourceguard.ScopeMain))
+	}
 	if cfg.SubmittedAt.IsZero() {
 		cfg.SubmittedAt = time.Now()
 	}
@@ -800,6 +807,9 @@ func afterTurn(ctx context.Context, agentCtx *agentcore.AgentContext, cfg *RunCo
 		if tel != nil {
 			tel.recordContext(tokens, cfg.ContextWindow)
 		}
+	}
+	if agenttool.ResourceStopRequested(ctx) {
+		return true
 	}
 	if cfg.ShouldStopAfterTurn != nil {
 		return cfg.ShouldStopAfterTurn(ctx, agentCtx)

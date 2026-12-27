@@ -32,9 +32,11 @@ import (
 	"strings"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/hostcompat"
 	"github.com/getan/golder/internal/jsonrpc"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/resourceguard"
 )
 
 // SubAgentIsolation selects how a sub-agent runs relative to its parent.
@@ -113,6 +115,8 @@ type SubAgentRunParams struct {
 	// that asked. It is the parent's own origin plus this child's name, and it
 	// is never empty for a dispatched run.
 	Origin string `json:"origin,omitempty"`
+	// ResourceScope is descriptive correlation metadata, never authority.
+	ResourceScope *resourceguard.Scope `json:"resourceScope,omitempty"`
 }
 
 // SubAgentRunResult is the JSON-RPC response payload carrying the child's final
@@ -290,8 +294,12 @@ func (t *SubAgentTool) Execute(ctx context.Context, id string, args json.RawMess
 	if err != nil {
 		return agentcore.AgentToolResult{}, fmt.Errorf("sub-agent %q: %w", t.spec.Name, err)
 	}
+	ctx = resourceguard.WithScope(ctx, resourceguard.NewScope(ctx, resourceguard.ScopeSubagent))
 
 	if t.spec.Isolation == SubAgentIsolationProcess {
+		if agenttool.ResourceAdmissionFromContext(ctx) != nil {
+			return agentcore.AgentToolResult{}, fmt.Errorf("resourceguard: process-isolated subagent cannot inherit the current resource supervisor")
+		}
 		if contextMode == SubAgentContextFork {
 			return agentcore.AgentToolResult{}, fmt.Errorf("sub-agent %q: context=fork is unavailable in process isolation", t.spec.Name)
 		}
@@ -300,7 +308,12 @@ func (t *SubAgentTool) Execute(ctx context.Context, id string, args json.RawMess
 		// forwarded here; a caller supplying a sink gets no deltas in this mode.
 		return t.executeProcess(ctx, a.Prompt)
 	}
-	return t.executeGoroutine(ctx, id, a.Prompt, a.Description, contextMode, onUpdate)
+	var childStop *agenttool.ResourceStopLatch
+	if agenttool.ResourceAdmissionFromContext(ctx) != nil {
+		childStop = &agenttool.ResourceStopLatch{}
+		ctx = agenttool.WithResourceStopLatch(ctx, childStop)
+	}
+	return t.executeGoroutine(ctx, id, a.Prompt, a.Description, contextMode, childStop, onUpdate)
 }
 
 // executeGoroutine runs the child agent loop in-process and returns its final
@@ -314,7 +327,7 @@ func (t *SubAgentTool) Execute(ctx context.Context, id string, args json.RawMess
 // SubAgentProgressEvent and surfaced up the parent stream; when no emitter is
 // present (e.g. the tool is called directly in a unit test) progress reporting is
 // silently skipped.
-func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, description, contextMode string, onUpdate agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, description, contextMode string, childStop *agenttool.ResourceStopLatch, onUpdate agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
 	// Every question this child's gates put to the person is labeled with the
 	// agent that asked. Stamped before the run starts so the label travels with
 	// the child's whole turn, and appending rather than replacing, so a nested
@@ -333,6 +346,9 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 		}
 	}
 	runCfg := t.spec.NewRunConfig()
+	if admission := agenttool.ResourceAdmissionFromContext(ctx); admission != nil {
+		runCfg.Batch.ResourceAdmission = admission
+	}
 	if t.spec.ProjectContext && contextMode == SubAgentContextFork {
 		inheritTaskRunConfig(ctx, &runCfg)
 		runCfg.compactBeforeFirstTurn = true
@@ -482,6 +498,16 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 		}
 	}
 	final, err := DrainStream(ctx, stream, h)
+	if childStop != nil && childStop.Code() != "" {
+		details := childStop.Details()
+		if details == nil {
+			details = map[string]any{"code": childStop.Code()}
+		}
+		details["effect_unknown"] = true
+		details["subagentUsage"] = usage
+		text := fmt.Sprintf("sub-agent %q stopped: %s; effects may be partial; do not automatically retry", t.spec.Name, childStop.Code())
+		return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(text)}, Details: details, IsError: true}, nil
+	}
 	if err != nil {
 		return agentcore.AgentToolResult{}, fmt.Errorf("sub-agent %q: %w", t.spec.Name, err)
 	}
@@ -649,6 +675,9 @@ func (t *SubAgentTool) executeProcess(ctx context.Context, prompt string) (agent
 		// The label the child's notes carry, composed here so the separator and
 		// the nesting rule stay in one place (see agentcore.WithAgentOrigin).
 		Origin: agentcore.OriginFromContext(agentcore.WithAgentOrigin(ctx, t.spec.Name)),
+	}
+	if scope, ok := resourceguard.ScopeFromContext(ctx); ok {
+		params.ResourceScope = &scope
 	}
 	// Carry the session's decisions across the boundary (see SubAgentRunParams.Auth):
 	// the child rebuilds its gates from them, so a process-isolated sub-agent is

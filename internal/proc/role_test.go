@@ -8,7 +8,7 @@ import (
 func TestRoleNamesFitProcessNameLimit(t *testing.T) {
 	roles := []string{
 		RoleWorkspace, RoleBrowserHub, RoleBrowse, RoleManager, RoleWorker,
-		RoleSubagent, RoleDream, RoleReview, RoleComputer,
+		RoleSubagent, RoleDream, RoleReview, RoleComputer, RoleGuardian,
 	}
 	seen := make(map[string]bool, len(roles))
 	for _, role := range roles {

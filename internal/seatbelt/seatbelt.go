@@ -27,6 +27,7 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/permissions"
+	"github.com/getan/golder/internal/resourceguard"
 )
 
 // Mode selects when bash runs under the sandbox.
@@ -128,10 +129,14 @@ func readableGitFiles() []string {
 // by construction, and reading is denied too — the credential file holds live
 // API keys, and the authorization table is what the gates enforce.
 func ProtectedGolderPaths() []string {
+	var paths []string
 	if dir := golderhome.Dir(); dir != "" {
-		return []string{dir}
+		paths = append(paths, dir)
 	}
-	return nil
+	if dir := resourceguard.GuardianRoot(); dir != "" {
+		paths = append(paths, dir)
+	}
+	return paths
 }
 
 // sandboxReadableFromEnv parses GOLDER_SANDBOX_READABLE (colon- or

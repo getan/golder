@@ -24,7 +24,9 @@ import (
 	"github.com/getan/golder/internal/cli/launchcfg"
 	"github.com/getan/golder/internal/cli/run"
 	"github.com/getan/golder/internal/permissionruntime"
+	"github.com/getan/golder/internal/proc"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/resourceguard"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/seatbelt"
 	"github.com/getan/golder/internal/toolworker"
@@ -37,6 +39,14 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == resourceguard.GuardianHelperFlag {
+		proc.Rename(proc.RoleGuardian)
+		if err := resourceguard.RunGuardianFromFD(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "golder-gui:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == browserpool.HelperFlag {
 		if err := browserpool.RunHelper(context.Background(), os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -62,6 +72,7 @@ func main() {
 		}
 		return
 	}
+	agenttool.SetDefaultResourceAdmission(agenttool.GuardianAdmission{Client: resourceguard.NewGuardianClient()})
 	if err := configureTerminalLauncher(); err != nil {
 		fmt.Fprintf(os.Stderr, "golder-gui: terminal sandbox launcher: %v\n", err)
 	}

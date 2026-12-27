@@ -32,6 +32,7 @@ import (
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/privatepath"
 	"github.com/getan/golder/internal/redact"
+	"github.com/getan/golder/internal/resourceguard"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/workerproto"
 )
@@ -221,6 +222,9 @@ type worker struct {
 	project      string
 	token        string
 	writeEnabled bool
+	// resourceAdmission, when configured by trusted host wiring, is shared by
+	// this attempt's commands and its derived in-process subagents.
+	resourceAdmission agenttool.ResourceAdmission
 	// providerReady is the local configuration check reported in worker.hello.
 	// providerIssue explains a false value to the manager.
 	providerReady  bool
@@ -519,6 +523,11 @@ func (w *worker) currentTask() manager.Task {
 }
 
 func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen bool) {
+	scope := resourceguard.NewScope(ctx, resourceguard.ScopeSwarm)
+	scope.TaskID, scope.Attempt, scope.WorkerInstance = task.ID, task.Attempt, task.WorkerInstance
+	ctx = resourceguard.WithScope(ctx, scope)
+	resourceStop := &agenttool.ResourceStopLatch{}
+	ctx = agenttool.WithResourceStopLatch(ctx, resourceStop)
 	prompt := task.Goal
 	if (reopen || task.Attempt > 1) && len(task.Review.Comments) > 0 {
 		prompt += "\n\nManager review comments:\n- " + strings.Join(task.Review.Comments, "\n- ")
@@ -575,6 +584,7 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		w.mu.Unlock()
 	}()
 	runCfg := run.NewConfig(w.model, w.env.ProviderName, thinking, w.env.Provider, creds, run.ToolRegistry(tools), run.TodoReminders(tools), nil, w.env.Budget)
+	runCfg.Batch.ResourceAdmission = w.resourceAdmission
 	runCfg.ContextWindow = cli.ResolveContextWindow(w.env.ProviderName, w.model)
 	// A worker is not a resumable golder session; scope its checkpoint keys to
 	// the task so it can never collide with a real session id.
@@ -584,7 +594,7 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	}
 	var needsOperator, ownerPolicyBlocked atomic.Bool
 	runCfg.ShouldStopAfterTurn = func(context.Context, *agentcore.AgentContext) bool {
-		return w.submitReview.Load() || needsOperator.Load()
+		return w.submitReview.Load() || needsOperator.Load() || resourceStop.Code() != ""
 	}
 	w.env.ReviewNotes.Set(func(note judge.Note) {
 		if note.Kind == judge.NoteBlockedNoPrompt || note.Kind == judge.NoteBoundaryNoPrompt {
@@ -651,9 +661,11 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 	w.messages = agentCtx.Messages
 	w.mu.Unlock()
 	cleanupErr := cleanupAttempt()
-	if needsOperator.Load() || errors.Is(cleanupErr, agenttool.ErrTaskBrowserPaused) {
+	if resourceStop.Code() != "" || needsOperator.Load() || errors.Is(cleanupErr, agenttool.ErrTaskBrowserPaused) {
 		reason := "operator_required"
-		if ownerPolicyBlocked.Load() {
+		if code := resourceStop.Code(); code != "" {
+			reason = code + ": inspect effects and confirm cleanup; no automatic retry"
+		} else if ownerPolicyBlocked.Load() {
 			reason = "owner_policy_changed_or_unavailable"
 		}
 		if cleanupErr != nil {

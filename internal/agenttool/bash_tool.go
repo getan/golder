@@ -23,6 +23,7 @@ import (
 	"github.com/getan/golder/internal/execsess"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
+	"github.com/getan/golder/internal/resourceguard"
 	"github.com/getan/golder/internal/seatbelt"
 	"github.com/getan/golder/internal/toolchain"
 )
@@ -311,7 +312,7 @@ func (t *BashTool) Name() string { return "bash" }
 
 // Description implements AgentTool.
 func (t *BashTool) Description() string {
-	return "Run a shell command, streaming stdout/stderr. If it is still running " +
+	description := "Run a shell command, streaming stdout/stderr. If it is still running " +
 		"after yield_time_ms (default 10s) it keeps running as a session and the " +
 		"result carries a bash_id: read more output with write_stdin, and send " +
 		"chars \"" + interruptHint + "\" (Ctrl-C) to interrupt it. timeout_ms is a " +
@@ -343,6 +344,10 @@ func (t *BashTool) Description() string {
 		"exit code is reported as an error. On Windows the command runs under a real " +
 		"Git Bash when one is installed, else PowerShell, else cmd — prefer portable " +
 		"commands. The System32 WSL launcher stub is not treated as bash."
+	if DefaultResourceAdmission() != nil {
+		description += " A shared resource guard may queue or stop managed commands under memory pressure; resource_exceeded and cleanup_incomplete require inspecting effects, never automatic replay. If the guard is unavailable, the command is not started."
+	}
+	return description
 }
 
 // Schema implements AgentTool.
@@ -677,6 +682,10 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		}
 	}
 
+	scope, ok := resourceguard.ScopeFromContext(ctx)
+	if !ok {
+		scope = resourceguard.NewScope(ctx, resourceguard.ScopeMain)
+	}
 	sess, err := t.manager().Start(execsess.StartRequest{
 		Command:  a.Command,
 		Argv:     argv,
@@ -686,6 +695,9 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		Observer: observer,
 		TTY:      a.TTY,
 		Env:      profileEnv,
+		Scope:    scope,
+		Guard:    takeResourceGuard(ctx),
+		Context:  ctx,
 		Sandbox: execsess.SandboxInfo{
 			Envelope:            envelopeDetail(sandboxed),
 			EscalationRequested: strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated),
@@ -695,6 +707,15 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		},
 	})
 	if err != nil {
+		var guarded *execsess.GuardedLaunchError
+		if errors.As(err, &guarded) {
+			message := "bash: guarded launch did not execute the command; cleanup may be unconfirmed"
+			if guarded.EffectUnknown {
+				message = "bash: guarded launch state is unknown; inspect effects and do not automatically retry"
+			}
+			return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(message)},
+				Details: map[string]any{"code": "cleanup_incomplete", "cleanup_known": false, "effect_unknown": guarded.EffectUnknown, "envelope": envelopeDetail(sandboxed)}, IsError: true}, nil
+		}
 		var execErr *exec.Error
 		if errors.As(err, &execErr) {
 			return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent("")}},
@@ -726,6 +747,16 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 
 	snap := sess.Snapshot()
 	out := truncateBashOutput(normalizeShellOutput(sess.ReadNew()))
+	if exited {
+		if resourceErr, resourceDetails := resourceExceeded(snap.Resource); resourceErr != nil {
+			resourceDetails["envelope"] = envelopeDetail(sandboxed)
+			return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(out)}, Details: resourceDetails}, resourceErr
+		}
+		if message, details := resourceCleanupIncomplete(snap.Resource); message != "" {
+			details["envelope"] = envelopeDetail(sandboxed)
+			return agentcore.AgentToolResult{Content: agentcore.ContentList{agentcore.NewTextContent(out + "\n[" + message + "]")}, Details: details, IsError: true}, nil
+		}
+	}
 	// A failed sandboxed command is labelled so the model can tell sandbox
 	// policy from an ordinary failure and, when warranted, ask for escalation.
 	// The hint is appended to the output the model sees (the error line and the
@@ -791,7 +822,10 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	if sandboxDenied && !ptyUnavailable && a.Profile != "" {
 		hint = "\n[toolchain profile: scoped permissions were retained inside the sandbox. No automatic retry or escape was performed. Inspect the denied access and request the missing capability in a new reviewed call; go-download additionally requests module-cache writes, while network=on is separate.]"
 	}
-	if sandboxDenied && !ptyUnavailable && a.Profile == "" && !gitPushFailed && t.OnSandboxDenied != nil && !sandboxRetryDone(ctx) &&
+	if sandboxDenied && hasResourceTicket(ctx) && !ptyUnavailable && !gitPushFailed && a.Profile == "" {
+		hint = "\n[resourceguard: no automatic retry was performed; a new reviewed call requires a fresh resource reservation.]"
+	}
+	if sandboxDenied && !hasResourceTicket(ctx) && !ptyUnavailable && a.Profile == "" && !gitPushFailed && t.OnSandboxDenied != nil && !sandboxRetryDone(ctx) &&
 		!strings.EqualFold(strings.TrimSpace(a.SandboxPermissions), sandboxPermissionEscalated) {
 		// The denial's own message is the ground truth about which path was
 		// refused: the OS prints the file the syscall failed on, read or write,
@@ -826,14 +860,21 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 		}
 		text += fmt.Sprintf("[%s: running]\nUse write_stdin with bash_id %q to read more output; send chars \"%s\" (Ctrl-C) to interrupt.",
 			sess.ID, sess.ID, interruptHint)
+		if message, _ := resourceCleanupIncomplete(snap.Resource); message != "" {
+			text += "\n[" + message + "]"
+		}
 		text += note
+		details := map[string]any{
+			"bash_id": sess.ID, "status": string(execsess.StatusRunning),
+			"execution_id": snap.ExecutionID, "cwd": snap.Dir, "tty": snap.TTY,
+			"envelope": envelopeDetail(sandboxed),
+		}
+		if snap.Guarded {
+			details["resource_guarded"] = true
+		}
 		return agentcore.AgentToolResult{
 			Content: agentcore.ContentList{agentcore.NewTextContent(text)},
-			Details: map[string]any{
-				"bash_id": sess.ID, "status": string(execsess.StatusRunning),
-				"execution_id": snap.ExecutionID, "cwd": snap.Dir, "tty": snap.TTY,
-				"envelope": envelopeDetail(sandboxed),
-			},
+			Details: details,
 		}, nil
 	}
 
@@ -847,6 +888,9 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	if snap.ExitCode != 0 {
 		details := map[string]any{"exitCode": snap.ExitCode, "shell": shell.path, "cwd": t.Dir}
 		details["envelope"] = envelopeDetail(sandboxed)
+		if snap.Guarded {
+			details["resource_guarded"] = true
+		}
 		if snap.Err != "" {
 			details["processError"] = snap.Err
 		}
@@ -869,9 +913,13 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			},
 			fmt.Errorf("bash: command %s\n%s%s\n%s", description, out, hint, shellTraceLine(shell, argv, t.Dir, snap.ExitCode))
 	}
+	details := map[string]any{"exitCode": 0, "envelope": envelopeDetail(sandboxed), "shell": shell.path}
+	if snap.Guarded {
+		details["resource_guarded"] = true
+	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(out + note)},
-		Details: map[string]any{"exitCode": 0, "envelope": envelopeDetail(sandboxed), "shell": shell.path},
+		Details: details,
 	}, nil
 }
 

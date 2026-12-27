@@ -57,6 +57,7 @@ import (
 	"github.com/getan/golder/internal/proc"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/redact"
+	"github.com/getan/golder/internal/resourceguard"
 	"github.com/getan/golder/internal/seatbelt"
 	"github.com/getan/golder/internal/selfupdate"
 	"github.com/getan/golder/internal/toolworker"
@@ -229,6 +230,14 @@ func (o cliOptions) providerToken() string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == resourceguard.GuardianHelperFlag {
+		proc.Rename(proc.RoleGuardian)
+		if err := resourceguard.RunGuardianFromFD(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == browserpool.HelperFlag {
 		proc.Rename(proc.RoleBrowserHub)
 		if err := browserpool.RunHelper(context.Background(), os.Stdin); err != nil {
@@ -276,6 +285,7 @@ func main() {
 		exit(0)
 		return
 	}
+	agenttool.SetDefaultResourceAdmission(agenttool.GuardianAdmission{Client: resourceguard.NewGuardianClient()})
 	if _, err := heapdiag.StartFromEnv(os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "golder: heap profiling disabled: %v\n", err)
 	}

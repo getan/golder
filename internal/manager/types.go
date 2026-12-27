@@ -61,6 +61,8 @@ const (
 	FailureInvalidRequest      FailureCode = "invalid_request"
 	FailureOperatorRequired    FailureCode = "operator_required"
 	FailureCleanup             FailureCode = "cleanup_incomplete"
+	FailureResourceLimit       FailureCode = "resource_exceeded"
+	FailureResourceUnavailable FailureCode = "resource_unavailable"
 	FailureTaskRuntime         FailureCode = "task_runtime_failed"
 )
 
@@ -356,15 +358,18 @@ type Advice struct {
 }
 
 type Task struct {
-	ID                 string                           `json:"id"`
-	Goal               string                           `json:"goal"`
-	Assignee           string                           `json:"assignee,omitempty"`
-	Attempt            int                              `json:"attempt"`
-	WorkerInstance     string                           `json:"workerInstance,omitempty"`
-	SessionID          string                           `json:"sessionId,omitempty"`
-	RunID              string                           `json:"runId,omitempty"`
-	Status             TaskStatus                       `json:"status"`
-	BlockedReason      string                           `json:"blockedReason,omitempty"`
+	ID             string     `json:"id"`
+	Goal           string     `json:"goal"`
+	Assignee       string     `json:"assignee,omitempty"`
+	Attempt        int        `json:"attempt"`
+	WorkerInstance string     `json:"workerInstance,omitempty"`
+	SessionID      string     `json:"sessionId,omitempty"`
+	RunID          string     `json:"runId,omitempty"`
+	Status         TaskStatus `json:"status"`
+	BlockedReason  string     `json:"blockedReason,omitempty"`
+	// CleanupPending prevents a resource-stopped attempt's write lease from
+	// expiring or being released until trusted cleanup evidence is available.
+	CleanupPending     bool                             `json:"cleanupPending,omitempty"`
 	Failure            *TaskFailure                     `json:"failure,omitempty"`
 	CreatedAt          time.Time                        `json:"createdAt"`
 	UpdatedAt          time.Time                        `json:"updatedAt"`
