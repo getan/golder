@@ -2,11 +2,17 @@ package tui
 
 import (
 	"fmt"
+	"net"
+	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/getan/golder/internal/cli/config"
+	"github.com/getan/golder/internal/cli/launchcfg"
 	"github.com/getan/golder/internal/cli/prompts"
 	"github.com/getan/golder/internal/provider"
 )
@@ -16,10 +22,83 @@ import (
 // store; it is never added to history, transcript, diagnostics, or the model.
 type providerKeyWizard struct {
 	provider        string
+	baseURL         bool
 	envVars         []string
 	switchAfterSave bool
 	input           textinput.Model
 	err             string
+}
+
+func (m Model) openProviderURLWizard(name string) (tea.Model, tea.Cmd) {
+	if m.running || m.session == nil {
+		m.transcript.addSystem("Finish the current run before changing a provider URL.")
+		return m, nil
+	}
+	spec, ok := provider.LookupProviderSpec(name)
+	if !ok || spec.DecisionOnly {
+		return m, nil
+	}
+	in := textinput.New()
+	in.Prompt, in.CharLimit = "> ", 4096
+	in.SetWidth(max(10, m.width-8))
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err != nil {
+		m.transcript.addSystem("provider: cannot load settings: " + err.Error())
+		return m, nil
+	}
+	profile, _, _ := launchcfg.ProviderConnection(cfg, spec.Name)
+	if validateProviderBaseURL(profile.BaseURL) == nil {
+		in.SetValue(profile.BaseURL)
+	}
+	in.Focus()
+	m.providerKey = &providerKeyWizard{provider: spec.Name, baseURL: true, input: in}
+	m.menu.close()
+	return m, nil
+}
+
+func validateProviderBaseURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("enter a URL without credentials, query, or fragment")
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(u.Scheme, "http") && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("base URL must use HTTPS (loopback HTTP is allowed)")
+}
+
+func (m Model) saveProviderURL(name, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if err := validateProviderBaseURL(raw); err != nil {
+		return err
+	}
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err != nil {
+		return err
+	}
+	var resolved provider.Provider
+	if m.live != nil && m.live.ProviderName == name {
+		resolved, _, err = provider.ResolveProvider(m.live.Model, raw, m.live.Protocol, name, os.Getenv)
+		if err != nil {
+			return fmt.Errorf("cannot apply provider URL: %w", err)
+		}
+	}
+	if err := config.SetProviderBaseURL(name, raw, launchcfg.LegacyProviderName(cfg)); err != nil {
+		return err
+	}
+	if resolved != nil {
+		m.live.BaseURL, m.live.Provider = raw, resolved
+		m.live.FetchedModels = nil
+		m.live.FetchedAt = time.Time{}
+		m.live.FetchedKey = ""
+	}
+	return nil
 }
 
 func (m Model) openProviderKeyWizard(name string, switchAfterSave bool) (tea.Model, tea.Cmd) {
@@ -86,7 +165,29 @@ func (m Model) handleProviderKeyKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.reopenProviderPickerKeeping(name)
 	case "ctrl+v", "super+v":
 		return m, tea.ReadClipboard
+	case "down":
+		if !w.baseURL {
+			if w.input.Value() != "" {
+				w.err = "Clear the unsaved key before editing the base URL."
+				return m, nil
+			}
+			name := w.provider
+			w.input.Reset()
+			m.providerKey = nil
+			return m.openProviderURLWizard(name)
+		}
 	case "enter":
+		if w.baseURL {
+			if err := m.saveProviderURL(w.provider, w.input.Value()); err != nil {
+				w.err = err.Error()
+				return m, nil
+			}
+			name := w.provider
+			w.input.Reset()
+			m.providerKey = nil
+			m.transcript.addSystem(fmt.Sprintf("Base URL saved for %s; applies to the next request when selected.", name))
+			return m.reopenProviderPickerKeeping(name)
+		}
 		key := strings.TrimSpace(w.input.Value())
 		if key == "" {
 			w.err = "Enter an API key."
@@ -131,14 +232,15 @@ func (m Model) handleProviderKeyKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) openProviderActionPicker(name string) (tea.Model, tea.Cmd) {
 	spec, ok := provider.LookupProviderSpec(name)
-	if !ok || spec.DecisionOnly || len(spec.EnvVars) == 0 {
+	if !ok || spec.DecisionOnly {
 		return m, nil
 	}
 	current := m.live != nil && m.live.ProviderName == spec.Name
-	rows := []pickItem{
-		{Title: "Use this provider", Value: "use"},
-		{Title: "Replace API key…", Value: "replace"},
+	rows := []pickItem{{Title: "Use this provider", Value: "use"}}
+	if len(spec.EnvVars) > 0 {
+		rows = append(rows, pickItem{Title: "Replace API key…", Value: "replace"})
 	}
+	rows = append(rows, pickItem{Title: "Edit base URL…", Value: "url"})
 	selected := 0
 	if current {
 		rows[0].Title = "Keep current provider"
@@ -169,6 +271,16 @@ func (m Model) reopenProviderPickerKeeping(name string) (tea.Model, tea.Cmd) {
 
 func (w *providerKeyWizard) view() string {
 	var b strings.Builder
+	if w.baseURL {
+		fmt.Fprintf(&b, "\n  Base URL · %s\n\n", w.provider)
+		b.WriteString("  HTTPS URL (HTTP allowed for localhost); leave empty to use the environment or provider default.\n\n")
+		b.WriteString("  " + w.input.View() + "\n\n")
+		if w.err != "" {
+			b.WriteString("  " + w.err + "\n\n")
+		}
+		b.WriteString("  Enter save · Esc cancel")
+		return b.String()
+	}
 	b.WriteString("\n  API key · operator only\n\n")
 	fmt.Fprintf(&b, "  Provider: %s\n", w.provider)
 	if len(w.envVars) > 0 {
@@ -179,6 +291,6 @@ func (w *providerKeyWizard) view() string {
 	if w.err != "" {
 		b.WriteString("  " + w.err + "\n\n")
 	}
-	b.WriteString("  Enter save · Esc cancel")
+	b.WriteString("  Enter save · ↓ edit base URL · Esc cancel")
 	return b.String()
 }

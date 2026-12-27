@@ -2963,6 +2963,9 @@ func (m Model) submitSlashSelected() (tea.Model, tea.Cmd) {
 			if item == "replace" {
 				return m.openProviderKeyWizard(name, false)
 			}
+			if item == "url" {
+				return m.openProviderURLWizard(name)
+			}
 			if m.live != nil && m.live.ProviderName == name {
 				m.relayout()
 				return m, nil
@@ -2971,8 +2974,8 @@ func (m Model) submitSlashSelected() (tea.Model, tea.Cmd) {
 			return m.runSlash("/provider " + name)
 		}
 		if kind == "provider" && ok && m.session != nil {
-			if spec, found := provider.LookupProviderSpec(item); found && !spec.DecisionOnly && len(spec.EnvVars) > 0 {
-				if !prompts.CredentialAvailable(m.session.creds, spec.Name) {
+			if spec, found := provider.LookupProviderSpec(item); found && !spec.DecisionOnly {
+				if len(spec.EnvVars) > 0 && !prompts.CredentialAvailable(m.session.creds, spec.Name) {
 					return m.openProviderKeyWizard(spec.Name, m.live != nil && m.live.ProviderName != spec.Name)
 				}
 				return m.openProviderActionPicker(spec.Name)
