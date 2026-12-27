@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/getan/golder/gui/appsession"
+	"github.com/getan/golder/internal/provider"
 )
 
 func TestComposerModelButtonOpensCombinedPicker(t *testing.T) {
@@ -61,6 +62,34 @@ func TestComposerPickerSwitchesConfiguredProvider(t *testing.T) {
 	}
 	if !a.modelsReady {
 		t.Fatal("cached/fallback models should render immediately after provider selection")
+	}
+}
+
+func TestGolderGatewaySelectableWithoutConfiguredKey(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "")
+	t.Setenv("GOLDER_WIRE_PROBE", "off")
+	c := appsession.New(appsession.Options{Model: "gpt-test", ProviderName: "openai", Cwd: t.TempDir()})
+	if err := c.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	a := testApp()
+	a.ctrl, a.status = c, c.Snapshot().Status
+	a.modelsReady = true
+	a.models = []appsession.ModelOption{{ID: "gpt-test", Provider: "openai", Current: true}}
+	tester := ui.NewTester(a.view, 1200, 800)
+	if err := tester.Click("openai · gpt-test · off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Golder Gateway"); err != nil {
+		t.Fatalf("Golder Gateway is not selectable without a key: %v", err)
+	}
+	if got := c.Snapshot().Status.Provider; got != provider.GolderGatewayProvider {
+		t.Fatalf("provider = %q, want %q", got, provider.GolderGatewayProvider)
 	}
 }
 

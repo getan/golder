@@ -197,9 +197,9 @@ func (a *App) providerSettingsView(c *ui.Context) {
 			FontSize(12).TextColor(t.TextMuted).MaxWidth(650)
 
 		ui.Field(c, "Provider", func() {
-			name := a.settingsEdit.Provider
-			if ui.Select(c, &name, a.settings.Providers).FillWidth().Changed() {
-				settings, err := a.ctrl.LoadProviderSettingsFor(name)
+			label := provider.DisplayProviderName(a.settingsEdit.Provider)
+			if ui.Select(c, &label, displayProviderOptions(a.settings.Providers)).FillWidth().Changed() {
+				settings, err := a.ctrl.LoadProviderSettingsFor(provider.ProviderNameForDisplay(label))
 				a.settingsErr, a.settingsNote = "", ""
 				if err != nil {
 					a.settingsErr = err.Error()

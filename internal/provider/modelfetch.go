@@ -75,6 +75,7 @@ func FetchProviderModels(ctx context.Context, providerName, baseURL, protocol, a
 	if apiKey != "" {
 		auth(req, apiKey)
 	}
+	applyGolderClientHeader(req.Header, providerName)
 	if name := SessionHeaderName(providerName); name != "" {
 		if sid := SessionHeaderValue(providerName, nil); sid != "" {
 			req.Header.Set(name, sid)

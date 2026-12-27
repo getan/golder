@@ -691,8 +691,7 @@ func (m Model) openProviderPicker() (tea.Model, tea.Cmd) {
 		m.transcript.addSystem("No active session.")
 		return m, nil
 	}
-	// Providers with a credential found come first so the ready-to-use ones are
-	// quick to pick (same ordering as the /provider text listing).
+	// Golder Gateway is pinned first; other providers keep ready-first order.
 	specs := prompts.ProvidersAvailableFirst(m.session.creds)
 	// The default lives in config.toml and applies to NEW sessions, so it is a
 	// separate tag from "current": one row can carry both, and the picker says
@@ -702,7 +701,7 @@ func (m Model) openProviderPicker() (tea.Model, tea.Cmd) {
 	for _, spec := range specs {
 		status, tone := providerBadge(m.session.creds, spec)
 		picks = append(picks, pickItem{
-			Title:      spec.Name,
+			Title:      provider.DisplayProviderName(spec.Name),
 			Status:     status,
 			StatusTone: tone,
 			Value:      spec.Name,

@@ -94,6 +94,7 @@ func probeWire(ctx context.Context, providerName string, client *http.Client, ba
 		if apiKey != "" {
 			setProbeAuth(req, wire, apiKey)
 		}
+		applyGolderClientHeader(req.Header, providerName)
 		if name := SessionHeaderName(providerName); name != "" {
 			if sid := SessionHeaderValue(providerName, nil); sid != "" {
 				req.Header.Set(name, sid)

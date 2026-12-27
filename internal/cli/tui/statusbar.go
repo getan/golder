@@ -863,7 +863,7 @@ func (s statusBar) segments() []segment {
 	// answers what the model segment cannot: which gateway this conversation is
 	// talking to. An unknown provider renders nothing rather than a placeholder.
 	if s.provider != "" {
-		segs = append(segs, segment{text: s.provider, fg: sbProvFg, bg: sbProvBg, plainFg: sbPlainProv, priority: prioProvider})
+		segs = append(segs, segment{text: provider.DisplayProviderName(s.provider), fg: sbProvFg, bg: sbProvBg, plainFg: sbPlainProv, priority: prioProvider})
 	}
 
 	if s.git.ok {

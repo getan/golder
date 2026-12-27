@@ -107,8 +107,9 @@ func (s *responseSocket) open(ctx context.Context, d *responsesDriver, route *ht
 	if key := strings.TrimSpace(req.Config.APIKey); key != "" {
 		head.Set("Authorization", "Bearer "+key)
 	}
+	applyGolderClientHeader(head, d.name)
 	if name := SessionHeaderName(d.name); name != "" {
-		head.Set(name, sid)
+		head.Set(name, SessionHeaderValue(d.name, req.Config.Extra))
 	}
 	if base == openAIAPI {
 		if org := os.Getenv("OPENAI_ORG_ID"); org != "" {

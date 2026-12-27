@@ -1389,6 +1389,8 @@ func TestModelPickerAsyncFetch(t *testing.T) {
 // env var names and a credential marker, arrows move, and Enter switches the
 // live provider through the shared /provider action (default model applied).
 func TestProviderPickerSelectSwitches(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_WIRE_PROBE", "off")
 	m := NewModel(Options{})
 	m.session = &runSession{}
 	m.live.Model = "muse-spark-1.3-contributor"
@@ -1404,6 +1406,9 @@ func TestProviderPickerSelectSwitches(t *testing.T) {
 	}
 	if gm.menu.pickMark != "opencode-go" {
 		t.Errorf("pickMark = %q, want the current provider", gm.menu.pickMark)
+	}
+	if len(gm.menu.pick) == 0 || gm.menu.pick[0].Value != provider.GolderGatewayProvider || gm.menu.pick[0].Title != "Golder Gateway" {
+		t.Fatalf("first provider picker row = %+v, want Golder Gateway", gm.menu.pick)
 	}
 	// Rows carry a credential badge; the highlighted row's labeled detail
 	// block names the env var it can be configured with (value-free) and the

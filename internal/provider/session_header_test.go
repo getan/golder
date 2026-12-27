@@ -26,6 +26,7 @@ func TestSessionHeaderName(t *testing.T) {
 		{"openrouter", OpenRouterSessionHeader},
 		{" OpenRouter ", OpenRouterSessionHeader},
 		{"azure-openai-responses", AzureSessionHeader},
+		{GolderGatewayProvider, GolderSessionHeader},
 		{"openai", ""},
 		{"anthropic", ""},
 		{"", ""},

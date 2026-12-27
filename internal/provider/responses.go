@@ -96,6 +96,9 @@ func (d *responsesDriver) StreamCompletion(ctx context.Context, req CompletionRe
 	if key := strings.TrimSpace(req.Config.APIKey); key != "" {
 		opts = append(opts, option.WithAPIKey(key))
 	}
+	if value := GolderClientHeaderValue(d.name); value != "" {
+		opts = append(opts, option.WithHeader(GolderClientHeader, value))
+	}
 	if name := SessionHeaderName(d.name); name != "" {
 		if sid := SessionHeaderValue(d.name, req.Config.Extra); sid != "" {
 			opts = append(opts, option.WithHeader(name, sid))
@@ -649,7 +652,9 @@ func buildResponsesParamsTraced(providerName string, req CompletionRequest, useH
 	// backend bucket one conversation's shared prefix (routing + prefix cache)
 	// instead of treating every turn as unrelated. Mirrors codex, which sends
 	// prompt_cache_key = session_id on every Responses request.
-	if sid := requestSessionID(req.Config.Extra); sid != "" {
+	// Golder's gateway scopes its session header by authenticated key; do not
+	// send the unscoped local id in a second, potentially forwarded body field.
+	if sid := requestSessionID(req.Config.Extra); sid != "" && !strings.EqualFold(strings.TrimSpace(providerName), GolderGatewayProvider) {
 		params.PromptCacheKey = openai.String(sid)
 	}
 	if tools := buildResponsesTools(req.Context.Tools, useHostedSearch); len(tools) > 0 {

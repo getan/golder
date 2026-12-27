@@ -187,13 +187,9 @@ func TestProviderCommandListsDecisionModelApart(t *testing.T) {
 	}
 }
 
-// TestProvidersAvailableFirstOrdersReadyFirst verifies the shared display
-// order: providers with a credential found come first (registry order kept
-// inside each group), so both the text listing and the TUI picker put the
-// ready-to-use providers up top — and that the list holds every CONVERSATION
-// provider and no other. The decision-only endpoint is deliberately absent: it
-// is not a model anyone can switch to, and a picker that offered it would offer
-// a switch that cannot work.
+// TestProvidersAvailableFirstOrdersReadyFirst pins Golder Gateway first and
+// retains ready-first registry order among the other conversation providers.
+// The decision-only endpoint is deliberately absent from the picker.
 func TestProvidersAvailableFirstOrdersReadyFirst(t *testing.T) {
 	// Clear every plausible key, then set exactly one provider's key.
 	for _, spec := range provider.ProviderSpecs() {
@@ -219,10 +215,18 @@ func TestProvidersAvailableFirstOrdersReadyFirst(t *testing.T) {
 			t.Errorf("picker offers the decision model %q, which cannot carry a conversation", spec.Name)
 		}
 	}
-	if specs[0].Name != "deepseek" {
-		t.Errorf("first spec = %q, want the configured provider deepseek", specs[0].Name)
+	if specs[0].Name != provider.GolderGatewayProvider {
+		t.Errorf("first spec = %q, want Golder Gateway even without a key", specs[0].Name)
+	}
+	if specs[1].Name != "deepseek" {
+		t.Errorf("second spec = %q, want the configured provider deepseek", specs[1].Name)
 	}
 	if specs[len(specs)-1].Name == "deepseek" {
 		t.Error("configured provider sorted last, want first")
+	}
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "test-golder-key")
+	configured := ProvidersAvailableFirst(nil)
+	if configured[0].Name != provider.GolderGatewayProvider || configured[1].Name != "deepseek" {
+		t.Errorf("configured order = %q, %q; want golder-gateway, deepseek", configured[0].Name, configured[1].Name)
 	}
 }

@@ -629,11 +629,12 @@ func SetDefaultProviderText(name string, creds *provider.CredentialStore) string
 	return b.String()
 }
 
-// ProvidersAvailableFirst returns the built-in provider specs ordered for
-// display: providers with a credential found first (so the ready-to-use ones
-// are quick to pick), then the rest. Both groups keep registry order.
+// ProvidersAvailableFirst pins Golder Gateway first, then orders the other
+// conversation providers by credential availability, keeping registry order
+// within each group.
 func ProvidersAvailableFirst(creds *provider.CredentialStore) []provider.ProviderSpec {
 	specs := provider.ProviderSpecs()
+	pinned := make([]provider.ProviderSpec, 0, 1)
 	ready := make([]provider.ProviderSpec, 0, len(specs))
 	rest := make([]provider.ProviderSpec, 0, len(specs))
 	for _, spec := range specs {
@@ -644,13 +645,17 @@ func ProvidersAvailableFirst(creds *provider.CredentialStore) []provider.Provide
 		if spec.DecisionOnly {
 			continue
 		}
+		if spec.Name == provider.GolderGatewayProvider {
+			pinned = append(pinned, spec)
+			continue
+		}
 		if CredentialAvailable(creds, spec.Name) {
 			ready = append(ready, spec)
 		} else {
 			rest = append(rest, spec)
 		}
 	}
-	return append(ready, rest...)
+	return append(append(pinned, ready...), rest...)
 }
 
 // DecisionModelSpecs returns the registry's decision-only endpoints, in registry
@@ -911,6 +916,9 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 					envs = strings.Join(spec.EnvVars, " / ")
 				}
 				line := fmt.Sprintf("  %-*s  %-*s  %s", nameWidth, spec.Name, envWidth, envs, CredentialSummary(creds, spec.Name))
+				if spec.DisplayName != "" {
+					line += "  (" + spec.DisplayName + ")"
+				}
 				if spec.Name == live.ProviderName {
 					line += "  (current)"
 				}
@@ -922,8 +930,11 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 			}
 			var ready, missing []provider.ProviderSpec
 			var decision []provider.ProviderSpec
+			var gateway *provider.ProviderSpec
 			for _, spec := range specs {
 				switch {
+				case spec.Name == provider.GolderGatewayProvider:
+					gateway = &spec
 				case spec.DecisionOnly:
 					decision = append(decision, spec)
 				case CredentialAvailable(creds, spec.Name):
@@ -939,9 +950,13 @@ func RegisterLiveCommands(reg *runtime.SlashRegistry, live *cli.LiveConfig, cred
 			}
 			fmt.Fprintf(&b, "provider: %s\ndefault for new sessions: %s\nswitch with /provider <name>; make one the default with /provider default <name>; set any one of the listed variables (earlier ones win)",
 				live.ProviderName, defaultLabel)
-			if len(ready) == 0 {
+			if gateway != nil {
+				b.WriteString("\n\nGolder Gateway:")
+				b.WriteString("\n" + row(*gateway))
+			}
+			if len(ready) == 0 && (gateway == nil || !CredentialAvailable(creds, gateway.Name)) {
 				b.WriteString("\n\nno provider credentials found on this machine; set one of the variables below")
-			} else {
+			} else if len(ready) > 0 {
 				b.WriteString("\n\nready to use (credential found):")
 				for _, spec := range ready {
 					b.WriteString("\n" + row(spec))

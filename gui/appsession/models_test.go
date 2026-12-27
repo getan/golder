@@ -32,6 +32,9 @@ func TestProvidersOnlyIncludesConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	providers := c.Providers()
+	if len(providers) == 0 || providers[0] != provider.GolderGatewayProvider {
+		t.Fatalf("provider order = %v, want Golder Gateway first even without a key", providers)
+	}
 	for _, name := range []string{"test-provider", "openai", "deepseek", "anthropic"} {
 		if !slices.Contains(providers, name) {
 			t.Errorf("configured provider %s missing from %v", name, providers)
@@ -39,6 +42,30 @@ func TestProvidersOnlyIncludesConfigured(t *testing.T) {
 	}
 	if slices.Contains(providers, "groq") {
 		t.Errorf("unconfigured provider included: %v", providers)
+	}
+}
+
+func TestGolderGatewayFirstInGUIProviderLists(t *testing.T) {
+	clearProviderEnvironment(t)
+	c, _, _ := newTestController(t)
+	t.Setenv("OPENAI_API_KEY", "configured-openai")
+	t.Setenv("DEEPSEEK_API_KEY", "configured-deepseek")
+	for _, key := range []string{"", "configured-golder"} {
+		t.Setenv("GOLDER_GATEWAY_API_KEY", key)
+		providers := c.Providers()
+		if len(providers) < 2 || providers[0] != provider.GolderGatewayProvider || providers[1] != "test-provider" {
+			t.Fatalf("model picker order = %v, want Golder then the custom current provider", providers)
+		}
+		settings, err := c.LoadProviderSettingsFor("openai")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(settings.Providers) < 4 || !slices.Equal(settings.Providers[:3], []string{provider.GolderGatewayProvider, "openai", "deepseek"}) {
+			t.Fatalf("settings provider order = %v, want Golder then configured providers in registry order", settings.Providers)
+		}
+		if slices.Index(settings.Providers, "anthropic") < 3 {
+			t.Fatalf("unconfigured anthropic sorted ahead of configured providers: %v", settings.Providers)
+		}
 	}
 }
 

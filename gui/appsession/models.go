@@ -151,8 +151,8 @@ func (c *Controller) StatusSnapshot() Status {
 	return c.statusWithQueueLocked()
 }
 
-// Providers lists only configured conversation providers. The active provider
-// remains visible even when its credentials are missing or it is custom.
+// Providers pins Golder Gateway even when unconfigured, then lists configured
+// conversation providers. The active provider remains visible even if custom.
 func (c *Controller) Providers() []string {
 	c.mu.Lock()
 	creds := c.creds
@@ -172,7 +172,7 @@ func (c *Controller) Providers() []string {
 	seenCurrent := false
 	for _, spec := range specs {
 		_, _, saved := launchcfg.ProviderConnection(cfg, spec.Name)
-		configured := spec.Name == current || spec.Name == launchcfg.CanonicalProviderName(cfg.Provider) || saved ||
+		configured := spec.Name == provider.GolderGatewayProvider || spec.Name == current || spec.Name == launchcfg.CanonicalProviderName(cfg.Provider) || saved ||
 			prompts.CredentialAvailable(creds, spec.Name) || named[spec.Name+"-default"]
 		if !configured {
 			for _, env := range provider.BaseURLEnvVars(spec) {
@@ -188,7 +188,11 @@ func (c *Controller) Providers() []string {
 		}
 	}
 	if current != "" && !seenCurrent {
-		out = append([]string{current}, out...)
+		if len(out) > 0 && out[0] == provider.GolderGatewayProvider {
+			out = append([]string{provider.GolderGatewayProvider, current}, out[1:]...)
+		} else {
+			out = append([]string{current}, out...)
+		}
 	}
 	return out
 }

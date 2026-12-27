@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +35,7 @@ func TestSessionHeaderValue(t *testing.T) {
 		{"openrouter", nil, fallback},
 		{"azure-openai-responses", extra, "sess-123"},
 		{"azure-openai-responses", nil, fallback},
+		{GolderGatewayProvider, extra, fmt.Sprintf("%s%x", GolderSessionPrefix, sha256.Sum256([]byte("sess-123")))},
 	}
 	for _, c := range cases {
 		if got := SessionHeaderValue(c.name, c.extra); got != c.want {

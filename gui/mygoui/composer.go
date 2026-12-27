@@ -12,6 +12,7 @@ import (
 
 	"github.com/getan/golder/gui/appsession"
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/provider"
 )
 
 // composer keeps the project controls inside the message box, matching the
@@ -173,7 +174,7 @@ func (a *App) composer(c *ui.Context) {
 					a.permOpen = true
 				}
 				ui.Spacer(c)
-				modelLabel := a.status.Provider + " · " + a.status.Model + " · " + thinkingLabel(a.status.Thinking)
+				modelLabel := provider.DisplayProviderName(a.status.Provider) + " · " + a.status.Model + " · " + thinkingLabel(a.status.Thinking)
 				modelButton := subtleButton(c, "").Shrink(1).MinWidth(0).MaxWidth(240).Clip().Label(modelLabel).
 					Tooltip("Provider, model and reasoning effort · " + modelLabel)
 				modelButton.Children(func() {

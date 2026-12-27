@@ -39,6 +39,7 @@ var (
 )
 
 func main() {
+	provider.SetGolderClientVersion(version)
 	if len(os.Args) > 1 && os.Args[1] == resourceguard.GuardianHelperFlag {
 		proc.Rename(proc.RoleGuardian)
 		if err := resourceguard.RunGuardianFromFD(context.Background()); err != nil {

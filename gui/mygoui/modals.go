@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/getan/golder/gui/appsession"
+	"github.com/getan/golder/internal/provider"
 )
 
 // modelModal combines provider, model and reasoning behind one composer control.
@@ -32,10 +33,14 @@ func (a *App) modelModal(c *ui.Context) {
 				if a.providerSelection == "" {
 					a.providerSelection = a.status.Provider
 				}
-				selection := ui.Select(c, &a.providerSelection, a.providers).Grow(1).Disabled(a.status.Running).
-					Tooltip("Configured providers; manage credentials in Settings")
-				if selection.Changed() && a.providerSelection != a.status.Provider {
-					a.setProvider(a.providerSelection)
+				label := provider.DisplayProviderName(a.providerSelection)
+				selection := ui.Select(c, &label, displayProviderOptions(a.providers)).Grow(1).Disabled(a.status.Running).
+					Tooltip("Golder Gateway and configured providers; manage credentials in Settings")
+				if selection.Changed() {
+					a.providerSelection = provider.ProviderNameForDisplay(label)
+					if a.providerSelection != a.status.Provider {
+						a.setProvider(a.providerSelection)
+					}
 				}
 			})
 			ui.Row(c).Padding(8, 12).Children(func() {

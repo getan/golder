@@ -39,6 +39,8 @@ import (
 type ProviderSpec struct {
 	// Name is the canonical provider name (e.g. "deepseek", "zai-coding-cn").
 	Name string
+	// DisplayName is an optional user-facing label; Name remains the config key.
+	DisplayName string
 	// EnvVars lists the environment variables checked (in precedence order) for
 	// this provider's API key. The first non-empty value wins.
 	EnvVars []string
@@ -183,6 +185,16 @@ const (
 // stable so callers that enumerate providers (e.g. --help) get a deterministic
 // list. LookupProviderSpec indexes it by name.
 var providerRegistry = []ProviderSpec{
+	{
+		Name:           GolderGatewayProvider,
+		DisplayName:    "Golder Gateway",
+		EnvVars:        []string{"GOLDER_GATEWAY_API_KEY"},
+		DefaultBaseURL: "https://golder-gateway.getanlinux.workers.dev/v1",
+		Protocol:       ProtocolOpenAI,
+		AuthScheme:     AuthBearer,
+		SessionHeader:  GolderSessionHeader,
+		DefaultModel:   "deepseek-v4.1-flash",
+	},
 	{
 		Name:               "anthropic",
 		EnvVars:            []string{"ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY"},
@@ -519,6 +531,25 @@ func LookupProviderSpec(name string) (ProviderSpec, bool) {
 	}
 	spec, ok := providerRegistryByName[name]
 	return spec, ok
+}
+
+// DisplayProviderName returns the human-readable name without changing the
+// canonical identifier used for configuration, credentials, or requests.
+func DisplayProviderName(name string) string {
+	if spec, ok := LookupProviderSpec(name); ok && spec.DisplayName != "" {
+		return spec.DisplayName
+	}
+	return name
+}
+
+// ProviderNameForDisplay reverses DisplayProviderName for picker selections.
+func ProviderNameForDisplay(label string) string {
+	for _, spec := range providerRegistry {
+		if spec.DisplayName != "" && label == spec.DisplayName {
+			return spec.Name
+		}
+	}
+	return label
 }
 
 // APIKeyEnvHint returns a human-readable hint naming the environment variable(s)

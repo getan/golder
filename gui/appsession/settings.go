@@ -122,9 +122,33 @@ func (c *Controller) LoadProviderSettingsFor(name string) (ProviderSettings, err
 			EnvVar:    credential.Status.EnvVar,
 		},
 		ThinkingLevel: thinking,
-		Providers:     provider.ProviderNames(),
+		Providers:     c.providerSettingsNames(),
 		Protocols:     protocols,
 	}, nil
+}
+
+// providerSettingsNames includes every registry entry, placing the gateway
+// first and then configured providers before the remaining registry order.
+func (c *Controller) providerSettingsNames() []string {
+	configured := make(map[string]bool)
+	for _, name := range c.Providers() {
+		configured[name] = true
+	}
+	c.mu.Lock()
+	creds := c.creds
+	c.mu.Unlock()
+	var first, ready, rest []string
+	for _, spec := range provider.ProviderSpecs() {
+		switch {
+		case spec.Name == provider.GolderGatewayProvider:
+			first = append(first, spec.Name)
+		case configured[spec.Name] || prompts.CredentialAvailable(creds, spec.Name):
+			ready = append(ready, spec.Name)
+		default:
+			rest = append(rest, spec.Name)
+		}
+	}
+	return append(append(first, ready...), rest...)
 }
 
 func settingsCredential(name, reference, legacyKey string, saved bool) launchcfg.CredentialResult {

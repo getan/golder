@@ -1,11 +1,14 @@
 package provider
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // OpencodeSessionHeader carries the client session id to opencode's Zen
@@ -25,6 +28,12 @@ const CommandCodeSessionHeader = "CommandCode-Session-Id"
 // grouping header. Its docs describe body session_id as equivalent, but the
 // header works on both Chat Completions and Responses with one mechanism.
 const OpenRouterSessionHeader = "x-session-id"
+
+// GolderSessionHeader and GolderSessionPrefix identify a conversation to the
+// Golder gateway. The prefix selects gateway session scoping; it is not an
+// authentication credential or proof of client identity.
+const GolderSessionHeader = "X-Session-Id"
+const GolderSessionPrefix = "golder-v1:"
 
 // AzureSessionHeader is the Microsoft Foundry / Azure OpenAI opaque
 // conversation identifier for session affinity; prompt caching also uses
@@ -66,20 +75,31 @@ func promptCacheKeyEnabled(providerName string) bool {
 }
 
 // SessionHeaderValue returns the value for a provider's session header. An
-// explicit conversation id in extra always wins; a provider with a
-// session-header contract falls back to ProcessSessionID instead of silently
-// omitting the header when a direct caller (dream, reviewer, wire probe) has
-// no real conversation id. Providers without a session-header contract return
-// "".
+// explicit conversation id in extra always wins. A direct caller without one
+// uses a stable process fallback; Golder Gateway uses a random fallback and
+// formats its conversation id for the gateway's public protocol. Providers
+// without a session-header contract return "".
 func SessionHeaderValue(providerName string, extra map[string]any) string {
 	if SessionHeaderName(providerName) == "" {
 		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(providerName), GolderGatewayProvider) {
+		sid := requestSessionID(extra)
+		if sid == "" {
+			sid = golderProcessSessionID()
+		}
+		digest := sha256.Sum256([]byte(sid))
+		return fmt.Sprintf("%s%x", GolderSessionPrefix, digest)
 	}
 	if sid := requestSessionID(extra); sid != "" {
 		return sid
 	}
 	return ProcessSessionID()
 }
+
+// Auxiliary calls without a conversation use an unguessable process-unique
+// fallback rather than sharing PID/timestamp buckets across installations.
+var golderProcessSessionID = sync.OnceValue(uuid.NewString)
 
 // requestSessionID returns the session id carried in a StreamConfig.Extra map,
 // trimmed, or "" when absent or blank. It is provider-agnostic: opencode
