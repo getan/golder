@@ -411,7 +411,6 @@ func builtinSessionTools(cwd string, inspectOnly, taskOwned bool) []agentcore.Ag
 		&agenttool.GetContextRemainingTool{},
 		&agenttool.NewContextTool{},
 		&agenttool.SwarmTool{},
-		&agenttool.ResourceGuardTool{},
 		&agenttool.WebFetchTool{},
 		&agenttool.WebSearchTool{},
 	}

@@ -27,7 +27,6 @@ import (
 	"github.com/getan/golder/internal/golderhome"
 	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/permissions"
-	"github.com/getan/golder/internal/resourceguard"
 )
 
 // Mode selects when bash runs under the sandbox.
@@ -131,9 +130,6 @@ func readableGitFiles() []string {
 func ProtectedGolderPaths() []string {
 	var paths []string
 	if dir := golderhome.Dir(); dir != "" {
-		paths = append(paths, dir)
-	}
-	if dir := resourceguard.GuardianRoot(); dir != "" {
 		paths = append(paths, dir)
 	}
 	return paths

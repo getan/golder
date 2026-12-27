@@ -89,7 +89,6 @@ func TestRelatedObservationRejectsUntrustedProvenance(t *testing.T) {
 	}{
 		{"bare", func(r *agentcore.ToolResultMessage) { r.Details.(map[string]any)["envelope"] = "bare" }},
 		{"unknown exit", func(r *agentcore.ToolResultMessage) { delete(r.Details.(map[string]any), "exitCode") }},
-		{"resource cleanup", func(r *agentcore.ToolResultMessage) { r.Details.(map[string]any)["code"] = "cleanup_incomplete" }},
 		{"bad observation", func(r *agentcore.ToolResultMessage) {
 			r.Details.(map[string]any)[execobserve.DetailKey] = map[string]any{"version": 1}
 		}},
@@ -166,9 +165,6 @@ func TestBackgroundObservationRequiresCorrelatedLaunch(t *testing.T) {
 		}},
 		{"interactive input", func(m agentcore.MessageList) {
 			m[3] = agentcore.AssistantMessage{RoleField: agentcore.RoleAssistant, Content: agentcore.ContentList{agentcore.NewToolCallContent("poll", "write_stdin", json.RawMessage(`{"bash_id":"bash_1","chars":"yes\n"}`))}}
-		}},
-		{"resource stop", func(m agentcore.MessageList) {
-			m[4].(agentcore.ToolResultMessage).Details.(map[string]any)["resource"] = map[string]any{"code": "cleanup_incomplete"}
 		}},
 		{"missing launch", func(m agentcore.MessageList) { m[2] = agentcore.ToolResultMessage{} }},
 	} {

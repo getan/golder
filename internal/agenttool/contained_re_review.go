@@ -40,7 +40,7 @@ func reviewContainedResultWith(ctx, executionCtx context.Context, cfg ToolExecut
 	prepared := call
 	original := append(json.RawMessage(nil), args...)
 	prepared.Arguments = append(json.RawMessage(nil), original...)
-	review := safeContainedReReview(executionCtx, cfg.ContainedReReview, prepared, result, isError, background || cfg.ResourceAdmission != nil)
+	review := safeContainedReReview(executionCtx, cfg.ContainedReReview, prepared, result, isError, background)
 	if review == nil {
 		return result, isError
 	}
@@ -49,7 +49,6 @@ func reviewContainedResultWith(ctx, executionCtx context.Context, cfg ToolExecut
 		// The one reviewed attempt is dispatched once, never through the generic
 		// transient-error retry loop. No earlier user command was started.
 		retried, _, retryError := dispatch(retryCtx, tool, prepared, original, emit)
-		noteResourceStop(retryCtx, tool, retried, retryError)
 		if r := cfg.redactor(); r != nil {
 			retried = r.ToolResult(call.Name, retried)
 			retryError = retryError || retried.IsError
@@ -77,7 +76,7 @@ func safeContainedReReview(ctx context.Context, fn agentcore.ContainedReReviewFu
 }
 
 func canRetryUnstarted(ctx, executionCtx context.Context, cfg ToolExecutorConfig, tool *BashTool, args json.RawMessage, result agentcore.AgentToolResult, isError bool, decision *agentcore.BeforeToolCallDecision) bool {
-	if ctx.Err() != nil || executionCtx.Err() != nil || cfg.ResourceAdmission != nil || tool == nil || tool.Permissions == nil || tool.Permissions.Mode() != permissions.Auto || tool.ForceSandbox || tool.InspectOnly || !isError || decision == nil || decision.Block || !decision.Direct || decision.Sandbox || agentcore.SandboxRequestedFromContext(ctx) {
+	if ctx.Err() != nil || executionCtx.Err() != nil || tool == nil || tool.Permissions == nil || tool.Permissions.Mode() != permissions.Auto || tool.ForceSandbox || tool.InspectOnly || !isError || decision == nil || decision.Block || !decision.Direct || decision.Sandbox || agentcore.SandboxRequestedFromContext(ctx) {
 		return false
 	}
 	auth, ok := agentcore.AuthorizationFromContext(executionCtx)
@@ -94,7 +93,7 @@ func canRetryUnstarted(ctx, executionCtx context.Context, cfg ToolExecutorConfig
 	details, _ := result.Details.(map[string]any)
 	pty, _ := details["ptyUnavailable"].(bool)
 	started, hasStarted := details["commandStarted"].(bool)
-	return pty && hasStarted && !started && details["intendedEnvelope"] == "sandbox" && details["code"] != "cleanup_incomplete" && details["resource"] == nil
+	return pty && hasStarted && !started && details["intendedEnvelope"] == "sandbox"
 }
 
 func containedRetryContext(ctx context.Context, decision *agentcore.BeforeToolCallDecision) context.Context {

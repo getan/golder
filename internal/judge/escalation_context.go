@@ -85,9 +85,6 @@ func recentSandboxObservations(current json.RawMessage, cwd string, msgs agentco
 				continue
 			}
 			details, _ := m.Details.(map[string]any)
-			if details["resource"] != nil || details["code"] == "cleanup_incomplete" || details["code"] == "resource_exceeded" {
-				continue
-			}
 			if call.name == "bash" {
 				command := bashCommandFromArgs(call.args)
 				status, _ := details["status"].(string)

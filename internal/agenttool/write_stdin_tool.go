@@ -231,17 +231,6 @@ func (t *WriteStdinTool) Execute(ctx context.Context, id string, args json.RawMe
 	if snap.Sandbox.Envelope != "" {
 		details["envelope"] = snap.Sandbox.Envelope
 	}
-	if snap.Guarded {
-		details["resource_guarded"] = true
-	}
-	resourceStopped := false
-	if snap.Status != execsess.StatusExited {
-		if message, cleanupDetails := resourceCleanupIncomplete(snap.Resource); message != "" {
-			resourceStopped = true
-			details["resource"] = cleanupDetails
-			text += "\n[" + message + "]"
-		}
-	}
 	if snap.Status == execsess.StatusExited {
 		details["exitCode"] = snap.ExitCode
 		details["timedOut"] = snap.TimedOut
@@ -249,26 +238,15 @@ func (t *WriteStdinTool) Execute(ctx context.Context, id string, args json.RawMe
 		if snap.Err != "" {
 			details["processError"] = snap.Err
 		}
-		if resourceErr, resourceDetails := resourceExceeded(snap.Resource); resourceErr != nil {
-			resourceStopped = true
-			details["resource"] = resourceDetails
-			text += "\n[" + resourceErr.Error() + "]"
-		} else if message, cleanupDetails := resourceCleanupIncomplete(snap.Resource); message != "" {
-			resourceStopped = true
-			details["resource"] = cleanupDetails
-			text += "\n[" + message + "]"
-		} else {
-			denied := snap.Sandbox.Envelope == "sandbox" && snap.ExitCode != 0 && looksSandboxDenied(sess.RetainedOutput())
-			details["sandboxDenied"] = denied
-			observation := executionObservation(snap, sess.RetainedOutput())
-			details[execobserve.DetailKey] = observation
-			text += backgroundSandboxFailureHint(snap, denied)
-			text += successfulPermissionObservationNote(observation)
-		}
+		denied := snap.Sandbox.Envelope == "sandbox" && snap.ExitCode != 0 && looksSandboxDenied(sess.RetainedOutput())
+		details["sandboxDenied"] = denied
+		observation := executionObservation(snap, sess.RetainedOutput())
+		details[execobserve.DetailKey] = observation
+		text += backgroundSandboxFailureHint(snap, denied)
+		text += successfulPermissionObservationNote(observation)
 	}
 	return agentcore.AgentToolResult{
 		Content: agentcore.ContentList{agentcore.NewTextContent(text)},
 		Details: details,
-		IsError: resourceStopped,
 	}, nil
 }

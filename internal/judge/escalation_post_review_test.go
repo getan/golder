@@ -117,7 +117,6 @@ func TestContainedPostReviewIgnoresUnsafeOutcomes(t *testing.T) {
 		mutate func(*agentcore.AgentToolResult)
 	}{
 		{"success", func(r *agentcore.AgentToolResult) { r.IsError = false }},
-		{"resource cleanup", func(r *agentcore.AgentToolResult) { r.Details.(map[string]any)["code"] = "cleanup_incomplete" }},
 		{"timeout", func(r *agentcore.AgentToolResult) {
 			o := r.Details.(map[string]any)[execobserve.DetailKey].(execobserve.Observation)
 			o.TimedOut = true
@@ -201,7 +200,7 @@ func TestBackgroundContainedFailureReviewsOnceWithoutReplay(t *testing.T) {
 }
 
 func TestBackgroundContainedReviewRefusesMismatchedOrInteractiveHistory(t *testing.T) {
-	for _, mode := range []string{"different-execution", "interactive", "new-user-turn", "unknown-cleanup"} {
+	for _, mode := range []string{"different-execution", "interactive", "new-user-turn"} {
 		t.Run(mode, func(t *testing.T) {
 			classifier := &sequenceConsentClassifier{verdicts: []Verdict{{Level: Contain, Source: "llm"}, {Level: Confirm, Source: "llm"}}}
 			ctx, opts, gate, call := postReviewFixture(t, classifier)
@@ -220,9 +219,6 @@ func TestBackgroundContainedReviewRefusesMismatchedOrInteractiveHistory(t *testi
 			details := map[string]any{"status": "exited", "bash_id": "bash_7", "execution_id": "exec-1", "cwd": opts.Cwd, "envelope": "sandbox", "tty": false, "timedOut": false, "interrupted": false, "exitCode": 1, execobserve.DetailKey: obs}
 			if mode == "different-execution" {
 				details["execution_id"] = "exec-2"
-			}
-			if mode == "unknown-cleanup" {
-				details["resource"] = map[string]any{"code": "cleanup_incomplete"}
 			}
 			poll := agentcore.AgentToolCall{ID: "poll", Name: "write_stdin", Arguments: json.RawMessage(`{"bash_id":"bash_7"}`)}
 			result := agentcore.AgentToolResult{Details: details}

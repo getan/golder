@@ -99,9 +99,6 @@ func ReviewContainedOutcome(ctx context.Context, opts ConsentOpts, gate agentcor
 		return nil
 	}
 	details, _ := result.Details.(map[string]any)
-	if details["code"] == "cleanup_incomplete" || details["code"] == "resource_exceeded" || details["resource"] != nil {
-		return nil
-	}
 	obs, hasObservation := execobserve.FromDetails(details)
 	pty, _ := details["ptyUnavailable"].(bool)
 	started, hasStarted := details["commandStarted"].(bool)

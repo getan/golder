@@ -1,27 +1,8 @@
 //go:build linux
 
-package resourceguard
+package resourcepolicy
 
-import (
-	"fmt"
-	"strings"
-	"testing"
-)
-
-func TestParseLinuxStatHandlesParenthesesAndReuseIdentity(t *testing.T) {
-	fields := make([]string, 22)
-	for i := range fields {
-		fields[i] = "0"
-	}
-	fields[0], fields[1], fields[2], fields[19], fields[21] = "S", "45", "99", "12345", "7"
-	p, rss, err := parseLinuxStat(fmt.Sprintf("99 (name ) with parens) %s", strings.Join(fields, " ")), 4096)
-	if err != nil || p.PID != 99 || p.Parent != 45 || p.Group != 99 || p.Start != 12345 || rss != 7*4096 {
-		t.Fatalf("stat = %+v, %d, %v", p, rss, err)
-	}
-	if _, _, err := parseLinuxStat("99 (bad) S 1", 4096); err == nil {
-		t.Fatal("short stat accepted")
-	}
-}
+import "testing"
 
 func TestParseLinuxPressure(t *testing.T) {
 	for _, tt := range []struct {

@@ -16,7 +16,6 @@ type Lease struct {
 	WorkerInstance string    `json:"workerInstance,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
 	ExpiresAt      time.Time `json:"expiresAt"`
-	CleanupHold    bool      `json:"cleanupHold,omitempty"`
 }
 
 type LeaseStore struct {
@@ -38,7 +37,7 @@ func (s *LeaseStore) acquire(repo, taskID, workerID, instance string, ttl time.D
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	for id, lease := range s.leases {
-		if !lease.CleanupHold && !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
+		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
 			delete(s.leases, id)
 		}
 	}
@@ -61,32 +60,14 @@ func (s *LeaseStore) Release(id string) {
 		return
 	}
 	s.mu.Lock()
-	if lease, ok := s.leases[id]; ok && !lease.CleanupHold {
-		delete(s.leases, id)
-	}
-	s.mu.Unlock()
-}
-
-// HoldCleanup restores or pins the exact task lease without a TTL. Only
-// trusted cleanup confirmation may eventually clear this hold.
-func (s *LeaseStore) HoldCleanup(lease Lease) {
-	if lease.ID == "" {
-		return
-	}
-	s.mu.Lock()
-	if existing, ok := s.leases[lease.ID]; ok {
-		lease = existing
-	}
-	lease.CleanupHold = true
-	lease.ExpiresAt = time.Time{}
-	s.leases[lease.ID] = lease
+	delete(s.leases, id)
 	s.mu.Unlock()
 }
 
 func (s *LeaseStore) ReleaseWorker(workerID string) {
 	s.mu.Lock()
 	for id, lease := range s.leases {
-		if lease.WorkerID == workerID && !lease.CleanupHold {
+		if lease.WorkerID == workerID {
 			delete(s.leases, id)
 		}
 	}
@@ -99,7 +80,7 @@ func (s *LeaseStore) List() []Lease {
 	now := time.Now().UTC()
 	out := make([]Lease, 0, len(s.leases))
 	for id, lease := range s.leases {
-		if !lease.CleanupHold && !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
+		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
 			delete(s.leases, id)
 			continue
 		}

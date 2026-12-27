@@ -21,6 +21,7 @@ import (
 	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
+	"github.com/getan/golder/internal/resourcepolicy"
 	"github.com/getan/golder/internal/runtime"
 	"github.com/getan/golder/internal/seatbelt"
 )
@@ -239,6 +240,13 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		launch.ProviderEnv, launch.AllowedTools = maps.Clone(c.launch.ProviderEnv), slices.Clone(c.launch.AllowedTools)
 		c.mu.Unlock()
 		defer func() { c.mu.Lock(); c.pending--; c.mu.Unlock() }()
+		var resourceNotices []string
+		if err := resourcepolicy.Acquire(ctx, "worker "+args.Name, func(message string) {
+			resourceNotices = append(resourceNotices, message)
+			fmt.Fprintln(os.Stderr, "golder: "+message)
+		}); err != nil {
+			return nil, err
+		}
 		if perms != nil {
 			mode := perms.Mode()
 			if mode == permissions.ReadOnly {
@@ -287,6 +295,9 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		c.mu.Unlock()
 		out := map[string]any{"workerId": worker.ID, "instance": worker.WorkerInstance, "status": worker.Status,
 			"providerReadiness": worker.ProviderState, "providerIssue": worker.ProviderIssue, "dispatchable": worker.Dispatchable()}
+		if len(resourceNotices) > 0 {
+			out["resourceNotice"] = strings.Join(resourceNotices, "; ")
+		}
 		if !worker.Dispatchable() {
 			return out, nil
 		}

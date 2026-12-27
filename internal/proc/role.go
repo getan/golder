@@ -32,6 +32,4 @@ const (
 	RoleReview = "golder-review"
 	// RoleComputer is the computer-use operator pane.
 	RoleComputer = "golder-computer"
-	// RoleGuardian supervises managed local resource consumption.
-	RoleGuardian = "golder-guard"
 )

@@ -17,12 +17,6 @@ func workerReasonOrNone(worker Worker) string {
 func ClassifyFailure(reason string) (FailureCode, bool) {
 	r := strings.ToLower(reason)
 	switch {
-	case strings.Contains(r, "resource_exceeded"):
-		return FailureResourceLimit, false
-	case strings.Contains(r, "resource_unavailable"):
-		return FailureResourceUnavailable, false
-	case strings.Contains(r, "cleanup_incomplete"):
-		return FailureCleanup, false
 	case strings.Contains(r, "authentication"), strings.Contains(r, "401"), strings.Contains(r, "invalid api key"):
 		return FailureAuthentication, false
 	case strings.Contains(r, "429"), strings.Contains(r, "rate limit"):

@@ -15,8 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/getan/golder/internal/resourceguard"
 )
 
 // maxToolRetries is the default cap on RETRIES (not attempts) for a transient
@@ -55,9 +53,6 @@ func (p toolPanic) Error() string { return "panic" }
 // too.
 func isRetryableToolError(err error) bool {
 	if err == nil {
-		return false
-	}
-	if errors.Is(err, resourceguard.ErrExceeded) {
 		return false
 	}
 	// Cancellation is always terminal, even if some inner cause looks transient.
