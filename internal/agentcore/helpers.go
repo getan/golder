@@ -155,9 +155,8 @@ type ContainedReReview struct {
 	Retry *BeforeToolCallDecision
 }
 
-// ContainedReReviewFunc is host wiring, not a tool argument. guarded reports
-// whether the original call used a resource reservation whose cleanup matters.
-type ContainedReReviewFunc func(ctx context.Context, call AgentToolCall, result AgentToolResult, isError, guarded bool) *ContainedReReview
+// ContainedReReviewFunc is host wiring, not a tool argument.
+type ContainedReReviewFunc func(ctx context.Context, call AgentToolCall, result AgentToolResult, isError bool) *ContainedReReview
 
 // AfterToolCallFunc runs after execution and may override the result
 // field-by-field via AfterToolCallResult (FR-5, no deep merge). Optional.

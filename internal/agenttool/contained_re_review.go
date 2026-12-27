@@ -14,7 +14,7 @@ type containedDispatch func(context.Context, agentcore.AgentTool, agentcore.Agen
 
 // reviewContainedResult never retries a command which may have run. A host
 // gate may return one exact-call Direct decision only for a PTY failure proven
-// to have happened before launch and without an uncertain resource reservation.
+// to have happened before launch; completed commands are never replayed.
 func reviewContainedResult(ctx, executionCtx context.Context, cfg ToolExecutorConfig, tool agentcore.AgentTool, call agentcore.AgentToolCall, args json.RawMessage, result agentcore.AgentToolResult, isError bool, emit agentcore.EmitFunc) (agentcore.AgentToolResult, bool) {
 	return reviewContainedResultWith(ctx, executionCtx, cfg, tool, call, args, result, isError, emit, runTool)
 }
@@ -40,7 +40,7 @@ func reviewContainedResultWith(ctx, executionCtx context.Context, cfg ToolExecut
 	prepared := call
 	original := append(json.RawMessage(nil), args...)
 	prepared.Arguments = append(json.RawMessage(nil), original...)
-	review := safeContainedReReview(executionCtx, cfg.ContainedReReview, prepared, result, isError, background)
+	review := safeContainedReReview(executionCtx, cfg.ContainedReReview, prepared, result, isError)
 	if review == nil {
 		return result, isError
 	}
@@ -48,13 +48,13 @@ func reviewContainedResultWith(ctx, executionCtx context.Context, cfg ToolExecut
 		retryCtx := containedRetryContext(ctx, review.Retry)
 		// The one reviewed attempt is dispatched once, never through the generic
 		// transient-error retry loop. No earlier user command was started.
-		retried, _, retryError := dispatch(retryCtx, tool, prepared, original, emit)
+		retried, _, retriedIsError := dispatch(retryCtx, tool, prepared, original, emit)
 		if r := cfg.redactor(); r != nil {
 			retried = r.ToolResult(call.Name, retried)
-			retryError = retryError || retried.IsError
+			retriedIsError = retriedIsError || retried.IsError
 		}
 		retried.Content = append(retried.Content, agentcore.NewTextContent(review.Note+" [one reviewed outside-sandbox attempt was dispatched; it was not automatically repeated.]"))
-		return retried, retryError
+		return retried, retriedIsError
 	}
 	if review.Note != "" {
 		note := review.Note
@@ -66,13 +66,13 @@ func reviewContainedResultWith(ctx, executionCtx context.Context, cfg ToolExecut
 	return result, isError
 }
 
-func safeContainedReReview(ctx context.Context, fn agentcore.ContainedReReviewFunc, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError, guarded bool) (review *agentcore.ContainedReReview) {
+func safeContainedReReview(ctx context.Context, fn agentcore.ContainedReReviewFunc, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError bool) (review *agentcore.ContainedReReview) {
 	defer func() {
 		if recover() != nil {
 			review = nil // a failed reviewer is never an execution grant
 		}
 	}()
-	return fn(ctx, call, result, isError, guarded)
+	return fn(ctx, call, result, isError)
 }
 
 func canRetryUnstarted(ctx, executionCtx context.Context, cfg ToolExecutorConfig, tool *BashTool, args json.RawMessage, result agentcore.AgentToolResult, isError bool, decision *agentcore.BeforeToolCallDecision) bool {

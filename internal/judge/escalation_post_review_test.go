@@ -54,11 +54,11 @@ func TestCompletedContainmentAutomaticallyReviewsWithoutReplayGrant(t *testing.T
 	}}
 	ctx, opts, gate, call := postReviewFixture(t, classifier)
 	result := containedFailureResult(opts.Cwd)
-	review := ReviewContainedOutcome(ctx, opts, gate, call, result, true, false)
+	review := ReviewContainedOutcome(ctx, opts, gate, call, result, true)
 	if review == nil || review.Retry != nil || !strings.Contains(review.Note, "no capability was granted") || classifier.calls != 2 {
 		t.Fatalf("post review=%+v calls=%d", review, classifier.calls)
 	}
-	if again := ReviewContainedOutcome(ctx, opts, gate, call, result, true, false); again != nil || classifier.calls != 2 {
+	if again := ReviewContainedOutcome(ctx, opts, gate, call, result, true); again != nil || classifier.calls != 2 {
 		t.Fatalf("same outcome was reviewed twice: %+v calls=%d", again, classifier.calls)
 	}
 	msgs := append(agentcore.MessageList(nil), agentcore.MessageSnapshotFromContext(ctx)...)
@@ -82,7 +82,7 @@ func TestSuccessfulPipelineDiagnosticGetsReviewOnly(t *testing.T) {
 	obs := details[execobserve.DetailKey].(execobserve.Observation)
 	obs.ExitCode = 0
 	details[execobserve.DetailKey] = obs
-	review := ReviewContainedOutcome(ctx, opts, gate, call, result, false, false)
+	review := ReviewContainedOutcome(ctx, opts, gate, call, result, false)
 	if review == nil || review.Retry != nil || !strings.Contains(review.Note, "no capability was granted") || classifier.calls != 2 {
 		t.Fatalf("zero-exit diagnostic became a replay: review=%+v calls=%d", review, classifier.calls)
 	}
@@ -95,19 +95,9 @@ func TestUnstartedPTYMayUseOneActualGateDecision(t *testing.T) {
 	}}
 	ctx, opts, gate, call := postReviewFixtureWithTTY(t, classifier, true)
 	result := agentcore.AgentToolResult{IsError: true, Content: agentcore.ContentList{agentcore.NewTextContent("PTY unavailable")}, Details: map[string]any{"ptyUnavailable": true, "commandStarted": false, "intendedEnvelope": "sandbox"}}
-	review := ReviewContainedOutcome(ctx, opts, gate, call, result, true, false)
+	review := ReviewContainedOutcome(ctx, opts, gate, call, result, true)
 	if review == nil || review.Retry == nil || review.Retry.Block || !review.Retry.Direct || classifier.calls != 2 {
 		t.Fatalf("unstarted review=%+v calls=%d", review, classifier.calls)
-	}
-}
-
-func TestGuardedUnstartedPTYNeverGetsAutomaticRetry(t *testing.T) {
-	classifier := &sequenceConsentClassifier{verdicts: []Verdict{{Level: Contain, Source: "llm"}, {Level: Confirm, Source: "llm"}}}
-	ctx, opts, gate, call := postReviewFixtureWithTTY(t, classifier, true)
-	result := agentcore.AgentToolResult{IsError: true, Details: map[string]any{"ptyUnavailable": true, "commandStarted": false, "intendedEnvelope": "sandbox"}}
-	review := ReviewContainedOutcome(ctx, opts, gate, call, result, true, true)
-	if review == nil || review.Retry != nil || classifier.calls != 2 {
-		t.Fatalf("guarded cleanup uncertainty authorized retry: %+v calls=%d", review, classifier.calls)
 	}
 }
 
@@ -134,7 +124,7 @@ func TestContainedPostReviewIgnoresUnsafeOutcomes(t *testing.T) {
 			ctx, opts, gate, call := postReviewFixture(t, classifier)
 			result := containedFailureResult(opts.Cwd)
 			tc.mutate(&result)
-			if review := ReviewContainedOutcome(ctx, opts, gate, call, result, result.IsError, false); review != nil || classifier.calls != 1 {
+			if review := ReviewContainedOutcome(ctx, opts, gate, call, result, result.IsError); review != nil || classifier.calls != 1 {
 				t.Fatalf("unsafe outcome reviewed: %+v calls=%d", review, classifier.calls)
 			}
 		})
@@ -162,9 +152,9 @@ func TestContainedPostReviewClaimsOnlyOneConcurrentReview(t *testing.T) {
 	result := containedFailureResult(opts.Cwd)
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); ReviewContainedOutcome(ctx, opts, gate, call, result, true, false) }()
+	go func() { defer wg.Done(); ReviewContainedOutcome(ctx, opts, gate, call, result, true) }()
 	<-classifier.entered
-	if got := ReviewContainedOutcome(ctx, opts, gate, call, result, true, false); got != nil {
+	if got := ReviewContainedOutcome(ctx, opts, gate, call, result, true); got != nil {
 		t.Fatalf("concurrent review was not suppressed: %+v", got)
 	}
 	close(classifier.release)
@@ -190,11 +180,11 @@ func TestBackgroundContainedFailureReviewsOnceWithoutReplay(t *testing.T) {
 	}}
 	poll := agentcore.AgentToolCall{ID: "poll", Name: "write_stdin", Arguments: json.RawMessage(`{"bash_id":"bash_7"}`)}
 	ctx = agentcore.WithMessageSnapshot(ctx, msgs)
-	review := ReviewContainedOutcome(ctx, opts, gate, poll, result, false, false)
+	review := ReviewContainedOutcome(ctx, opts, gate, poll, result, false)
 	if review == nil || review.Retry != nil || !strings.Contains(review.Note, "no command was replayed") || classifier.calls != 2 {
 		t.Fatalf("background review=%+v calls=%d", review, classifier.calls)
 	}
-	if again := ReviewContainedOutcome(ctx, opts, gate, poll, result, false, false); again != nil || classifier.calls != 2 {
+	if again := ReviewContainedOutcome(ctx, opts, gate, poll, result, false); again != nil || classifier.calls != 2 {
 		t.Fatalf("background review repeated: %+v calls=%d", again, classifier.calls)
 	}
 }
@@ -222,7 +212,7 @@ func TestBackgroundContainedReviewRefusesMismatchedOrInteractiveHistory(t *testi
 			}
 			poll := agentcore.AgentToolCall{ID: "poll", Name: "write_stdin", Arguments: json.RawMessage(`{"bash_id":"bash_7"}`)}
 			result := agentcore.AgentToolResult{Details: details}
-			if review := ReviewContainedOutcome(agentcore.WithMessageSnapshot(ctx, msgs), opts, gate, poll, result, false, false); review != nil || classifier.calls != 1 {
+			if review := ReviewContainedOutcome(agentcore.WithMessageSnapshot(ctx, msgs), opts, gate, poll, result, false); review != nil || classifier.calls != 1 {
 				t.Fatalf("unsafe background result reviewed: %+v calls=%d", review, classifier.calls)
 			}
 		})

@@ -85,9 +85,9 @@ func (m *EscalationMemo) finishPostReview(fingerprint, userKey, attemptID string
 
 // ReviewContainedOutcome performs at most one additional host review after an
 // actual contained failure. It never grants or repeats a completed command.
-// Only a proven pre-start PTY failure, without a resource reservation, can use
-// the normal gate's one-call decision for an immediate retry by the executor.
-func ReviewContainedOutcome(ctx context.Context, opts ConsentOpts, gate agentcore.BeforeToolCallFunc, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError, guarded bool) *agentcore.ContainedReReview {
+// Only a proven pre-start PTY failure can use the normal gate's one-call
+// decision for an immediate retry by the executor.
+func ReviewContainedOutcome(ctx context.Context, opts ConsentOpts, gate agentcore.BeforeToolCallFunc, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError bool) *agentcore.ContainedReReview {
 	if strings.EqualFold(call.Name, "write_stdin") {
 		return reviewBackgroundCompletion(ctx, opts, gate, call, result)
 	}
@@ -136,7 +136,7 @@ func ReviewContainedOutcome(ctx context.Context, opts ConsentOpts, gate agentcor
 	// never leave a pending review that a concurrent call could mistake for a
 	// grant or keep retrying indefinitely.
 	defer opts.Escalation.finishPostReview(fingerprint, userKey, call.ID, Verdict{Failed: true}, false, "")
-	if noStart && !guarded {
+	if noStart {
 		// This is the actual gate, not a preliminary grant. The executor may
 		// dispatch exactly one retry only if it returns an explicit Direct bit.
 		decision := gate(withPostReview(ctx), call)
@@ -155,9 +155,6 @@ func ReviewContainedOutcome(ctx context.Context, opts ConsentOpts, gate agentcor
 	state := opts.Escalation.finishPostReview(fingerprint, userKey, call.ID, verdict, false, attempt.Output)
 	switch state {
 	case "inspect_effects":
-		if noStart && guarded {
-			return &agentcore.ContainedReReview{Note: "[automatic re-review completed; the command did not start, but resource-reservation cleanup is unconfirmed. No capability was granted and no retry was dispatched.]"}
-		}
 		return &agentcore.ContainedReReview{Note: "[automatic re-review completed; no capability was granted and no command was replayed. The prior command may have partial effects; inspect them and obtain an explicit new decision before repeating it.]"}
 	case "denied":
 		return &agentcore.ContainedReReview{Note: "[automatic re-review did not authorize an outside-sandbox retry; no command was replayed.]"}

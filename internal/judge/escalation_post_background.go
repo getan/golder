@@ -97,7 +97,7 @@ func reviewBackgroundCompletion(ctx context.Context, opts ConsentOpts, gate agen
 	// result is consumed only by the review and is never dispatched as a tool.
 	synthetic := agentcore.AgentToolResult{Content: result.Content, Details: result.Details, IsError: obs.ExitCode != 0}
 	ctx = agentcore.WithAuthorizationDecision(ctx, found.auth)
-	review := ReviewContainedOutcome(ctx, opts, gate, found.call, synthetic, synthetic.IsError, true)
+	review := ReviewContainedOutcome(ctx, opts, gate, found.call, synthetic, synthetic.IsError)
 	if review != nil {
 		review.Retry = nil // a background command already ran; never replay it here
 	}
