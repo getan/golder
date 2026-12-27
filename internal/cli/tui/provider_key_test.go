@@ -107,7 +107,7 @@ func TestProviderExistingKeyActionPopupReplaceKey(t *testing.T) {
 	}
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	if !m.menu.picking() || m.menu.pickKind != "provider-action" || m.menu.pickProvider != provider.GolderGatewayProvider {
+	if !m.menu.picking() || m.menu.pickKind != "provider-action" || m.menu.pickProvider != provider.GolderGatewayProvider || len(m.menu.pick) != 2 {
 		t.Fatalf("existing-key provider did not open action popup: kind=%q provider=%q", m.menu.pickKind, m.menu.pickProvider)
 	}
 	if sel, _ := m.menu.pickCurrent(); sel != "use" {
@@ -115,13 +115,19 @@ func TestProviderExistingKeyActionPopupReplaceKey(t *testing.T) {
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = next.(Model)
-	if sel, _ := m.menu.pickCurrent(); sel != "replace" {
-		t.Fatalf("selected action = %q, want replace", sel)
+	if sel, _ := m.menu.pickCurrent(); sel != "edit" {
+		t.Fatalf("selected action = %q, want edit", sel)
+	}
+	if title := m.menu.pick[m.menu.selected].Title; title != "Edit API key / URL…" {
+		t.Fatalf("selected action title = %q", title)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	if m.providerKey == nil || m.providerKey.input.EchoMode != textinput.EchoPassword {
-		t.Fatalf("replace action did not open key wizard: %+v", m.providerKey)
+	if m.providerKey == nil || m.providerKey.baseURL || m.providerKey.input.EchoMode != textinput.EchoPassword || m.providerKey.existingKeyMask == "" {
+		t.Fatalf("edit action did not open key wizard with existing mask: %+v", m.providerKey)
+	}
+	if view := m.View().Content; !strings.Contains(view, m.providerKey.existingKeyMask) || strings.Contains(view, "fixture-old-key") {
+		t.Fatalf("existing key mask not rendered safely: %q", view)
 	}
 	const replacement = "fixture-replacement-key"
 	m.providerKey.input.SetValue(replacement)
@@ -164,10 +170,10 @@ func TestProviderCurrentKeyDefaultsToReplace(t *testing.T) {
 	if m.menu.pickKind != "provider-action" {
 		t.Fatalf("current provider did not open action popup: kind=%q", m.menu.pickKind)
 	}
-	if sel, _ := m.menu.pickCurrent(); sel != "replace" {
-		t.Fatalf("current provider default action = %q, want replace", sel)
+	if sel, _ := m.menu.pickCurrent(); sel != "edit" {
+		t.Fatalf("current provider default action = %q, want edit", sel)
 	}
-	if title := m.menu.pick[m.menu.selected].Title; title != "Replace API key…" {
+	if title := m.menu.pick[m.menu.selected].Title; title != "Edit API key / URL…" {
 		t.Fatalf("current provider default title = %q", title)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

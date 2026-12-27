@@ -2960,11 +2960,8 @@ func (m Model) submitSlashSelected() (tea.Model, tea.Cmd) {
 			name := m.menu.pickProvider
 			m.menu.close()
 			m.input.Clear()
-			if item == "replace" {
-				return m.openProviderKeyWizard(name, false)
-			}
-			if item == "url" {
-				return m.openProviderURLWizard(name)
+			if item == "edit" {
+				return m.openProviderEditWizard(name)
 			}
 			if m.live != nil && m.live.ProviderName == name {
 				m.relayout()

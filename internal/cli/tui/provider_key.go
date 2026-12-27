@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -17,9 +18,10 @@ import (
 	"github.com/getan/golder/internal/provider"
 )
 
-// providerKeyWizard owns one transient, masked API-key entry. The key stays in
-// this operator-only surface until it is saved to the encrypted credential
-// store; it is never added to history, transcript, diagnostics, or the model.
+// providerKeyWizard owns transient operator input for one provider connection:
+// a masked API key and an optional base URL. Existing values are displayed
+// (the key only as a prefix/suffix mask); nothing is sent to the model or saved
+// until Enter confirms.
 type providerKeyWizard struct {
 	provider        string
 	baseURL         bool
@@ -27,33 +29,189 @@ type providerKeyWizard struct {
 	switchAfterSave bool
 	input           textinput.Model
 	err             string
+
+	existingKeyMask string
+	keyDraft        string
+	urlDraft        string
+	urlInitial      string
+	urlLoaded       bool
+	currentURL      string
+	urlSource       string
 }
 
-func (m Model) openProviderURLWizard(name string) (tea.Model, tea.Cmd) {
-	if m.running || m.session == nil {
-		m.transcript.addSystem("Finish the current run before changing a provider URL.")
-		return m, nil
+func maskProviderKey(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	r := []rune(key)
+	switch {
+	case len(r) <= 4:
+		return strings.Repeat("•", len(r))
+	case len(r) <= 8:
+		return string(r[:1]) + strings.Repeat("•", len(r)-2) + string(r[len(r)-1:])
+	default:
+		return string(r[:4]) + "••••" + string(r[len(r)-4:])
+	}
+}
+
+// existingProviderKey returns the effective credential for display masking.
+// CLI/runtime overrides win, then config (legacy or named credential), then
+// environment. It never logs or persists the returned value.
+func (m Model) existingProviderKey(name string) string {
+	if m.session != nil && m.session.creds != nil {
+		status := m.session.creds.Status(name)
+		if status.OAuth || status.Override || status.Config {
+			if key := strings.TrimSpace(m.session.creds.GetAPIKey(context.Background(), name)); key != "" {
+				return key
+			}
+		}
+	}
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err == nil {
+		profile, legacyKey, _ := launchcfg.ProviderConnection(cfg, name)
+		if key := strings.TrimSpace(legacyKey); key != "" {
+			return key
+		}
+		if key := strings.TrimSpace(launchcfg.ResolveCredential(name, "", profile.Credential).ResolvedValue()); key != "" {
+			return key
+		}
+	}
+	if m.session != nil && m.session.creds != nil {
+		if key := strings.TrimSpace(m.session.creds.GetAPIKey(context.Background(), name)); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+func (w *providerKeyWizard) loadURLInfo(m Model, spec provider.ProviderSpec) {
+	draft := ""
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err == nil {
+		profile, _, _ := launchcfg.ProviderConnection(cfg, spec.Name)
+		draft = strings.TrimSpace(profile.BaseURL)
+	}
+	if draft == "" && m.live != nil && m.live.ProviderName == spec.Name {
+		draft = strings.TrimSpace(m.live.BaseURL)
+	}
+	if validateProviderBaseURL(draft) != nil {
+		draft = ""
+	}
+	_, current, source, _ := prompts.ProviderEndpointParts(m.live, spec)
+	if draft != "" {
+		current, source = draft, "base URL override"
+	}
+	w.urlDraft, w.urlInitial = draft, draft
+	w.currentURL, w.urlSource = current, source
+	w.urlLoaded = true
+}
+
+func (w *providerKeyWizard) showURL(m Model, spec provider.ProviderSpec) {
+	if !w.urlLoaded {
+		w.loadURLInfo(m, spec)
+	}
+	w.baseURL = true
+	w.err = ""
+	w.input.Reset()
+	w.input.EchoMode = textinput.EchoNormal
+	w.input.SetValue(w.urlDraft)
+	w.input.Focus()
+}
+
+func (w *providerKeyWizard) showKey() {
+	w.baseURL = false
+	w.err = ""
+	w.input.Reset()
+	w.input.EchoMode = textinput.EchoPassword
+	w.input.SetValue(w.keyDraft)
+	w.input.Focus()
+}
+
+func (m Model) newProviderWizard(name string, baseURL, switchAfterSave bool) (*providerKeyWizard, bool) {
+	if m.session == nil {
+		m.transcript.addSystem("No active session.")
+		m.relayout()
+		return nil, false
+	}
+	if m.session.creds == nil {
+		m.session.creds = provider.NewCredentialStore(nil)
+	}
+	if m.running {
+		message := "Finish the current run before changing an API key."
+		if baseURL {
+			message = "Finish the current run before changing a provider URL."
+		}
+		m.transcript.addSystem(message)
+		m.relayout()
+		return nil, false
 	}
 	spec, ok := provider.LookupProviderSpec(name)
 	if !ok || spec.DecisionOnly {
-		return m, nil
+		m.transcript.addSystem(fmt.Sprintf("provider: unknown provider %q", name))
+		m.relayout()
+		return nil, false
+	}
+	if !baseURL && len(spec.EnvVars) == 0 {
+		m.transcript.addSystem(fmt.Sprintf("provider: %s needs no API key.", spec.Name))
+		m.relayout()
+		return nil, false
 	}
 	in := textinput.New()
 	in.Prompt, in.CharLimit = "> ", 4096
 	in.SetWidth(max(10, m.width-8))
-	cfg, err := config.LoadFileConfig(config.FileConfigPath())
-	if err != nil {
-		m.transcript.addSystem("provider: cannot load settings: " + err.Error())
+	in.Focus()
+	w := &providerKeyWizard{
+		provider:        spec.Name,
+		baseURL:         baseURL,
+		envVars:         append([]string(nil), spec.EnvVars...),
+		switchAfterSave: switchAfterSave,
+		input:           in,
+	}
+	if len(spec.EnvVars) > 0 {
+		if key := m.existingProviderKey(spec.Name); key != "" {
+			w.existingKeyMask = maskProviderKey(key)
+		}
+	}
+	if baseURL {
+		w.input.EchoMode = textinput.EchoNormal
+		w.loadURLInfo(m, spec)
+		w.input.SetValue(w.urlDraft)
+	} else {
+		w.input.EchoMode = textinput.EchoPassword
+	}
+	return w, true
+}
+
+func (m Model) openProviderKeyWizard(name string, switchAfterSave bool) (tea.Model, tea.Cmd) {
+	w, ok := m.newProviderWizard(name, false, switchAfterSave)
+	if !ok {
 		return m, nil
 	}
-	profile, _, _ := launchcfg.ProviderConnection(cfg, spec.Name)
-	if validateProviderBaseURL(profile.BaseURL) == nil {
-		in.SetValue(profile.BaseURL)
-	}
-	in.Focus()
-	m.providerKey = &providerKeyWizard{provider: spec.Name, baseURL: true, input: in}
+	m.providerKey = w
 	m.menu.close()
 	return m, nil
+}
+
+func (m Model) openProviderURLWizard(name string, switchAfterSave bool) (tea.Model, tea.Cmd) {
+	w, ok := m.newProviderWizard(name, true, switchAfterSave)
+	if !ok {
+		return m, nil
+	}
+	m.providerKey = w
+	m.menu.close()
+	return m, nil
+}
+
+func (m Model) openProviderEditWizard(name string) (tea.Model, tea.Cmd) {
+	spec, ok := provider.LookupProviderSpec(name)
+	if !ok || spec.DecisionOnly {
+		return m, nil
+	}
+	if len(spec.EnvVars) == 0 {
+		return m.openProviderURLWizard(spec.Name, false)
+	}
+	return m.openProviderKeyWizard(spec.Name, false)
 }
 
 func validateProviderBaseURL(raw string) error {
@@ -101,46 +259,6 @@ func (m Model) saveProviderURL(name, raw string) error {
 	return nil
 }
 
-func (m Model) openProviderKeyWizard(name string, switchAfterSave bool) (tea.Model, tea.Cmd) {
-	if m.session == nil {
-		m.transcript.addSystem("No active session.")
-		m.relayout()
-		return m, nil
-	}
-	if m.session.creds == nil {
-		m.session.creds = provider.NewCredentialStore(nil)
-	}
-	if m.running {
-		m.transcript.addSystem("Finish the current run before changing an API key.")
-		m.relayout()
-		return m, nil
-	}
-	spec, ok := provider.LookupProviderSpec(name)
-	if !ok {
-		m.transcript.addSystem(fmt.Sprintf("provider: unknown provider %q", name))
-		m.relayout()
-		return m, nil
-	}
-	if len(spec.EnvVars) == 0 {
-		m.transcript.addSystem(fmt.Sprintf("provider: %s needs no API key.", spec.Name))
-		m.relayout()
-		return m, nil
-	}
-	in := textinput.New()
-	in.Prompt, in.CharLimit = "> ", 4096
-	in.SetWidth(max(10, m.width-8))
-	in.EchoMode = textinput.EchoPassword
-	in.Focus()
-	m.providerKey = &providerKeyWizard{
-		provider:        spec.Name,
-		envVars:         append([]string(nil), spec.EnvVars...),
-		switchAfterSave: switchAfterSave,
-		input:           in,
-	}
-	m.menu.close()
-	return m, nil
-}
-
 func (m Model) providerKeyPaste(content string) (tea.Model, tea.Cmd) {
 	w := m.providerKey
 	if w == nil {
@@ -152,6 +270,84 @@ func (m Model) providerKeyPaste(content string) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) saveProviderConnection(w *providerKeyWizard) (tea.Model, tea.Cmd) {
+	if w.baseURL {
+		w.urlDraft = w.input.Value()
+	} else {
+		w.keyDraft = w.input.Value()
+	}
+	key := strings.TrimSpace(w.keyDraft)
+	urlValue := strings.TrimSpace(w.urlDraft)
+	saveKey := key != ""
+	if !saveKey && !w.baseURL && w.existingKeyMask == "" {
+		w.err = "Enter an API key."
+		return m, nil
+	}
+	if saveKey && strings.ContainsAny(key, "\r\n") {
+		w.err = "API key must be a single line."
+		return m, nil
+	}
+	saveURL := w.baseURL || (w.urlLoaded && urlValue != strings.TrimSpace(w.urlInitial))
+	if saveURL {
+		if err := validateProviderBaseURL(urlValue); err != nil {
+			w.err = err.Error()
+			return m, nil
+		}
+	}
+
+	name := w.provider
+	var messages []string
+	if saveKey {
+		if m.session == nil {
+			w.err = "No active session."
+			return m, nil
+		}
+		if m.session.creds == nil {
+			m.session.creds = provider.NewCredentialStore(nil)
+		}
+		credentialName, err := prompts.SaveProviderCredential(name, key, m.session.creds)
+		if err != nil {
+			w.input.Reset()
+			w.err = err.Error()
+			return m, nil
+		}
+		messages = append(messages, fmt.Sprintf("API key saved for %s (named credential %q); applies to the next request and future sessions.", name, credentialName))
+	}
+	if saveURL {
+		if err := m.saveProviderURL(name, urlValue); err != nil {
+			if saveKey {
+				w.keyDraft = ""
+				w.existingKeyMask = maskProviderKey(key)
+				w.err = "API key saved, but base URL failed: " + err.Error()
+			} else {
+				w.err = err.Error()
+			}
+			return m, nil
+		}
+		messages = append(messages, fmt.Sprintf("Base URL saved for %s; applies to the next request when selected.", name))
+	}
+	if len(messages) == 0 {
+		messages = append(messages, fmt.Sprintf("No connection changes for %s.", name))
+	}
+	wasCurrent := m.live != nil && m.live.ProviderName == name
+	switchAfterSave := w.switchAfterSave
+	keyAvailable := saveKey || w.existingKeyMask != "" || (m.session != nil && prompts.CredentialAvailable(m.session.creds, name))
+	w.input.Reset()
+	m.providerKey = nil
+	m.transcript.addSystem(strings.Join(messages, "\n"))
+	if switchAfterSave && !wasCurrent && keyAvailable {
+		m.menu.close()
+		m.input.Clear()
+		m.recordHistory("/provider " + name)
+		return m.runSlash("/provider " + name)
+	}
+	if wasCurrent {
+		m.relayout()
+		return m, nil
+	}
+	return m.reopenProviderPickerKeeping(name)
+}
+
 func (m Model) handleProviderKeyKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	w := m.providerKey
 	if w == nil {
@@ -161,68 +357,32 @@ func (m Model) handleProviderKeyKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc", "ctrl+c":
 		name := w.provider
 		w.input.Reset()
+		w.keyDraft = ""
+		w.urlDraft = ""
 		m.providerKey = nil
 		return m.reopenProviderPickerKeeping(name)
 	case "ctrl+v", "super+v":
 		return m, tea.ReadClipboard
 	case "down":
 		if !w.baseURL {
-			if w.input.Value() != "" {
-				w.err = "Clear the unsaved key before editing the base URL."
+			w.keyDraft = w.input.Value()
+			if spec, ok := provider.LookupProviderSpec(w.provider); ok {
+				w.showURL(m, spec)
+			}
+			return m, nil
+		}
+	case "up":
+		if w.baseURL {
+			w.urlDraft = w.input.Value()
+			if len(w.envVars) == 0 {
+				w.err = "This provider needs no API key."
 				return m, nil
 			}
-			name := w.provider
-			w.input.Reset()
-			m.providerKey = nil
-			return m.openProviderURLWizard(name)
+			w.showKey()
+			return m, nil
 		}
 	case "enter":
-		if w.baseURL {
-			if err := m.saveProviderURL(w.provider, w.input.Value()); err != nil {
-				w.err = err.Error()
-				return m, nil
-			}
-			name := w.provider
-			w.input.Reset()
-			m.providerKey = nil
-			m.transcript.addSystem(fmt.Sprintf("Base URL saved for %s; applies to the next request when selected.", name))
-			return m.reopenProviderPickerKeeping(name)
-		}
-		key := strings.TrimSpace(w.input.Value())
-		if key == "" {
-			w.err = "Enter an API key."
-			return m, nil
-		}
-		if strings.ContainsAny(key, "\r\n") {
-			w.err = "API key must be a single line."
-			return m, nil
-		}
-		if m.session == nil {
-			w.err = "No active session."
-			return m, nil
-		}
-		credentialName, err := prompts.SaveProviderCredential(w.provider, key, m.session.creds)
-		w.input.Reset()
-		if err != nil {
-			w.err = err.Error()
-			return m, nil
-		}
-		name := w.provider
-		switchAfterSave := w.switchAfterSave
-		wasCurrent := m.live != nil && m.live.ProviderName == name
-		m.providerKey = nil
-		m.transcript.addSystem(fmt.Sprintf("API key saved for %s (named credential %q); applies to the next request and future sessions.", name, credentialName))
-		if switchAfterSave && !wasCurrent {
-			m.menu.close()
-			m.input.Clear()
-			m.recordHistory("/provider " + name)
-			return m.runSlash("/provider " + name)
-		}
-		if wasCurrent {
-			m.relayout()
-			return m, nil
-		}
-		return m.reopenProviderPickerKeeping(name)
+		return m.saveProviderConnection(w)
 	}
 	w.err = ""
 	var cmd tea.Cmd
@@ -236,11 +396,14 @@ func (m Model) openProviderActionPicker(name string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	current := m.live != nil && m.live.ProviderName == spec.Name
-	rows := []pickItem{{Title: "Use this provider", Value: "use"}}
-	if len(spec.EnvVars) > 0 {
-		rows = append(rows, pickItem{Title: "Replace API key…", Value: "replace"})
+	editTitle := "Edit API key / URL…"
+	if len(spec.EnvVars) == 0 {
+		editTitle = "Edit base URL…"
 	}
-	rows = append(rows, pickItem{Title: "Edit base URL…", Value: "url"})
+	rows := []pickItem{
+		{Title: "Use this provider", Value: "use"},
+		{Title: editTitle, Value: "edit"},
+	}
 	selected := 0
 	if current {
 		rows[0].Title = "Keep current provider"
@@ -273,18 +436,32 @@ func (w *providerKeyWizard) view() string {
 	var b strings.Builder
 	if w.baseURL {
 		fmt.Fprintf(&b, "\n  Base URL · %s\n\n", w.provider)
+		if w.currentURL != "" {
+			if w.urlSource != "" {
+				fmt.Fprintf(&b, "  Current: %s (%s)\n\n", w.currentURL, w.urlSource)
+			} else {
+				fmt.Fprintf(&b, "  Current: %s\n\n", w.currentURL)
+			}
+		}
 		b.WriteString("  HTTPS URL (HTTP allowed for localhost); leave empty to use the environment or provider default.\n\n")
 		b.WriteString("  " + w.input.View() + "\n\n")
 		if w.err != "" {
 			b.WriteString("  " + w.err + "\n\n")
 		}
-		b.WriteString("  Enter save · Esc cancel")
+		if len(w.envVars) > 0 {
+			b.WriteString("  ↑ edit API key · Enter save · Esc cancel")
+		} else {
+			b.WriteString("  Enter save · Esc cancel")
+		}
 		return b.String()
 	}
 	b.WriteString("\n  API key · operator only\n\n")
 	fmt.Fprintf(&b, "  Provider: %s\n", w.provider)
 	if len(w.envVars) > 0 {
 		fmt.Fprintf(&b, "  Environment fallback: %s\n", strings.Join(w.envVars, " / "))
+	}
+	if w.existingKeyMask != "" {
+		fmt.Fprintf(&b, "  Existing key: %s (leave blank to keep)\n", w.existingKeyMask)
 	}
 	b.WriteString("  Input is masked and stored in the encrypted named-credential file, never in config.toml or conversation history.\n\n")
 	b.WriteString("  " + w.input.View() + "\n\n")

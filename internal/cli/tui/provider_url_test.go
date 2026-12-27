@@ -40,13 +40,16 @@ func TestProviderURLPickerSaveAndReset(t *testing.T) {
 	if m.menu.pickKind != "provider-action" {
 		t.Fatalf("kind=%q", m.menu.pickKind)
 	}
-	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if selected, _ := m.menu.pickCurrent(); selected != "url" {
-		t.Fatalf("selected=%q", selected)
+	if selected, _ := m.menu.pickCurrent(); selected != "edit" {
+		t.Fatalf("selected=%q, want edit", selected)
 	}
 	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.providerKey == nil || m.providerKey.baseURL {
+		t.Fatal("key editor not opened")
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.providerKey == nil || !m.providerKey.baseURL {
-		t.Fatal("URL editor not opened")
+		t.Fatal("URL editor not opened from key editor")
 	}
 	m.providerKey.input.SetValue("https://gateway.example/v1")
 	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -60,7 +63,7 @@ func TestProviderURLPickerSaveAndReset(t *testing.T) {
 	if creds.GetAPIKey(t.Context(), provider.GolderGatewayProvider) != "fixture-key" {
 		t.Fatal("URL edit changed credential")
 	}
-	next, _ = m.openProviderURLWizard(provider.GolderGatewayProvider)
+	next, _ = m.openProviderURLWizard(provider.GolderGatewayProvider, false)
 	m = next.(Model)
 	if m.providerKey.input.Value() != "https://gateway.example/v1" {
 		t.Fatal("existing URL was not loaded")
@@ -93,6 +96,10 @@ func TestProviderKeyWizardDownOpensBaseURL(t *testing.T) {
 	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.providerKey == nil || !m.providerKey.baseURL {
 		t.Fatalf("down did not switch to base URL editor: %+v", m.providerKey)
+	}
+	m = apply(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.providerKey == nil || m.providerKey.baseURL {
+		t.Fatalf("up did not return to key editor: %+v", m.providerKey)
 	}
 }
 
