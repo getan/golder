@@ -347,6 +347,48 @@ func (t *transcript) addUser(text string) {
 	t.reflow()
 }
 
+// removeUserBlock withdraws the user block added for a submitted prompt when
+// the run is interrupted before any visible assistant body text and the draft
+// is restored to the composer. The recorded index is preferred; a tail search
+// for the same text keeps the withdrawal working if earlier system notices
+// shifted blocks.
+func (t *transcript) removeUserBlock(idx int, text string) bool {
+	if idx >= 0 && idx < len(t.blocks) && t.blocks[idx].role == roleUser && t.blocks[idx].text == text {
+		return t.removeBlockAt(idx)
+	}
+	for i := len(t.blocks) - 1; i >= 0; i-- {
+		if t.blocks[i].role == roleUser && t.blocks[i].text == text {
+			return t.removeBlockAt(i)
+		}
+	}
+	return false
+}
+
+// removeBlockAt removes one source block and repairs the streaming cursor,
+// materialized-window bounds, and committed prefix before reflowing.
+func (t *transcript) removeBlockAt(i int) bool {
+	if i < 0 || i >= len(t.blocks) {
+		return false
+	}
+	t.blocks = slices.Delete(t.blocks, i, i+1)
+	switch {
+	case t.activeAssistant == i:
+		t.activeAssistant = -1
+	case t.activeAssistant > i:
+		t.activeAssistant--
+	}
+	switch {
+	case i < t.matStart:
+		t.matStart--
+		t.matEnd--
+	case i < t.matEnd:
+		t.matEnd--
+		t.rebuildPrefix()
+	}
+	t.reflow()
+	return true
+}
+
 // addSystem appends a system / meta notice (used for run lifecycle and other
 // inline notes).
 func (t *transcript) addSystem(text string) {

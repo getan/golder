@@ -39,6 +39,17 @@ import (
 	"github.com/getan/golder/internal/webnet"
 )
 
+// submittedDraft snapshots the composer contents a plain user prompt was built
+// from, so an interrupt before any visible assistant body text can restore the
+// draft verbatim.
+type submittedDraft struct {
+	raw        string
+	prompt     string
+	pastes     map[int]string
+	images     map[int]string
+	blockIndex int
+}
+
 // Model is the root Bubble Tea model for the full-screen TUI. It composes a
 // scrolling transcript (US-005) with the persistent status bar (#386) and a
 // minimal input line, and owns the run lifecycle: on prompt submit it starts an
@@ -192,6 +203,21 @@ type Model struct {
 	// when nothing else has, and the transcript reads the same either way.
 	// Reset with interruptRequested.
 	interruptNoticePrinted bool
+
+	// quickCancelDraft is the composer draft for a plain user-submitted run in
+	// flight. When the user interrupts before any visible assistant body text,
+	// runEndMsg rolls the turn back and restores this draft to the composer (the
+	// same "no response yet" behavior as Claude Code). Nil for queued, slash,
+	// side, goal, and automated runs.
+	quickCancelDraft *submittedDraft
+	// runResponded records that the in-flight run has shown visible assistant
+	// body text (streamed or final). Hidden reasoning/thinking tokens, tool
+	// calls and tool results, permission-gate notes, and spinner counts do NOT
+	// set it: from the person's perspective a model that has only thought or
+	// started a tool has not answered yet, so an interrupt still withdraws the
+	// prompt and restores the draft. Once any body text is visible, the
+	// interrupted prompt stays in the conversation.
+	runResponded bool
 
 	// sideRun marks the in-flight run as a /btw side question: on run end the
 	// transcript says the side thread closed and nothing is persisted.
@@ -1702,6 +1728,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.tickLogo(msg.frame + 1)
 
 	case textDeltaMsg:
+		if strings.TrimSpace(msg.delta) != "" {
+			m.runResponded = true
+		}
 		m.spinner.addTokens(msg.delta)
 		// Append without reflow and render on a coalescing tick: a full layout
 		// of a long transcript costs far more than the delta interval, so a
@@ -1724,6 +1753,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpNext()
 
 	case turnEndMsg:
+		if strings.TrimSpace(agentcore.ContentToText(msg.msg.Content)) != "" {
+			m.runResponded = true
+		}
 		m.runUsage.add(msg.msg.Usage)
 		if msg.generation > 0 {
 			m.runGeneration += msg.generation
@@ -2078,6 +2110,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// whether the aborted-turn event survived the cancellation race.
 		wasInterrupted := m.interruptRequested
 		noticePrinted := m.interruptNoticePrinted
+		draft := m.quickCancelDraft
+		responded := m.runResponded
+		m.quickCancelDraft = nil
+		m.runResponded = false
 		m.running = false
 		if m.session != nil {
 			m.session.promptSaved = nil // the run goroutine has finished saving
@@ -2116,6 +2152,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, card := range m.toolCards {
 			card.abort()
 			m.transcript.invalidateCard(card)
+		}
+		// An interrupt that lands before any visible assistant body text takes
+		// the prompt back out of the conversation (Claude Code's pre-response
+		// behavior): withdraw its transcript block, roll back the session below,
+		// and restore the draft to the composer. Once any body text has arrived,
+		// the interrupted prompt stays exactly as before.
+		quickCancel := wasInterrupted && !responded && !m.sideRun && !m.goalRun && draft != nil
+		rollbackTurn := quickCancel && m.session != nil
+		if quickCancel {
+			m.transcript.removeUserBlock(draft.blockIndex, draft.prompt)
 		}
 		m.relayout()
 		// One settlement line, decided here rather than by which events happened
@@ -2187,8 +2233,20 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// gate firing outside a run would park forever waiting for a UI
 			// that is no longer pumping; nil makes confirmApproval fail closed
 			// instead.
-			m.session.notes.Set(nil)
+			if m.session.notes != nil {
+				m.session.notes.Set(nil)
+			}
 			m.session.approvalCh = nil
+			rolledBack := false
+			if rollbackTurn {
+				// Undo the prompt before merging any `!` records that settled
+				// during the run: rollbackPreTurn restores the pre-turn context
+				// snapshot, so those records must be appended after it.
+				if err := m.session.rollbackPreTurn(); err != nil {
+					m.transcript.addSystem("Session save failed: " + err.Error())
+				}
+				rolledBack = true
+			}
 			// Any `!` command that settled mid-run belongs to the main
 			// conversation: merge its record before persist so this turn's
 			// branch carries it (and the run goroutine, which owned the
@@ -2205,7 +2263,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.session.updateTurnFooter(stamped)
 				}
 				// Group this turn's file mutations into a rewind restore point.
-				m.session.commitRewindPoint()
+				if !rolledBack {
+					m.session.commitRewindPoint()
+				}
 				if m.goalRun {
 					// An interrupted goal stays resumable: mark it paused before
 					// reporting, mirroring the REPL's interrupt handling.
@@ -2221,6 +2281,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+			m.session.clearPreTurnSnapshot()
 		}
 		if footer != "" {
 			m.transcript.addMeta(footer)
@@ -2237,6 +2298,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				return m.openComputerPickerFor(suggested, false)
 			}
+		}
+		if quickCancel {
+			m.restoreSubmittedDraft(draft)
 		}
 		// A message submitted mid-run that the loop never drained — typed after
 		// its last steering pull, or queued when the run was interrupted before
@@ -2834,6 +2898,13 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// submit, so a recalled placeholder could never be re-expanded and would be
 	// sent literally.
 	m.recordHistory(prompt)
+	draft := &submittedDraft{
+		raw:        m.input.Value(),
+		prompt:     prompt,
+		pastes:     cloneDraftMap(m.pastes),
+		images:     cloneDraftMap(m.images),
+		blockIndex: len(m.transcript.blocks),
+	}
 	// The placeholders have been expanded into the prompt, so the stored paste
 	// bodies and image paths are consumed; drop them (the id counters keep climbing).
 	m.pastes = make(map[int]string)
@@ -2846,7 +2917,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	m.menu.close()
 	m.fileMenu.close()
 	m.relayout()
-	return m.startPrompt(prompt)
+	return m.startPromptWithDraft(prompt, nil, draft)
 }
 
 // submitSlash resolves a "/name ..." line against the shared registry (same as
@@ -4178,6 +4249,8 @@ func (m *Model) beginRun(ch chan tea.Msg) {
 	m.runCh = ch
 	m.running = true
 	m.runHadWork = false
+	m.runResponded = false
+	m.quickCancelDraft = nil
 	m.runUsage = runTokenUsage{}
 	m.runGeneration = 0
 	m.quitArmedAt = time.Time{}
@@ -4209,6 +4282,12 @@ func (m Model) startPrompt(prompt string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) startPromptWithSkill(prompt string, skill *agentcore.SkillInvocation) (tea.Model, tea.Cmd) {
+	return m.startPromptWithDraft(prompt, skill, nil)
+}
+
+// startPromptWithDraft is startPromptWithSkill with an optional composer draft
+// to restore if the launch is interrupted before visible assistant body text.
+func (m Model) startPromptWithDraft(prompt string, skill *agentcore.SkillInvocation, draft *submittedDraft) (tea.Model, tea.Cmd) {
 	if prompt != browserContinuePrompt {
 		m.browserUI.waitSession, m.browserUI.ready = "", false
 	}
@@ -4224,9 +4303,36 @@ func (m Model) startPromptWithSkill(prompt string, skill *agentcore.SkillInvocat
 	m.cancelPendingComputerForRun()
 	ch, cmd := m.startRunFn(prompt, skill)
 	m.beginRun(ch)
+	m.quickCancelDraft = draft
 	m.spinner.begin(time.Now(), m.thinkingLabel())
 	m.relayout()
 	return m, tea.Batch(cmd, m.tickSpinner())
+}
+
+func cloneDraftMap(src map[int]string) map[int]string {
+	dst := make(map[int]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// restoreSubmittedDraft puts a prompt interrupted before any visible assistant
+// body text back into the composer so it can be edited and resubmitted instead
+// of retyped. It never overwrites text the user typed while the run was
+// unwinding.
+func (m *Model) restoreSubmittedDraft(d *submittedDraft) {
+	if d == nil || m.quitting || m.input.Value() != "" {
+		return
+	}
+	m.pastes = cloneDraftMap(d.pastes)
+	m.images = cloneDraftMap(d.images)
+	m.pastePreview = nil
+	m.pasteEdit = nil
+	m.input.SetValue(d.raw)
+	m.histIdx = len(m.history)
+	m.histDraft = ""
+	m.relayout()
 }
 
 // startQueuedSteer starts the oldest message typed while an operation was in

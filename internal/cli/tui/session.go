@@ -97,6 +97,13 @@ type runSession struct {
 	// current run advances them, so run end can commit this turn's rewind point.
 	preTurnLeaf  string
 	preTurnLabel string
+	// preTurnPersisted / preTurnMessages snapshot the persistence cursor and
+	// full live context before startRun appends its user prompt. A run
+	// interrupted before any visible assistant body text uses them to roll the
+	// turn back completely (see rollbackPreTurn), including any tool-call or
+	// compaction entries the run may have produced meanwhile.
+	preTurnPersisted int
+	preTurnMessages  agentcore.MessageList
 
 	// cwd is the directory golder was launched in, captured once at session
 	// assembly. It is the trust key and the /status environment display.
@@ -882,6 +889,12 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 	// Save the restore point's cursor before the prompt advances it.
 	s.preTurnLeaf = s.curLeaf
 	s.preTurnLabel = prompt
+	s.preTurnPersisted = s.persisted
+	// Full slice expression (cap == len): future appends cannot write into the
+	// snapshot, while the snapshot itself stays O(1) on the normal submit path.
+	// Runtime only appends, replaces the slice, or writes the newly appended
+	// tail; it does not mutate earlier elements in place.
+	s.preTurnMessages = s.agentCtx.Messages[:len(s.agentCtx.Messages):len(s.agentCtx.Messages)]
 	input := agentcore.NewUserInput(content)
 	input.Skill = skill
 	if skill != nil {
@@ -1084,6 +1097,87 @@ func (s *runSession) persistWithHeader(header session.SessionHeader) error {
 		s.persisted = len(s.agentCtx.Messages)
 	}
 	return err
+}
+
+// rollbackPreTurn undoes a turn that was interrupted before any visible
+// assistant body text: it restores the live context and persistence cursor to
+// their pre-turn snapshots and removes the prompt (and any tool-call, aborted
+// assistant, or compaction entries) already appended to the session tree. This
+// matches Claude Code's behavior for a prompt cancelled before any response: the
+// turn is withdrawn from the conversation and its text goes back to the
+// composer instead of lingering in the next model request.
+//
+// The caller must invoke this only after runEndMsg, when the run goroutine has
+// finished writing. The returned error is non-fatal for the UI: the in-memory
+// rollback still happens so a failed cleanup cannot leak the cancelled prompt
+// into the next turn.
+func (s *runSession) rollbackPreTurn() error {
+	if s == nil || s.agentCtx == nil {
+		return nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.agentCtx.Messages = s.preTurnMessages
+	s.preTurnMessages = nil
+	var err error
+	if s.store != nil && s.header.ID != "" && s.curLeaf != s.preTurnLeaf {
+		err = s.removePersistedTurnLocked()
+	}
+	s.curLeaf = s.preTurnLeaf
+	s.persisted = s.preTurnPersisted
+	s.preTurnLabel = ""
+	return err
+}
+
+// clearPreTurnSnapshot releases the O(1) pre-turn slice reference after the
+// run settles, so a compacted or replaced conversation cannot keep the old
+// backing array alive.
+func (s *runSession) clearPreTurnSnapshot() {
+	if s != nil {
+		s.preTurnMessages = nil
+	}
+}
+
+// removePersistedTurnLocked drops the entries this turn appended after the
+// pre-turn leaf, preserving every other branch in the session tree. The caller
+// holds persistMu and has already finished the run.
+func (s *runSession) removePersistedTurnLocked() error {
+	header, entries, err := s.store.LoadEntriesStreaming(s.header.ID)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]int, len(entries))
+	for i := range entries {
+		byID[entries[i].ID] = i
+	}
+	drop := make(map[string]bool)
+	cur := s.curLeaf
+	for cur != "" && cur != s.preTurnLeaf {
+		i, ok := byID[cur]
+		if !ok {
+			return fmt.Errorf("session: persisted turn leaf %s is missing from the session tree", cur)
+		}
+		drop[cur] = true
+		cur = entries[i].ParentID
+	}
+	if cur != s.preTurnLeaf {
+		return fmt.Errorf("session: persisted turn branch does not descend from the pre-turn leaf")
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	kept := make([]session.Entry, 0, len(entries)-len(drop))
+	for _, e := range entries {
+		if !drop[e.ID] {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == 0 {
+		// The canceled turn created the session file. Delete it so an empty
+		// session does not appear in the resume list.
+		return s.store.Delete(header.ID)
+	}
+	return s.store.SaveEntries(header, kept)
 }
 
 // updateTurnFooter rewrites the last persisted assistant entry with the

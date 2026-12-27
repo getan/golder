@@ -582,9 +582,19 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 		preTurnLeaf := deps.curLeaf
 		// The multiplexer sees the same turn boundary the transcript does.
 		deps.hostTurnStart(prompt)
-		streamRun(runCtx, out, &deps, prompt)
+		quickCanceled := streamRun(runCtx, out, &deps, prompt)
 		cancel()
 		setCancel(nil)
+		if quickCanceled {
+			// The run was interrupted before any visible assistant body text:
+			// its prompt has been withdrawn from the context, so do not persist
+			// the turn or commit a rewind point. On a local terminal, put the
+			// original line back into the editor for editing/resubmission.
+			if !fromRemote && editor.terminal != nil {
+				editor.prefill = line
+			}
+			continue
+		}
 
 		// Persist the turn as a branch descending from the active leaf, so a
 		// prior /tree leaf-switch produces a real sibling branch on disk rather
@@ -601,7 +611,12 @@ func runREPL(in io.Reader, out io.Writer, deps replDeps) error {
 // prints the streamed assistant text and tool activity to out. It blocks until
 // the run ends. The context grows in place so the next prompt continues the
 // conversation.
-func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string) {
+//
+// It returns true when the user interrupted the run before any visible
+// assistant body text was shown (and the prompt was therefore withdrawn from
+// the context). The caller must then skip persisting this turn and recording a
+// rewind point.
+func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string) bool {
 	submitted := time.Now()
 	// Route permission-gate decisions (approval, sandbox routing, denial) to
 	// this turn's output. The gate publishes on the run goroutine; the prompt
@@ -629,7 +644,7 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 	content, err := ui.BuildUserContent(prompt)
 	if err != nil {
 		fmt.Fprintf(out, "golder: %v\n", err)
-		return
+		return false
 	}
 	// UserPromptSubmit runs before the prompt is committed to the shared context,
 	// so a block aborts the turn without leaving a dangling user message; any
@@ -638,10 +653,17 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 		pc := runtime.RunConfig{Reminders: deps.reminders}
 		if block, reason := run.DispatchUserPromptSubmit(ctx, deps.dispatcher, &pc, deps.hookDeps, prompt); block {
 			fmt.Fprintf(out, "golder: prompt blocked by hook: %s\n", reason)
-			return
+			return false
 		}
 		deps.reminders = pc.Reminders
 	}
+	// O(1) pre-turn snapshot: future appends cannot write into the view because
+	// the capacity is capped at the current length, and the runtime never
+	// mutates earlier elements in place.
+	preTurnMessages := deps.agentCtx.Messages[:len(deps.agentCtx.Messages):len(deps.agentCtx.Messages)]
+	preTurnLeaf := deps.curLeaf
+	preTurnPersisted := deps.persisted
+	responded := false
 	deps.agentCtx.Messages = append(deps.agentCtx.Messages, agentcore.NewUserInput(content))
 	cfg := runtime.RunConfig{
 		LoopConfig: runtime.LoopConfig{
@@ -739,6 +761,11 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 			// changed size mid-run is exactly the kind of thing a user should not
 			// have to scroll back to find.
 			switch e := ev.(type) {
+			case agentcore.MessageUpdateEvent:
+				if am, ok := e.Message.(agentcore.AssistantMessage); ok &&
+					strings.TrimSpace(agentcore.ContentToText(am.Content)) != "" {
+					responded = true
+				}
 			case agentcore.CompactionStartEvent:
 				fmt.Fprintln(out, ui.Colorize(ui.Enabled(), ui.Dim, "Compacting conversation…"))
 			case agentcore.CompactionEvent:
@@ -753,9 +780,15 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 			}
 		},
 		OnText: func(delta string) {
+			if strings.TrimSpace(delta) != "" {
+				responded = true
+			}
 			reply.WriteString(delta)
 		},
 		OnTurnEnd: func(msg agentcore.AssistantMessage, results []agentcore.ToolResultMessage) {
+			if strings.TrimSpace(agentcore.ContentToText(msg.Content)) != "" {
+				responded = true
+			}
 			flushReply()
 			for _, c := range msg.ToolCalls() {
 				fmt.Fprintf(out, "  %s %s\n", ui.Colorize(ui.Enabled(), ui.Green, "→ tool:"), ui.ToolCallLabel(c))
@@ -832,6 +865,17 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 	case err != nil:
 		fmt.Fprintf(out, "error: %v\n", err)
 	}
+	if ctx.Err() != nil && !responded {
+		// Claude Code-style pre-response rollback: no visible assistant body
+		// text reached the person, so restore the pre-turn context (dropping the
+		// prompt plus any thinking, tool-call, or compaction entries) and the
+		// persistence cursor.
+		deps.agentCtx.Messages = preTurnMessages
+		deps.curLeaf = preTurnLeaf
+		deps.persisted = preTurnPersisted
+		return true
+	}
+	return false
 }
 
 // runForkClone handles the /fork and /clone commands (US-006, #122), which

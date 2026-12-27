@@ -80,6 +80,7 @@ func TestEnterDoesNotWaitForPromptSave(t *testing.T) {
 				}}},
 			}
 			m := resumedFixture(t, 1)
+			m.session = s
 			m.startRunFn = s.startRun
 			m.interruptFn = s.interrupt
 			m.input.SetValue(prompt)
@@ -135,9 +136,19 @@ func TestEnterDoesNotWaitForPromptSave(t *testing.T) {
 			if tc.interrupt && !errors.Is(end.err, context.Canceled) {
 				t.Fatalf("run error = %v, want cancellation", end.err)
 			}
+			m = apply(t, m, end)
 			_, entries, err := store.LoadEntries(id)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.interrupt {
+				if len(entries) != len(before) {
+					t.Fatalf("saved entries after pre-response interrupt = %d, want %d", len(entries), len(before))
+				}
+				if got := m.input.Value(); got != prompt {
+					t.Errorf("composer after interrupt = %q, want restored prompt", got)
+				}
+				return
 			}
 			if len(entries) != len(before)+1 {
 				t.Fatalf("saved entries = %d, want %d", len(entries), len(before)+1)
