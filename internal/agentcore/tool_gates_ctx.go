@@ -28,6 +28,8 @@ type ToolGateChain struct {
 	BeforeToolCall BeforeToolCallFunc
 	// AfterToolCall is the PostToolUse seam. Nil is a no-op.
 	AfterToolCall AfterToolCallFunc
+	// ContainedReReview performs one host-side review after a contained failure.
+	ContainedReReview ContainedReReviewFunc
 	// Snapshot, when set, reports the session authorizations a derived run must
 	// be seeded with when it runs where these seams cannot reach — the process
 	// boundary. Nil means nothing to carry.

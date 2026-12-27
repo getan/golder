@@ -147,6 +147,18 @@ type BeforeToolCallDecision struct {
 // sandbox checks, FR-4/FR-26). Returning nil allows the call. Optional.
 type BeforeToolCallFunc func(ctx context.Context, call AgentToolCall) *BeforeToolCallDecision
 
+// ContainedReReview is a host-produced second review after an actual contained
+// outcome. Retry is an exact one-call decision only when the original command
+// is known not to have started; a note alone never grants a capability.
+type ContainedReReview struct {
+	Note  string
+	Retry *BeforeToolCallDecision
+}
+
+// ContainedReReviewFunc is host wiring, not a tool argument. guarded reports
+// whether the original call used a resource reservation whose cleanup matters.
+type ContainedReReviewFunc func(ctx context.Context, call AgentToolCall, result AgentToolResult, isError, guarded bool) *ContainedReReview
+
 // AfterToolCallFunc runs after execution and may override the result
 // field-by-field via AfterToolCallResult (FR-5, no deep merge). Optional.
 type AfterToolCallFunc func(ctx context.Context, call AgentToolCall, result AgentToolResult, isError bool) *AfterToolCallResult

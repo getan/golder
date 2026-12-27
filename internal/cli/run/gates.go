@@ -171,10 +171,16 @@ func (g *Gates) InstallWith(cfg *runtime.RunConfig, seam agentcore.BeforeToolCal
 	// The hook rewrites the input before validation and the gates. The gates
 	// then authorize exactly the input that will be executed, just once.
 	InstallSeams(cfg, d, deps)
+	tec.ContainedReReview = func(ctx context.Context, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError, guarded bool) *agentcore.ContainedReReview {
+		return judge.ReviewContainedOutcome(ctx, g.consentOpts(), seam, call, result, isError, guarded)
+	}
 	child := &agentcore.ToolGateChain{
 		PrepareArguments: tec.PrepareArguments,
 		BeforeToolCall:   g.chain(),
 		Snapshot:         g.Authorization,
+	}
+	child.ContainedReReview = func(ctx context.Context, call agentcore.AgentToolCall, result agentcore.AgentToolResult, isError, guarded bool) *agentcore.ContainedReReview {
+		return judge.ReviewContainedOutcome(ctx, g.consentOpts(), child.BeforeToolCall, call, result, isError, guarded)
 	}
 	if d != nil {
 		// A derived run inherits the tool-use hooks too: a PreToolUse hook that

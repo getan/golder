@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/execobserve"
 	"github.com/getan/golder/internal/execsess"
 	"github.com/getan/golder/internal/judge"
 )
@@ -259,7 +260,10 @@ func (t *WriteStdinTool) Execute(ctx context.Context, id string, args json.RawMe
 		} else {
 			denied := snap.Sandbox.Envelope == "sandbox" && snap.ExitCode != 0 && looksSandboxDenied(sess.RetainedOutput())
 			details["sandboxDenied"] = denied
+			observation := executionObservation(snap, sess.RetainedOutput())
+			details[execobserve.DetailKey] = observation
 			text += backgroundSandboxFailureHint(snap, denied)
+			text += successfulPermissionObservationNote(observation)
 		}
 	}
 	return agentcore.AgentToolResult{

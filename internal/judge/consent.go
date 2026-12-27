@@ -314,6 +314,12 @@ func ConsentGate(opts ConsentOpts) agentcore.BeforeToolCallFunc {
 					if dec := repeatedEscalationDecision(ctx, opts, call, state, lang, notify); dec != nil {
 						return dec
 					}
+				case state.PostState == "pending" && !isPostReview(ctx):
+					return blockCall(call, Verdict{Level: Deny, Source: "execution-history"}, "the bounded post-failure review is still in progress; this call was not run")
+				case state.PostState == "inspect_effects":
+					return blockCall(call, Verdict{Level: Deny, Source: "execution-history"}, "the automatic review did not execute or authorize a replay; inspect the prior command's effects and obtain an explicit new decision before repeating it")
+				case state.PostState == "unavailable":
+					return blockCall(call, Verdict{Level: Deny, Source: "execution-history"}, "the bounded post-failure review was unavailable; no retry was authorized or run")
 				case state.Denials >= escalationDenyLimit:
 					return blockedRepeatedEscalation(ctx, opts, call, state, lang, notify)
 				}

@@ -35,10 +35,11 @@ const toolResultMaxBytes = 100_000
 // ToolExecutorConfig holds the registry and the optional per-phase hooks. Every
 // hook is optional (nil = default behavior).
 type ToolExecutorConfig struct {
-	Registry         *ToolRegistry
-	PrepareArguments agentcore.PrepareArgumentsFunc
-	BeforeToolCall   agentcore.BeforeToolCallFunc
-	AfterToolCall    agentcore.AfterToolCallFunc
+	Registry          *ToolRegistry
+	PrepareArguments  agentcore.PrepareArgumentsFunc
+	BeforeToolCall    agentcore.BeforeToolCallFunc
+	AfterToolCall     agentcore.AfterToolCallFunc
+	ContainedReReview agentcore.ContainedReReviewFunc
 	// SkillReadName labels read results from the session's Skill catalog. It
 	// does not participate in tool selection, validation, or authorization.
 	SkillReadName func(json.RawMessage) string
@@ -168,6 +169,7 @@ func executeToolCall(ctx context.Context, cfg ToolExecutorConfig, call agentcore
 		result = r.ToolResult(call.Name, result)
 		isError = isError || result.IsError
 	}
+	result, isError = reviewContainedResult(ctx, execCtx, cfg, tool, call, execArgs, result, isError, emit)
 	if note := repairNoteFrom(execCtx); note != "" {
 		result.Content = append(result.Content, agentcore.NewTextContent("\n\nnote: "+note))
 	}

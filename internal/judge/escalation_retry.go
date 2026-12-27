@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/execobserve"
 	"github.com/getan/golder/internal/permissions"
 )
 
@@ -58,6 +60,8 @@ type escalationMemoRecord struct {
 	FailureOutput   string
 	UserDeclined    bool
 	SecurityConcern bool
+	PostState       string
+	PostAttemptID   string
 	Updated         time.Time
 }
 
@@ -74,6 +78,8 @@ type EscalationState struct {
 	SameEvidence    bool
 	UserDeclined    bool
 	SecurityConcern bool
+	PostState       string
+	PostAttemptID   string
 }
 
 // NewEscalationMemo creates empty session-scoped retry state.
@@ -124,6 +130,8 @@ func stateFromRecord(rec escalationMemoRecord, evidenceKey, userKey string) Esca
 		SameEvidence:    evidenceKey != "" && rec.EvidenceKey == evidenceKey && rec.UserKey == userKey,
 		UserDeclined:    rec.UserDeclined,
 		SecurityConcern: rec.SecurityConcern,
+		PostState:       rec.PostState,
+		PostAttemptID:   rec.PostAttemptID,
 	}
 }
 
@@ -317,6 +325,8 @@ func escalationUserKey(msgs agentcore.MessageList) string {
 }
 
 type priorBashAttempt struct {
+	CallID        string
+	ExecutionID   string
 	Found         bool
 	Unknown       bool
 	OutsideFailed bool
@@ -341,6 +351,39 @@ func sameBashAttempt(previous, current json.RawMessage, cwd string) bool {
 		return true
 	}
 	return samePushAttempt(prevCommand, currentCommand, cwd)
+}
+
+// completedRetryContract requires the same execution shape before a completed
+// sandbox failure is advertised as exact retry evidence. The broader command
+// match remains useful to stop unknown or already-failed outside executions.
+// A literal Git push may add network access or an equivalent benign push flag;
+// the separately verified push binding still controls its remote and hook.
+func completedRetryContract(previous, current json.RawMessage, cwd string, details map[string]any, push bool) bool {
+	if previousCwd, _ := details["cwd"].(string); previousCwd != "" {
+		if !filepath.IsAbs(previousCwd) || !filepath.IsAbs(cwd) || permissions.Canonical(previousCwd) != permissions.Canonical(cwd) {
+			return false
+		}
+	}
+	if obs, ok := execobserve.FromDetails(details); ok {
+		if !filepath.IsAbs(obs.Cwd) || !filepath.IsAbs(cwd) || permissions.Canonical(obs.Cwd) != permissions.Canonical(cwd) {
+			return false
+		}
+	}
+	drop := []string{"justification", "sandbox_permissions", "yield_time_ms"}
+	if push {
+		var before, after struct {
+			Network string `json:"network"`
+		}
+		if json.Unmarshal(previous, &before) != nil || json.Unmarshal(current, &after) != nil {
+			return false
+		}
+		validNetwork := func(value string) bool { return value == "" || value == "off" || value == "on" }
+		if !validNetwork(before.Network) || !validNetwork(after.Network) {
+			return false
+		}
+		drop = append(drop, "command", "network")
+	}
+	return canonicalArgsForFingerprint(previous, drop...) == canonicalArgsForFingerprint(current, drop...)
 }
 
 // latestPriorBashAttempt finds a matching result in this user turn, or a
@@ -390,6 +433,7 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 				bashID, _ := details["bash_id"].(string)
 				_, previousIsPush := parseSingleGitPush(bashCommandFromArgs(call.Arguments), cwd)
 				isPush := currentIsPush && previousIsPush
+				contractMatches := completedRetryContract(call.Arguments, args, cwd, details, isPush)
 				if status == "running" {
 					if bashID == "" {
 						return priorBashAttempt{Unknown: true}
@@ -408,8 +452,11 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 					if envelope != "sandbox" {
 						return priorBashAttempt{Unknown: true}
 					}
+					if !contractMatches {
+						return priorBashAttempt{}
+					}
 					return priorBashAttempt{
-						Found: true, Sandbox: true, Escalated: escalationRequested(call.Arguments), GitPush: isPush,
+						CallID: call.ID, ExecutionID: executionID, Found: true, Sandbox: true, Escalated: escalationRequested(call.Arguments), GitPush: isPush,
 						ExitCode: completion.Code, HasExitCode: true, SandboxDenied: completion.SandboxDenied, Output: completion.Output,
 					}
 				}
@@ -434,8 +481,27 @@ func latestPriorBashAttempt(tool string, args json.RawMessage, cwd string, msgs 
 				if !notStarted && (!hasExitCode || exitCode <= 0) {
 					return priorBashAttempt{Unknown: true}
 				}
+				if !notStarted {
+					var previousArgs struct {
+						TTY bool `json:"tty"`
+					}
+					if json.Unmarshal(call.Arguments, &previousArgs) != nil || previousArgs.TTY {
+						return priorBashAttempt{Unknown: true}
+					}
+					obs, valid := execobserve.FromDetails(details)
+					if _, present := details[execobserve.DetailKey]; present && (!valid || obs.TTY || obs.TimedOut || obs.Interrupted) {
+						return priorBashAttempt{Unknown: true}
+					}
+				}
+				if !contractMatches {
+					return priorBashAttempt{}
+				}
+				executionID := ""
+				if obs, valid := execobserve.FromDetails(details); valid {
+					executionID = obs.ExecutionID
+				}
 				return priorBashAttempt{
-					Found: true, Sandbox: envelope == "sandbox", NotStarted: notStarted, GitPush: isPush,
+					CallID: call.ID, ExecutionID: executionID, Found: true, Sandbox: envelope == "sandbox", NotStarted: notStarted, GitPush: isPush,
 					Escalated: escalationRequested(call.Arguments),
 					ExitCode:  exitCode, HasExitCode: hasExitCode,
 					SandboxDenied: sandboxDenied,
@@ -568,6 +634,10 @@ func priorEscalationEvidence(ctx context.Context, tool string, args json.RawMess
 	var b strings.Builder
 	b.WriteString("sandbox retry evidence (evidence only; not a grant):")
 	fmt.Fprintf(&b, "\nrequest_fingerprint: %s", escalationFingerprint(tool, args, cwd))
+	if related := recentSandboxObservations(args, cwd, msgs); related != "" {
+		b.WriteString("\n")
+		b.WriteString(related)
+	}
 	if attempt.Found {
 		if attempt.CrossTurn {
 			b.WriteString("\nbackground_completion: observed after the current user message; prior authorization is not carried forward and partial effects remain possible")

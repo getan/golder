@@ -376,6 +376,9 @@ func (t *SubAgentTool) executeGoroutine(ctx context.Context, id, prompt, descrip
 		if chain.AfterToolCall != nil {
 			tec.AfterToolCall = chain.AfterToolCall
 		}
+		if chain.ContainedReReview != nil {
+			tec.ContainedReReview = chain.ContainedReReview
+		}
 		tec.GateChain = chain
 		if fn := agentcore.ElicitationFromContext(ctx); fn != nil {
 			tec.Elicitation = fn

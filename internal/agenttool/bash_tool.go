@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/execobserve"
 	"github.com/getan/golder/internal/execsess"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
@@ -881,12 +882,12 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 	if snap.TimedOut {
 		return agentcore.AgentToolResult{
 				Content: agentcore.ContentList{agentcore.NewTextContent(out + note)},
-				Details: map[string]any{"envelope": envelopeDetail(sandboxed), "shell": shell.path, "cwd": t.Dir},
+				Details: map[string]any{"envelope": envelopeDetail(sandboxed), "shell": shell.path, "cwd": t.Dir, execobserve.DetailKey: executionObservation(snap, sess.RetainedOutput())},
 			},
 			fmt.Errorf("bash: command timed out after %s\n%s\n%s", snap.Timeout, out, shellTraceLine(shell, argv, t.Dir, -1))
 	}
 	if snap.ExitCode != 0 {
-		details := map[string]any{"exitCode": snap.ExitCode, "shell": shell.path, "cwd": t.Dir}
+		details := map[string]any{"exitCode": snap.ExitCode, "shell": shell.path, "cwd": t.Dir, execobserve.DetailKey: executionObservation(snap, sess.RetainedOutput())}
 		details["envelope"] = envelopeDetail(sandboxed)
 		if snap.Guarded {
 			details["resource_guarded"] = true
@@ -913,12 +914,13 @@ func (t *BashTool) Execute(ctx context.Context, id string, args json.RawMessage,
 			},
 			fmt.Errorf("bash: command %s\n%s%s\n%s", description, out, hint, shellTraceLine(shell, argv, t.Dir, snap.ExitCode))
 	}
-	details := map[string]any{"exitCode": 0, "envelope": envelopeDetail(sandboxed), "shell": shell.path}
+	observation := executionObservation(snap, sess.RetainedOutput())
+	details := map[string]any{"exitCode": 0, "envelope": envelopeDetail(sandboxed), "shell": shell.path, execobserve.DetailKey: observation}
 	if snap.Guarded {
 		details["resource_guarded"] = true
 	}
 	return agentcore.AgentToolResult{
-		Content: agentcore.ContentList{agentcore.NewTextContent(out + note)},
+		Content: agentcore.ContentList{agentcore.NewTextContent(out + note + successfulPermissionObservationNote(observation))},
 		Details: details,
 	}, nil
 }
