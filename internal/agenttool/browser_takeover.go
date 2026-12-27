@@ -146,6 +146,7 @@ func pauseBrowserForTakeoverOn(ctx context.Context, c *browserctl.Client, browse
 
 type browserTakeoverStatusValue struct {
 	Busy            bool   `json:"busy"`
+	Action          string `json:"action"`
 	ReadOnly        bool   `json:"readOnly"`
 	Paused          bool   `json:"paused"`
 	PauseGeneration uint64 `json:"pauseGeneration"`

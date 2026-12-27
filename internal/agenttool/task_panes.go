@@ -2,6 +2,7 @@ package agenttool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -183,6 +184,54 @@ func (g *ControlGuard) releaseExitedBrowserPane(ctx context.Context, c paneClose
 // ErrTaskBrowserPaused means cleanup deliberately left the view to the person.
 var ErrTaskBrowserPaused = errors.New("browser is paused; left open for the operator")
 
+// browserCloseStatus requires explicit busy and pause fields: a partial or
+// unknown response is not evidence that closing the browser is safe.
+func browserCloseStatus(ctx context.Context, c *browserctl.Client, browserID string) (browserTakeoverStatusValue, error) {
+	raw, _, err := c.Action(ctx, "interaction.status", map[string]any{}, browserctl.Target{BrowserID: browserID}, 2*time.Second)
+	if err != nil {
+		return browserTakeoverStatusValue{}, fmt.Errorf("read browser interaction state; no close sent: %w", err)
+	}
+	var state struct {
+		Busy   *bool  `json:"busy"`
+		Paused *bool  `json:"paused"`
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil || state.Busy == nil || state.Paused == nil {
+		return browserTakeoverStatusValue{}, errors.New("browser interaction state is incomplete or invalid; no close sent")
+	}
+	return browserTakeoverStatusValue{Busy: *state.Busy, Paused: *state.Paused, Action: state.Action}, nil
+}
+
+// waitForBrowserIdle only polls the read-only interaction status. It never
+// sends a close while an action is active or after an uncertain status error.
+func waitForBrowserIdle(ctx context.Context, status func(context.Context) (browserTakeoverStatusValue, error)) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state, err := status(ctx)
+		if err != nil {
+			return err
+		}
+		if state.Paused {
+			return ErrTaskBrowserPaused
+		}
+		if !state.Busy {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			if state.Action != "" {
+				return fmt.Errorf("browser still busy (action %q); no close sent: %w", state.Action, ctx.Err())
+			}
+			return fmt.Errorf("browser still busy; no close sent: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 // closeManagedPane uses in-process launch records, never a matching pane name
 // or checkout metadata. In particular a worker cannot quit an adopted browser
 // or a browser that is waiting for the operator.
@@ -203,6 +252,11 @@ func (g *ControlGuard) closeManagedPane(ctx context.Context, c paneCloseClient, 
 	if _, taken := g.browserTakeoverForWindow(win.WindowID); taken {
 		return nil, errors.New("browser is under operator control")
 	}
+	if timeout <= 0 || timeout > tuiosMaxTimeout {
+		timeout = browserCloseTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	bid, ownedBrowser, ok := g.browserRecordForWindow(win.WindowID)
 	if !ok {
 		return nil, errors.New("browser launch has no verified endpoint; inspect the pane manually")
@@ -212,15 +266,13 @@ func (g *ControlGuard) closeManagedPane(ctx context.Context, c paneCloseClient, 
 		return nil, err
 	}
 	defer stateClient.CloseIdleConnections()
-	state, err := browserTakeoverStatus(ctx, stateClient, bid)
-	if err != nil {
+	if err := waitForBrowserIdle(ctx, func(ctx context.Context) (browserTakeoverStatusValue, error) {
+		if _, taken := g.browserTakeoverForWindow(win.WindowID); taken {
+			return browserTakeoverStatusValue{}, errors.New("browser is under operator control")
+		}
+		return browserCloseStatus(ctx, stateClient, bid)
+	}); err != nil {
 		return nil, err
-	}
-	if state.Paused {
-		return nil, ErrTaskBrowserPaused
-	}
-	if state.Busy {
-		return nil, errors.New("browser is busy; left open for the operator")
 	}
 	// Match the launch record to the guard before sending quit. The record
 	// keeps the exact executable and view identity used by ordinary close.

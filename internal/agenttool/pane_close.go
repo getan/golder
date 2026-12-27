@@ -53,6 +53,25 @@ func paneCloseTimeout(ms int) time.Duration {
 	return tuiosTimeout(ms)
 }
 
+// waitForSharedPaneStop retries only an explicit busy response, which means
+// the hub did not dispatch a stop. In particular, transport errors and unknown
+// outcomes must be returned immediately and must never be replayed.
+func waitForSharedPaneStop(ctx context.Context, request func(context.Context) (string, error)) (string, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		state, err := request(ctx)
+		if err != nil || state != "busy" {
+			return state, err
+		}
+		select {
+		case <-ctx.Done():
+			return "busy", nil
+		case <-ticker.C:
+		}
+	}
+}
+
 // browserPane is what golder knows about a pane it started as a browser. The
 // zero value means "golder did not start this pane", which limits close to
 // closing a plain pane.
@@ -203,7 +222,9 @@ func closePane(ctx context.Context, c paneCloseClient, win tuiosctl.Window, pane
 		}()
 		<-started
 		pendingWait = wait
-		state, err := browserhost.RequestSharedPaneStop(grace, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+		state, err := waitForSharedPaneStop(grace, func(ctx context.Context) (string, error) {
+			return browserhost.RequestSharedPaneStop(ctx, opts, identity.ViewID, identity.BrowserID, identity.HubEpoch, identity.LeaseID)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("browser pane stop outcome is unknown; inspect before retrying: %w", err)
 		}

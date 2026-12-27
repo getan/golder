@@ -114,6 +114,43 @@ func TestTaskCleanupQuitsOnlyUnpausedBrowser(t *testing.T) {
 	}
 }
 
+func TestManagedBrowserCloseWaitsForBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []browserTakeoverStatusValue
+		timeout  time.Duration
+		wantErr  string
+		wantQuit int
+	}{
+		{"recovers", []browserTakeoverStatusValue{{Busy: true, Action: "navigate"}, {}}, time.Second, "", 1},
+		{"stays busy", []browserTakeoverStatusValue{{Busy: true, Action: "navigate"}}, 30 * time.Millisecond, `action "navigate"`, 0},
+		{"becomes paused", []browserTakeoverStatusValue{{Busy: true, Action: "navigate"}, {Paused: true}}, time.Second, "browser is paused", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := shortRoot(t)
+			const browserID = "task-browser"
+			win := tuiosctl.Window{WindowID: "task-pane", ForegroundCmd: "golder"}
+			ctl := newControlFake(t, filepath.Join(root, "browser.sock"), browserID, "quit")
+			ctl.setStatuses(tc.statuses...)
+			managedPane(t, root, win.WindowID, ctl.path, browserID, true)
+			g := NewControlGuard(root)
+			g.panes[win.WindowID] = controlledPane{browser: true}
+			g.rememberBrowser(browserID, ctl.path, win.WindowID, "", "")
+			f := &taskPaneFixture{paneCloseFake: paneCloseFake{windows: []tuiosctl.Window{win}, result: tuiosctl.WaitResult{Matched: true}}}
+			_, err := g.closeManagedPane(t.Context(), f, win, false, tc.timeout)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("close error = %v, want %q", err, tc.wantErr)
+			}
+			if quits, _ := ctl.counts(); quits != tc.wantQuit {
+				t.Fatalf("quit calls = %d, want %d", quits, tc.wantQuit)
+			}
+			if tc.wantQuit == 0 && len(f.calls) != 0 {
+				t.Fatalf("unexpected pane action: %v", f.calls)
+			}
+		})
+	}
+}
+
 type managedTestRunner struct{ controlRunner }
 
 func (*managedTestRunner) SandboxArgv(string, string, string, string) ([]string, func(), error) {

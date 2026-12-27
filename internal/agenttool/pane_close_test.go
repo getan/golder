@@ -63,14 +63,16 @@ func (f *paneCloseFake) CloseWindow(_ context.Context, window string) error {
 type controlFake struct {
 	path string
 
-	mu       sync.Mutex
-	id       string
-	caps     []string
-	quits    int
-	infoHits int
-	failQuit bool
-	quitBody string // overrides the standard success envelope
-	paused   bool
+	mu         sync.Mutex
+	id         string
+	caps       []string
+	quits      int
+	infoHits   int
+	failQuit   bool
+	quitBody   string // overrides the standard success envelope
+	paused     bool
+	statuses   []browserTakeoverStatusValue
+	statusHits int
 }
 
 func newControlFake(t *testing.T, path, id string, caps ...string) *controlFake {
@@ -124,7 +126,14 @@ func (f *controlFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","id":null,"ok":true,"result":{"quitting":true}}`)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/actions":
-		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","ok":true,"result":{"paused":%t}}`, paused)
+		f.mu.Lock()
+		state := browserTakeoverStatusValue{Paused: paused}
+		if len(f.statuses) > 0 {
+			state = f.statuses[min(f.statusHits, len(f.statuses)-1)]
+		}
+		f.statusHits++
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "ok": true, "result": state})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","id":null,"ok":false,"error":{"code":"not_found","message":"no such endpoint"}}`)
@@ -134,6 +143,12 @@ func (f *controlFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *controlFake) setID(id string) {
 	f.mu.Lock()
 	f.id = id
+	f.mu.Unlock()
+}
+
+func (f *controlFake) setStatuses(statuses ...browserTakeoverStatusValue) {
+	f.mu.Lock()
+	f.statuses = statuses
 	f.mu.Unlock()
 }
 
