@@ -267,6 +267,7 @@ func TestAzureBaseURLEnvVars(t *testing.T) {
 
 func TestRegistryContainsAllExpectedProviders(t *testing.T) {
 	expected := []string{
+		GolderGatewayProvider,
 		"anthropic", "openai", "deepseek", "google",
 		"groq", "cerebras", "xai", "openrouter", "zai",
 		"typesafe",
