@@ -144,15 +144,14 @@ func TestRunEndShowsUsageSummaryAndReplay(t *testing.T) {
 	if replayed.role != roleMeta {
 		t.Fatalf("replayed footer role = %v, want roleMeta", replayed.role)
 	}
-	for _, want := range []string{"13s · ", "108.6 tps", "↑115k ↓172", "cache hit 84%", "≈$0.0098 at API rates"} {
-		if !strings.Contains(replayed.text, want) {
-			t.Fatalf("replayed footer = %q, missing %q", replayed.text, want)
-		}
+	wantText := "13s · 108.6 tps · ↑115k ↓172 · cache hit 84% · ≈$0.0098 at API rates"
+	if replayed.text != wantText {
+		t.Fatalf("replayed footer = %q, want %q", replayed.text, wantText)
 	}
 }
 
 func TestStampTurnStatsPreservesWorkedFooter(t *testing.T) {
-	completed := time.Date(2026, 12, 22, 12, 2, 0, 0, time.UTC)
+	completed := time.Date(2026, 12, 22, 12, 2, 0, 0, time.Local)
 	msgs := agentcore.MessageList{
 		agentcore.AssistantMessage{
 			RoleField: agentcore.RoleAssistant,
@@ -174,10 +173,33 @@ func TestStampTurnStatsPreservesWorkedFooter(t *testing.T) {
 		t.Fatalf("stamped message = %+v ok=%t, want worked footer fields and TurnStats", msg, ok)
 	}
 	footer := recordedTurnFooter(msg)
-	for _, want := range []string{"Worked for 2m 00s", "100.0 tps", "↑120k ↓150", "cache hit 83%", "≈$0.0100 at API rates"} {
-		if !strings.Contains(footer, want) {
-			t.Fatalf("recorded footer = %q, missing %q", footer, want)
-		}
+	want := "Worked for 2m 00s · 12:02 · 100.0 tps · ↑120k ↓150 · cache hit 83% · ≈$0.0100 at API rates"
+	if footer != want {
+		t.Fatalf("recorded footer = %q, want %q", footer, want)
+	}
+}
+
+func TestRecordedTurnFooterShortWorkedTurnDoesNotDuplicateStats(t *testing.T) {
+	completed := time.Date(2026, 12, 22, 12, 0, 20, 0, time.Local)
+	msg := agentcore.AssistantMessage{
+		TurnDurationMS:  (20 * time.Second).Milliseconds(),
+		TurnHadWork:     true,
+		TurnCompletedAt: completed.UnixMilli(),
+		TurnStats: &agentcore.TurnStats{
+			DurationMS:          20000,
+			GenerationMS:        1584,
+			InputTokens:         115000,
+			UncachedInputTokens: 18400,
+			OutputTokens:        172,
+			CacheReadTokens:     96600,
+			CacheReported:       true,
+			CostUSD:             0.0098,
+			CostKnown:           true,
+		},
+	}
+	want := "20s · 108.6 tps · ↑115k ↓172 · cache hit 84% · ≈$0.0098 at API rates"
+	if got := recordedTurnFooter(msg); got != want {
+		t.Fatalf("recorded footer = %q, want %q", got, want)
 	}
 }
 

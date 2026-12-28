@@ -1248,11 +1248,11 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 	// quadratic and froze resumed sessions for minutes.
 	t.beginBatch()
 	defer t.endBatch()
-	results := toolResultsByCallID(history)
+	results := toolResultsByAssistant(history)
 	// Session id → command, filled as the bash cards replay, so the write_stdin
 	// cards below them read as "waited for <command>" rather than a session id.
 	bashSessions := make(map[string]string)
-	for _, m := range history {
+	for i, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
 			if msg.Synthetic {
@@ -1279,7 +1279,7 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 			}
 			for _, c := range msg.ToolCalls() {
 				var res *agentcore.ToolResultMessage
-				if r, ok := results[c.ID]; ok {
+				if r, ok := results[i][c.ID]; ok {
 					res = &r
 				}
 				t.addToolCard(replayToolCard(c, res, bashSessions))
@@ -1291,13 +1291,26 @@ func seedTranscript(t *transcript, history []agentcore.Message) {
 	}
 }
 
-// toolResultsByCallID indexes a session's tool results by the call they answer,
-// so a replayed call can find its own result.
-func toolResultsByCallID(history []agentcore.Message) map[string]agentcore.ToolResultMessage {
-	results := make(map[string]agentcore.ToolResultMessage)
-	for _, m := range history {
-		if tr, ok := m.(agentcore.ToolResultMessage); ok && tr.ToolCallID != "" {
-			results[tr.ToolCallID] = tr
+// toolResultsByAssistant indexes tool results under the assistant message they
+// answer. Providers may reuse a call id across turns, so a global id map would
+// pair an earlier card with a later turn's result.
+func toolResultsByAssistant(history []agentcore.Message) map[int]map[string]agentcore.ToolResultMessage {
+	results := make(map[int]map[string]agentcore.ToolResultMessage)
+	assistant := -1
+	for i, m := range history {
+		switch msg := m.(type) {
+		case agentcore.AssistantMessage:
+			assistant = i
+		case agentcore.ToolResultMessage:
+			if assistant < 0 || msg.ToolCallID == "" {
+				continue
+			}
+			byID := results[assistant]
+			if byID == nil {
+				byID = make(map[string]agentcore.ToolResultMessage)
+				results[assistant] = byID
+			}
+			byID[msg.ToolCallID] = msg
 		}
 	}
 	return results

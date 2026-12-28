@@ -199,6 +199,40 @@ func TestSeedTranscriptReplaysToolCards(t *testing.T) {
 	}
 }
 
+func TestSeedTranscriptPairsReusedCallIDsByAssistantTurn(t *testing.T) {
+	history := agentcore.MessageList{
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("first")}},
+		agentcore.AssistantMessage{
+			RoleField: agentcore.RoleAssistant,
+			Content:   agentcore.ContentList{agentcore.NewToolCallContent("call_1", "bash", json.RawMessage(`{"command":"first"}`))},
+		},
+		agentcore.ToolResultMessage{
+			RoleField: agentcore.RoleToolResult, ToolCallID: "call_1", ToolName: "bash",
+			Content: agentcore.ContentList{agentcore.NewTextContent("first output")},
+		},
+		agentcore.UserMessage{RoleField: agentcore.RoleUser, Content: agentcore.ContentList{agentcore.NewTextContent("second")}},
+		agentcore.AssistantMessage{
+			RoleField: agentcore.RoleAssistant,
+			Content:   agentcore.ContentList{agentcore.NewToolCallContent("call_1", "bash", json.RawMessage(`{"command":"second"}`))},
+		},
+		agentcore.ToolResultMessage{
+			RoleField: agentcore.RoleToolResult, ToolCallID: "call_1", ToolName: "bash",
+			Content: agentcore.ContentList{agentcore.NewTextContent("second output")},
+		},
+	}
+	tr := newTranscript(DefaultTheme())
+	seedTranscript(&tr, history)
+	var outputs []string
+	for _, blk := range tr.blocks {
+		if blk.role == roleTool && blk.card != nil {
+			outputs = append(outputs, blk.card.rawResponse)
+		}
+	}
+	if len(outputs) != 2 || outputs[0] != "first output" || outputs[1] != "second output" {
+		t.Fatalf("replayed outputs = %q, want [first output, second output]", outputs)
+	}
+}
+
 // TestBuildConfigAssembly asserts the run-config assembly maps the live config
 // onto RunConfig without a live provider: the model/provider/thinking/window
 // fields flow through, compaction is enabled, and the tool registry is wired.

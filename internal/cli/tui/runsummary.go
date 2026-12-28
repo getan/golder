@@ -70,40 +70,11 @@ func trimZeroDecimal(s string) string {
 // Worked-for footer for long tool-using turns, extended with token/cache/cost
 // accounting, or a compact duration-led summary for shorter completed runs.
 func completedRunFooter(worked bool, started, completed time.Time, usage runTokenUsage, generation time.Duration, costUSD float64, costKnown bool) string {
-	workedLine := workedForText(worked, started, completed)
-	stats := runStatsText(usage, generation, costUSD, costKnown)
-	if workedLine != "" {
-		if stats != "" {
-			return workedLine + " · " + stats
-		}
-		return workedLine
-	}
-	if started.IsZero() {
-		return ""
-	}
-	elapsed := completed.Sub(started)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	if stats == "" {
-		return formatElapsed(elapsed)
-	}
-	return formatElapsed(elapsed) + " · " + stats
+	return runsummary.CompletedFooter(worked, started, completed, runsummary.Usage(usage), generation, costUSD, costKnown)
 }
 
 func newTurnStats(duration, generation time.Duration, usage runTokenUsage, costUSD float64, costKnown bool) *agentcore.TurnStats {
-	return &agentcore.TurnStats{
-		DurationMS:          duration.Milliseconds(),
-		GenerationMS:        generation.Milliseconds(),
-		InputTokens:         usage.InputTokens,
-		UncachedInputTokens: usage.UncachedInputTokens,
-		OutputTokens:        usage.OutputTokens,
-		CacheReadTokens:     usage.CacheReadTokens,
-		CacheWriteTokens:    usage.CacheWriteTokens,
-		CacheReported:       usage.CacheReported,
-		CostUSD:             costUSD,
-		CostKnown:           costKnown,
-	}
+	return runsummary.NewTurnStats(duration, generation, runsummary.Usage(usage), costUSD, costKnown)
 }
 
 func (m Model) runModelCost() (provider.ModelCost, bool) {
@@ -122,51 +93,12 @@ func (m Model) runModelCost() (provider.ModelCost, bool) {
 // stampTurnStats attaches the completed-run accounting to the last assistant
 // message so session replay can redraw the footer after resume.
 func stampTurnStats(msgs agentcore.MessageList, stats *agentcore.TurnStats) (agentcore.AssistantMessage, bool) {
-	if stats == nil {
-		return agentcore.AssistantMessage{}, false
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		msg, ok := msgs[i].(agentcore.AssistantMessage)
-		if !ok {
-			continue
-		}
-		msg.TurnStats = stats
-		msgs[i] = msg
-		return msg, true
-	}
-	return agentcore.AssistantMessage{}, false
+	return runsummary.StampTurnStats(msgs, stats)
 }
 
 // recordedTurnFooter restores the completed-run meta line from a persisted
 // assistant message. Older sessions only carry the Worked-for fields; newer
 // ones also carry TurnStats.
 func recordedTurnFooter(msg agentcore.AssistantMessage) string {
-	worked := recordedWorkedForText(msg)
-	stats := ""
-	var elapsed time.Duration
-	if ts := msg.TurnStats; ts != nil {
-		usage := runTokenUsage{
-			InputTokens:         ts.InputTokens,
-			UncachedInputTokens: ts.UncachedInputTokens,
-			OutputTokens:        ts.OutputTokens,
-			CacheReadTokens:     ts.CacheReadTokens,
-			CacheWriteTokens:    ts.CacheWriteTokens,
-			CacheReported:       ts.CacheReported,
-		}
-		stats = runStatsText(usage, time.Duration(ts.GenerationMS)*time.Millisecond, ts.CostUSD, ts.CostKnown)
-		elapsed = time.Duration(ts.DurationMS) * time.Millisecond
-	}
-	if worked != "" {
-		if stats != "" {
-			return worked + " · " + stats
-		}
-		return worked
-	}
-	if msg.TurnStats == nil || msg.TurnStats.DurationMS <= 0 {
-		return ""
-	}
-	if stats == "" {
-		return formatElapsed(elapsed)
-	}
-	return formatElapsed(elapsed) + " · " + stats
+	return runsummary.RecordedFooter(msg)
 }

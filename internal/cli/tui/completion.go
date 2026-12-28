@@ -22,12 +22,6 @@ func completionStamp(started, now time.Time) string {
 	return runsummary.CompletionStamp(started, now)
 }
 
-// recordedWorkedForText rebuilds the footer from a resumed assistant message.
-// Older sessions carry zero values and therefore stay footer-free.
-func recordedWorkedForText(msg agentcore.AssistantMessage) string {
-	return runsummary.RecordedFooter(msg)
-}
-
 // stampTurnFooter writes the footer metadata onto the last assistant message so
 // the session entry can carry it across resume. The caller has already checked
 // that the run did concrete work.

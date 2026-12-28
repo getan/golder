@@ -156,18 +156,13 @@ func loadedSkillItem(userID, name string) Item {
 // seedTranscript: text blocks become their own items, tool calls are paired
 // with their recorded results, and compaction checkpoints show as notices.
 func (c *Controller) seed(history []agentcore.Message) {
-	results := map[string]agentcore.ToolResultMessage{}
-	for _, m := range history {
-		if tr, ok := m.(agentcore.ToolResultMessage); ok && tr.ToolCallID != "" {
-			results[tr.ToolCallID] = tr
-		}
-	}
+	results := toolResultsByAssistant(history)
 	n := 0
 	next := func(prefix string) string {
 		n++
 		return fmt.Sprintf("%s-%d", prefix, n)
 	}
-	for _, m := range history {
+	for i, m := range history {
 		switch msg := m.(type) {
 		case agentcore.UserMessage:
 			if msg.Synthetic {
@@ -194,9 +189,9 @@ func (c *Controller) seed(history []agentcore.Message) {
 					c.appendChild(Item{ID: next("h-thinking"), Kind: ItemThinking, Text: th.Thinking, Done: true})
 				}
 			}
-			for _, call := range msg.ToolCalls() {
+			for j, call := range msg.ToolCalls() {
 				st := &ToolState{ID: call.ID, Name: call.Name, Input: decodeArgs(call.Arguments)}
-				if res, ok := results[call.ID]; ok {
+				if res, ok := results[i][call.ID]; ok {
 					st.Output = agentcore.ContentToText(res.Content)
 					st.Details = cloneAnyMap(decodeArgsAny(res.Details))
 					st.Error = res.IsError
@@ -205,7 +200,7 @@ func (c *Controller) seed(history []agentcore.Message) {
 					st.Running = false
 				}
 				c.appendChild(Item{
-					ID:     "h-tool-" + call.ID,
+					ID:     fmt.Sprintf("h-tool-%d-%d-%s", i, j, call.ID),
 					Kind:   ItemTool,
 					Text:   call.Name,
 					Done:   true,
@@ -235,6 +230,31 @@ func (c *Controller) seed(history []agentcore.Message) {
 	c.status.Title = c.title
 	c.status.ContextUsed = estimateTokens(history)
 	c.mu.Unlock()
+}
+
+// toolResultsByAssistant indexes tool results under the assistant message they
+// answer. Providers may reuse a call id across turns, so a global id map would
+// pair an earlier item with a later turn's result.
+func toolResultsByAssistant(history []agentcore.Message) map[int]map[string]agentcore.ToolResultMessage {
+	results := make(map[int]map[string]agentcore.ToolResultMessage)
+	assistant := -1
+	for i, m := range history {
+		switch msg := m.(type) {
+		case agentcore.AssistantMessage:
+			assistant = i
+		case agentcore.ToolResultMessage:
+			if assistant < 0 || msg.ToolCallID == "" {
+				continue
+			}
+			byID := results[assistant]
+			if byID == nil {
+				byID = make(map[string]agentcore.ToolResultMessage)
+				results[assistant] = byID
+			}
+			byID[msg.ToolCallID] = msg
+		}
+	}
+	return results
 }
 
 // appendChild adds an item during Open, before any reader can see the state.
