@@ -33,46 +33,7 @@ Linux 用发行版软件包安装，或按官网下载页的说明安装。
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh
 ```
 
-### 3. 配置模型 Key
-
-任选一个 provider。
-
-**OpenCode Go（默认网关）。** 只需要一个 Key：
-
-```bash
-# macOS（zsh）
-echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.zshrc
-source ~/.zshrc
-
-# Linux（bash）
-echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-Linux 上如果使用 zsh，把 `~/.bashrc` 换成 `~/.zshrc`。不需要改配置文件。
-
-**DashScope（通义千问）。** 用同样的 macOS / Linux 命令设置 Key，只换变量名：
-
-```bash
-# macOS（zsh）
-echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.zshrc
-source ~/.zshrc
-
-# Linux（bash）
-echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-然后把 DashScope 设为默认 provider，写入 `~/.golder/config.toml`：
-
-```toml
-provider = "dashscope"
-model = "qwen3.7-plus"
-```
-
-也可以在运行 `golder` 后用 `/provider dashscope` 切换、用 `/model qwen3.7-plus` 选模型；`/provider default dashscope` 会把它设为新会话的默认网关。
-
-### 4. 进入项目并打开 workspace
+### 3. 进入项目并打开 workspace
 
 ```bash
 cd ~/src/my-project
@@ -81,7 +42,7 @@ golder workspace
 
 `Ctrl+b d` 脱离客户端；再次在项目目录运行 `golder workspace` 即可接回。每个命名会话都有自己的 daemon 和 pane。
 
-## 用 golder-gateway 体验 Key
+### 4. 用 golder-gateway 体验 Key
 
 <p align="center">
   <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="演示：输入 /provider，选择 golder-gateway，粘贴体验 Key 并保存">
@@ -89,11 +50,17 @@ golder workspace
 
 拿到 golder-gateway 体验 Key 后：
 
-1. 在项目目录运行 `golder`。
+1. 在项目目录运行 `golder`（或在 `golder workspace` 的 Agent pane 中操作）。
 2. 输入 `/provider`，选择列表最上方的 `golder-gateway`。
 3. 在掩码提示符粘贴体验 Key 并回车。Golder 会把 Key 保存到加密凭据文件，切换到 `golder-gateway`，默认模型为 `deepseek-v4.1-flash`。
 
 也可以在启动前设置 `export GOLDER_GATEWAY_API_KEY="<your-key>"`。
+
+大陆用户需要先让 `golder-gateway` 走代理（设置 `GOLDER_PROXY`，或运行 `/proxy url http://127.0.0.1:7897` 指向本机 Clash），然后执行：
+
+```text
+/proxy golder-gateway on
+```
 
 ## 产品展示
 

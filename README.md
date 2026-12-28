@@ -33,46 +33,7 @@ Open Ghostty and run this installer in its terminal:
 curl -fsSL https://golder-cli.pages.dev/install.sh | sh
 ```
 
-### 3. Configure a model key
-
-Choose one provider.
-
-**OpenCode Go (the default gateway).** OpenCode Go only needs one key:
-
-```bash
-# macOS (zsh)
-echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.zshrc
-source ~/.zshrc
-
-# Linux (bash)
-echo 'export OPENCODE_API_KEY="<your-key>"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-On Linux with zsh, use `~/.zshrc` instead of `~/.bashrc`. No config file change is needed.
-
-**DashScope (Qwen).** Set the key with the same macOS / Linux commands, replacing the variable name:
-
-```bash
-# macOS (zsh)
-echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.zshrc
-source ~/.zshrc
-
-# Linux (bash)
-echo 'export DASHSCOPE_API_KEY="<your-key>"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-Then make DashScope the default provider once, in `~/.golder/config.toml`:
-
-```toml
-provider = "dashscope"
-model = "qwen3.7-plus"
-```
-
-Alternatively, run `golder`, then use `/provider dashscope` and `/model qwen3.7-plus`; `/provider default dashscope` makes it the default for new sessions.
-
-### 4. Open a project in the workspace
+### 3. Open a project in the workspace
 
 ```bash
 cd ~/src/my-project
@@ -81,7 +42,7 @@ golder workspace
 
 `Ctrl+b d` detaches; run `golder workspace` in the project again to reattach. Each named session has its own daemon and panes.
 
-## Try the golder-gateway trial key
+### 4. Try the golder-gateway trial key
 
 <p align="center">
   <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="Demo: run /provider, choose golder-gateway, paste the trial key, and save">
@@ -89,11 +50,17 @@ golder workspace
 
 With a golder-gateway trial key:
 
-1. Run `golder` in your project.
+1. Run `golder` in your project (or use the agent pane in `golder workspace`).
 2. Enter `/provider` and choose `golder-gateway` (pinned at the top of the picker).
 3. Paste the trial key at the masked prompt and press Enter. Golder saves it to the encrypted credential store, switches to `golder-gateway`, and uses `deepseek-v4.1-flash`.
 
 You can also set `export GOLDER_GATEWAY_API_KEY="<your-key>"` before launching Golder.
+
+Mainland China users need to route `golder-gateway` through a proxy first (set `GOLDER_PROXY`, or run `/proxy url http://127.0.0.1:7897` for a local Clash proxy), then run:
+
+```text
+/proxy golder-gateway on
+```
 
 ## Product tour
 
