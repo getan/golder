@@ -33,13 +33,13 @@ func TestNewConfigEnablesCompaction(t *testing.T) {
 	}
 }
 
-// The todo gate is a policy for a top-level conversation, not part of the
+// Todo guidance is a policy for a top-level conversation, not part of the
 // shared loop wiring: NewConfig is also used by manager workers and sub-agents,
 // whose first tool is their own task protocol. Flipping it on here broke the
 // workspace manager E2E, which opens a helper pane before any todo could exist.
-func TestNewConfigLeavesInitialTodoGateToTheDriver(t *testing.T) {
+func TestNewConfigLeavesTodoGuidanceToTheDriver(t *testing.T) {
 	cfg := NewConfig("m", "p", "", nil, provider.NewCredentialStore(nil), nil, nil, nil, nil)
-	if cfg.RequireInitialTodo {
-		t.Fatal("NewConfig must not gate local tools; the top-level driver opts in")
+	if cfg.GuideTodo {
+		t.Fatal("NewConfig must not enable top-level todo guidance; the driver opts in")
 	}
 }

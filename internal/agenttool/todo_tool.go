@@ -135,11 +135,13 @@ func (t *TodoTool) Name() string { return "todo" }
 // The opening clause is load-bearing, not decoration: the schema alone leaves
 // the model free to narrate first and call todo later, and the system prompt's
 // plan guide used to invite exactly that. Tool descriptions sit closer to the
-// decision than a distant paragraph, so the "first call, same message as the
-// plan sentence" rule is stated here too.
+// decision than a distant paragraph, so the multi-step plan rule and the
+// one-shot exception are stated here too.
 func (t *TodoTool) Description() string {
-	return "Plan work requiring tools as the FIRST tool call of the task, in the same message " +
-		"as the one- or two-sentence plan. Submit the ENTIRE list every call; it replaces " +
+	return "Plan multi-step work with todo as the FIRST tool call of the task, in the same message " +
+		"as the one- or two-sentence plan. A simple one-shot lookup or single-step action " +
+		"does not need todo; call the needed tool directly, and if more work appears, " +
+		"create the todo list before continuing. Submit the ENTIRE list every call; it replaces " +
 		"the previous list. Each item has a content string and a status of pending, " +
 		"in_progress, or completed; an item with no status is taken as pending. Keep " +
 		"exactly one item in_progress at a time and mark items completed as soon as they " +

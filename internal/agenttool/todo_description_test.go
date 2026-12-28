@@ -15,6 +15,7 @@ func TestTodoDescriptionPinsFirstCall(t *testing.T) {
 	for _, want := range []string{
 		"FIRST tool call",
 		"same message as the one- or two-sentence plan",
+		"A simple one-shot lookup or single-step action does not need todo",
 		"If no tools are needed, answer directly without calling todo",
 	} {
 		if !strings.Contains(desc, want) {

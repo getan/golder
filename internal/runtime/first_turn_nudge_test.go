@@ -80,26 +80,24 @@ func TestFirstTurnNudgeOffKeepsHistoricalBehavior(t *testing.T) {
 	}
 }
 
-func TestFirstTurnNudgesSeparateChoicesFromApprovals(t *testing.T) {
+func TestFirstTurnNudgeWithGuideTodoMentionsSplitAndChoiceSafety(t *testing.T) {
 	p := &fauxProvider{turns: []fauxTurn{textTurn("I will inspect the config and fix it."), textTurn("Done.")}}
 	cfg := newFauxRunCfg(p, &agenttool.TodoTool{Store: agenttool.NewTodoStore()})
 	cfg.FirstTurnNudge = true
-	cfg.RequireInitialTodo = true
+	cfg.GuideTodo = true
 	_, msgs := collectStream(t, agentLoop(context.Background(), userTurn(), cfg))
-	guides := []string{textContentOf(firstTurnNudgeGuidance().Content)}
+	var guidance string
 	for _, msg := range msgs {
 		if user, ok := msg.(agentcore.UserMessage); ok && user.Synthetic {
-			guides = append(guides, textContentOf(user.Content))
+			guidance = textContentOf(user.Content)
 		}
 	}
-	if len(guides) != 2 {
-		t.Fatalf("got %d guidance messages, want default and initial-todo nudge", len(guides))
+	if guidance == "" {
+		t.Fatal("got no first-turn guidance")
 	}
-	for _, guide := range guides {
-		for _, want := range []string{"ask_user", "Capability approvals", "approval dialog", "do not repeat"} {
-			if !strings.Contains(guide, want) {
-				t.Errorf("guidance missing %q: %s", want, guide)
-			}
+	for _, want := range []string{"simple one-shot lookup", "multi-step work", "todo", "ask_user", "Capability approvals", "approval dialog", "do not repeat"} {
+		if !strings.Contains(guidance, want) {
+			t.Errorf("guidance missing %q: %s", want, guidance)
 		}
 	}
 }

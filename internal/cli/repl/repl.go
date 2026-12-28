@@ -689,8 +689,8 @@ func streamRun(ctx context.Context, out io.Writer, deps *replDeps, prompt string
 		CompactionLog: compactionlog.Log,
 		// One bounded second chance for a short plan-only answer; see
 		// runtime.RunConfig.FirstTurnNudge.
-		FirstTurnNudge:     true,
-		RequireInitialTodo: true,
+		FirstTurnNudge: true,
+		GuideTodo:      true,
 		PersistCompaction: func(before agentcore.MessageList, summary agentcore.CompactionMessage) error {
 			return cli.PersistCompaction(deps, before, summary)
 		},

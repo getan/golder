@@ -164,12 +164,14 @@ const planGuide = "Open with the plan: with your first tool calls of a non-trivi
 // todoGuide instructs the model on how to drive the todo tool. It is appended to
 // the default base instruction so multi-step work is planned and its progress is
 // made visible to the user (US-011).
-const todoGuide = "When a request needs tools, call todo first to plan and track the work, even for a single step. " +
+const todoGuide = "When a request needs multiple steps or tools, start with todo to plan and track the work before acting. " +
+	"A simple one-shot lookup or single-step action does not need a todo list; call the needed tool directly. " +
+	"If the first tool call shows more steps remain, create the todo list before continuing. " +
 	"If a request can be answered without tools, answer directly without todo. Submit the entire task list each call (it replaces the previous " +
 	"list); each item has a content string and a status of pending, in_progress, or completed. " +
 	"Keep exactly one item in_progress at a time, and mark an item completed as soon as it is " +
 	"done before starting the next. " +
-	"When using tools say one or two sentences about the approach first, then make the todo " +
+	"When you create a todo list, say one or two sentences about the approach first, then make the todo " +
 	"call in that same message: the todo call is the FIRST tool call you make, but it is not the " +
 	"first thing you write. Never send a bare todo list with no sentence — the plan explains the " +
 	"list, and the two belong to one turn, not two. Do not spend a whole round on prose and call " +

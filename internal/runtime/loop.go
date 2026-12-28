@@ -144,9 +144,12 @@ type RunConfig struct {
 	// that want it set it explicitly (see cli/run.NewConfig).
 	FirstTurnNudge bool
 
-	// RequireInitialTodo gates local tool execution until this run successfully
-	// creates a non-empty todo list. Text-only answers remain unaffected.
-	RequireInitialTodo bool
+	// GuideTodo, when true, reminds the model once after a tool batch runs
+	// without a todo list created in this run. Tools are never blocked: a
+	// simple one-shot lookup may finish without todo, while multi-step work is
+	// guided back into the plan-first flow. Once a todo is created,
+	// UnfinishedWork's continuation keeps the run from settling early.
+	GuideTodo bool
 
 	// OnStop, when set, is consulted right before the run would end naturally (no
 	// tool calls and no follow-up messages). Returning a decision with Block=true
@@ -272,19 +275,24 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// Deriving it here (not in one driver) is what makes continuation a loop
 	// property: REPL, TUI, headless, SDK and Manager workers all reach this
 	// point, and a run whose registry has no todo tool keeps the old behavior.
-	if cfg.UnfinishedWork == nil && cfg.Batch.Registry != nil {
+	var todoStore *agenttool.TodoStore
+	var todoStartRev uint64
+	if cfg.Batch.Registry != nil {
 		for _, t := range cfg.Batch.Registry.List() {
 			if todo, ok := t.(*agenttool.TodoTool); ok && todo.Store != nil {
-				store := todo.Store
-				// Only work the model declared during THIS run counts. A list
-				// left open by an earlier request would otherwise turn every
-				// ordinary answer in the session into a continuation loop.
-				start := store.Revision()
-				cfg.UnfinishedWork = func() bool {
-					return store.Revision() > start && agenttool.HasOpenTodos(store.Snapshot())
-				}
+				todoStore = todo.Store
+				todoStartRev = todo.Store.Revision()
 				break
 			}
+		}
+	}
+	if cfg.UnfinishedWork == nil && todoStore != nil {
+		store, start := todoStore, todoStartRev
+		// Only work the model declared during THIS run counts. A list
+		// left open by an earlier request would otherwise turn every
+		// ordinary answer in the session into a continuation loop.
+		cfg.UnfinishedWork = func() bool {
+			return store.Revision() > start && agenttool.HasOpenTodos(store.Snapshot())
 		}
 	}
 	// A resumed or caller-built context may predate the redactor. Sanitize it
@@ -392,14 +400,15 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 	// outer pass, so a second settle ends the run normally.
 	acted := false
 	nudged := false
-	// The list must be newly accepted in this run, not an old resumed list.
-	needFirstTodo := false
-	if cfg.RequireInitialTodo && cfg.Batch.Registry != nil {
-		tool, ok := cfg.Batch.Registry.Get("todo")
-		_, needFirstTodo = tool.(*agenttool.TodoTool)
-		needFirstTodo = ok && needFirstTodo
+	// Soft todo guidance: tools always execute. After the first tool batch
+	// that ran without a todo created in this run, remind the model once to
+	// record a plan if more steps remain; a one-shot lookup may finish without
+	// todo. Once a todo is created, UnfinishedWork keeps the run from settling.
+	todoGuided := false
+	softTodoReminderPending := false
+	todoDeclared := func() bool {
+		return todoStore != nil && todoStore.Revision() > todoStartRev && len(todoStore.Snapshot()) > 0
 	}
-	todoGateRefusals := 0
 
 	for { // outer loop: pending / follow-up messages
 		// unfinished counts consecutive settled turns that ended while the model's
@@ -424,15 +433,17 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			lcfg := cfg.LoopConfig
 			lcfg.Prewarm = nil // already started before SyncTools
 			cfg.SubmittedAt = time.Time{}
-			if needFirstTodo {
-				inner := lcfg.TransformContext
-				lcfg.TransformContext = func(ctx context.Context, msgs agentcore.MessageList) agentcore.MessageList {
-					if inner != nil {
-						msgs = inner(ctx, msgs)
+			if softTodoReminderPending {
+				softTodoReminderPending = false
+				if !todoDeclared() {
+					inner := lcfg.TransformContext
+					lcfg.TransformContext = func(ctx context.Context, msgs agentcore.MessageList) agentcore.MessageList {
+						if inner != nil {
+							msgs = inner(ctx, msgs)
+						}
+						out := append(agentcore.MessageList(nil), msgs...)
+						return append(out, agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(todoSoftReminderBody))}})
 					}
-					out := append(agentcore.MessageList(nil), msgs...)
-					return append(out, agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(WrapSystemReminder(
-						"If this request can be answered without tools, answer directly. Otherwise briefly explain your approach and call todo first, alone; after it succeeds, use the other tools. Ask first if a decision or authorization is needed."))}})
 				}
 			}
 			sid := cfg.SessionID
@@ -477,31 +488,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 
 			calls := toAgentToolCalls(assistant.ToolCalls())
 			server := serverToolCalls(assistant.ToolCalls())
-			// Local calls are not dispatched until a standalone todo call succeeds.
-			// Hosted calls have already run at the provider and cannot be gated here.
-			// A batch made only of read-only lookups is exempt: it changes nothing
-			// the initial plan is meant to precede, and gating it made a plain
-			// status query impossible to answer.
-			if needFirstTodo && len(calls) > 0 && !isInitialTodo(calls) && !onlyReadOnlyCalls(calls) {
-				todoGateRefusals++
-				results := make([]agentcore.ToolResultMessage, 0, len(calls))
-				for _, call := range calls {
-					result := agentcore.ToolResultMessage{RoleField: agentcore.RoleToolResult, ToolCallID: call.ID, ToolName: call.Name, IsError: true,
-						Content: agentcore.ContentList{agentcore.NewTextContent("Not executed: call todo alone first with a non-empty task list. Then retry this tool. If you can answer without tools, answer directly.")}}
-					results = append(results, result)
-					agentCtx.Messages = append(agentCtx.Messages, result)
-				}
-				checkpoint(false)
-				if err := emit(agentcore.TurnEndEvent{Message: assistant, ToolResults: results}); err != nil {
-					finish()
-					return
-				}
-				if todoGateRefusals >= 2 || afterTurn(ctx, agentCtx, &cfg, true, emit, tel) {
-					finish()
-					return
-				}
-				continue
-			}
 			if len(calls) > 0 || len(server) > 0 {
 				acted = true
 			}
@@ -675,17 +661,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				}
 				toolResults = ordered
 			}
-			if needFirstTodo && len(calls) == 1 && calls[0].Name == "todo" && len(toolResults) == 1 && !toolResults[0].IsError {
-				if tool, ok := cfg.Batch.Registry.Get("todo"); ok {
-					if todo, ok := tool.(*agenttool.TodoTool); ok && todo.Store != nil && len(todo.Store.Snapshot()) > 0 {
-						needFirstTodo = false
-					}
-				}
-			}
-			if needFirstTodo && len(calls) == 1 && calls[0].Name == "todo" {
-				// Invalid or refused todo calls must not create an infinite retry loop.
-				todoGateRefusals++
-			}
 			for i := range toolResults {
 				if r := redact.Default(); r != nil {
 					if m, ok := r.Message(redact.SeamToolOutput, toolResults[i]).(agentcore.ToolResultMessage); ok {
@@ -701,10 +676,6 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 				finish()
 				return
 			}
-			if needFirstTodo && todoGateRefusals >= 2 {
-				finish()
-				return
-			}
 			if allTerminate {
 				// All tools terminated, or a trusted frontend handoff requires
 				// the run to settle before it can establish the local session.
@@ -714,6 +685,14 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 			if afterTurn(ctx, agentCtx, &cfg, true, emit, tel) {
 				finish()
 				return
+			}
+			// Tools always execute, but once per run remind the model to record
+			// a todo plan after the first todo-less tool batch. Simple one-shot
+			// lookups may ignore it and finish; multi-step work should create
+			// the plan before continuing.
+			if cfg.GuideTodo && len(calls) > 0 && todoStore != nil && !todoGuided && !todoDeclared() {
+				todoGuided = true
+				softTodoReminderPending = true
 			}
 			// Feed the tool results back into the next turn.
 		}
@@ -748,12 +727,8 @@ func runLoop(ctx context.Context, agentCtx *agentcore.AgentContext, cfg RunConfi
 		if cfg.FirstTurnNudge && !nudged && !acted && ctx.Err() == nil && firstTurnPreamble(agentCtx.Messages) {
 			nudged = true
 			guidance := firstTurnNudgeGuidance()
-			if needFirstTodo {
-				guidance = agentcore.UserMessage{RoleField: agentcore.RoleUser, Synthetic: true, Content: agentcore.ContentList{agentcore.NewTextContent(
-					"If this request needs tools, briefly explain the approach and call todo first, alone. " +
-						"For a concrete choice only the user can make, call ask_user. Capability approvals use the " +
-						"reviewed tool's approval dialog, not ask_user; do not repeat a refused approval. " +
-						"Otherwise answer directly if no tools are needed.")}}
+			if cfg.GuideTodo && todoStore != nil {
+				guidance = todoFirstTurnNudgeGuidance()
 			}
 			agentCtx.Messages = append(agentCtx.Messages, guidance)
 			checkpoint(false)
@@ -1171,18 +1146,6 @@ func failToolCallsFromTruncatedMessage(agentCtx *agentcore.AgentContext, assista
 		agentCtx.Messages = append(agentCtx.Messages, r)
 	}
 	return results
-}
-
-// isInitialTodo refuses an empty list or a mixed batch before dispatch. A real
-// todo still goes through the normal tool validation and authorization path.
-func isInitialTodo(calls []agentcore.AgentToolCall) bool {
-	if len(calls) != 1 || calls[0].Name != "todo" {
-		return false
-	}
-	var args struct {
-		Todos []json.RawMessage `json:"todos"`
-	}
-	return json.Unmarshal(calls[0].Arguments, &args) == nil && len(args.Todos) > 0
 }
 
 // toAgentToolCalls converts the assistant message's ToolCallContent blocks into

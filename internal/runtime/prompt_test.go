@@ -144,8 +144,30 @@ func TestBuildSystemPromptOpensWithAPlan(t *testing.T) {
 		}
 	}
 	// It belongs near the front: before the todo guide it qualifies.
-	if strings.Index(got, "Open with the plan") > strings.Index(got, "When a request needs tools") {
+	if strings.Index(got, "Open with the plan") > strings.Index(got, "When a request needs multiple steps or tools") {
 		t.Error("the plan rule should precede the todo guide")
+	}
+}
+
+// The todo guide must preserve the simple-task escape hatch: a one-shot lookup
+// may call its tool directly, while multi-step work starts with todo.
+func TestBuildSystemPromptTodoGuideAllowsSimpleTasks(t *testing.T) {
+	got, err := BuildSystemPrompt(PromptConfig{
+		WorkingDir: "/work/proj",
+		Now:        fixedTime,
+		ReadFile:   func(string) ([]byte, error) { return nil, os.ErrNotExist },
+	})
+	if err != nil {
+		t.Fatalf("BuildSystemPrompt: %v", err)
+	}
+	for _, want := range []string{
+		"multiple steps or tools",
+		"simple one-shot lookup or single-step action does not need a todo list",
+		"If the first tool call shows more steps remain",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("todo guide missing %q:\n%s", want, got)
+		}
 	}
 }
 
