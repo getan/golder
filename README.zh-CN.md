@@ -1,9 +1,5 @@
 # golder
 
-> **点 Star 领 Command Code GOAT 体验 Key：** 给 [Golder 的 GitHub 仓库](https://github.com/getan/golder) 点 Star，然后把 Star 截图和你自己使用 Golder 工作的截图一起发到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com)，并注明 GitHub 用户名和一句你用它做了什么或测试了什么。
->
-> 审核通过后，我会回信赠送一个 Command Code GOAT 体验 Key。限 50 个审核通过名额；人工审核，不保证通过。Key 使用共享额度，仅用于体验 Golder；个人开发不易，无法保证重度使用的体验。与 Command Code 官方无关。
-
 [English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
@@ -84,6 +80,20 @@ golder workspace
 ```
 
 `Ctrl+b d` 脱离客户端；再次在项目目录运行 `golder workspace` 即可接回。每个命名会话都有自己的 daemon 和 pane。
+
+## 用 golder-gateway 体验 Key
+
+<p align="center">
+  <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="演示：输入 /provider，选择 golder-gateway，粘贴体验 Key 并保存">
+</p>
+
+拿到 golder-gateway 体验 Key 后：
+
+1. 在项目目录运行 `golder`。
+2. 输入 `/provider`，选择列表最上方的 `golder-gateway`。
+3. 在掩码提示符粘贴体验 Key 并回车。Golder 会把 Key 保存到加密凭据文件，切换到 `golder-gateway`，默认模型为 `deepseek-v4.1-flash`。
+
+也可以在启动前设置 `export GOLDER_GATEWAY_API_KEY="<your-key>"`。
 
 ## 产品展示
 

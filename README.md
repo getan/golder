@@ -1,9 +1,5 @@
 # golder
 
-> **Star Golder for a Command Code GOAT trial key:** Star [Golder on GitHub](https://github.com/getan/golder) and email both a screenshot showing your star and a screenshot of Golder doing real work for you to [getanhkhappy@163.com](mailto:getanhkhappy@163.com). Tell me your GitHub username and one line about what you built or tested.
->
-> If approved, I’ll reply with a Command Code GOAT trial key. Limited to 50 approved users; manual review; approval isn’t guaranteed. The trial quota is shared, so please use it only to try Golder. I can’t guarantee a smooth experience for heavy users. Not affiliated with Command Code.
-
 **English** | [简体中文](README.zh-CN.md) | [Website](https://golder-cli.pages.dev/en/) | [Plugin ecosystem](https://github.com/getan/golder-extras)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
@@ -84,6 +80,20 @@ golder workspace
 ```
 
 `Ctrl+b d` detaches; run `golder workspace` in the project again to reattach. Each named session has its own daemon and panes.
+
+## Try the golder-gateway trial key
+
+<p align="center">
+  <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="Demo: run /provider, choose golder-gateway, paste the trial key, and save">
+</p>
+
+With a golder-gateway trial key:
+
+1. Run `golder` in your project.
+2. Enter `/provider` and choose `golder-gateway` (pinned at the top of the picker).
+3. Paste the trial key at the masked prompt and press Enter. Golder saves it to the encrypted credential store, switches to `golder-gateway`, and uses `deepseek-v4.1-flash`.
+
+You can also set `export GOLDER_GATEWAY_API_KEY="<your-key>"` before launching Golder.
 
 ## Product tour
 
