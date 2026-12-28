@@ -1,6 +1,6 @@
 # golder
 
-[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/) | [插件生态](https://github.com/getan/golder-extras)
+[English](README.md) | **简体中文** | [官网](https://golder-cli.pages.dev/zh/) | [插件生态](https://github.com/getan/golder-extras)
 
 [![CI](https://github.com/getan/golder/actions/workflows/ci.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/ci.yml)
 [![Build](https://github.com/getan/golder/actions/workflows/build.yml/badge.svg)](https://github.com/getan/golder/actions/workflows/build.yml)
@@ -8,7 +8,7 @@
 
 Golder 是用 Go 编写的开源 AI 编码助手。下面只讲其他编码 agent 通常没有一起提供的东西：原生桌面工作台与原生 Android App、agent / shell / 浏览器同屏的终端工作区、当前会话内的 Swarm 协作，以及能直接接入的应用插件生态。常规的文件编辑、Shell、会话、Provider 切换、审批、OS 沙箱与凭据脱敏都在内建，完整清单见 `golder --help`。
 
-- 官网（截图、演示、安装包）：<https://golder-cli.pages.dev/>
+- 官网（截图、演示、安装包）：<https://golder-cli.pages.dev/zh/>
 - 插件生态与额外应用：[`golder-extras`](https://github.com/getan/golder-extras)
 
 ## 四步上手：最常见的使用方式
@@ -67,7 +67,7 @@ golder workspace
 <table>
   <tr>
     <td width="33%" valign="top">
-      <a href="https://golder-cli.pages.dev/?utm_source=github&utm_medium=readme#demo"><img src="docs/assets/browser-backend-preview.gif" width="100%" alt="golder workspace 真实会话：agent、后端 shell 和浏览器并排工作"></a>
+      <a href="https://golder-cli.pages.dev/zh/?utm_source=github&utm_medium=readme#demo"><img src="docs/assets/browser-backend-preview.gif" width="100%" alt="golder workspace 真实会话：agent、后端 shell 和浏览器并排工作"></a>
     </td>
     <td width="33%" valign="top">
       <img src="docs/assets/golder-gui.png" width="100%" alt="Golder GUI：项目与会话导航、Agent 对话以及架构图预览">
@@ -77,7 +77,7 @@ golder workspace
     </td>
   </tr>
   <tr>
-    <td><sub><b>TUI 工作区</b><br>agent、后端 shell 和浏览器在同一终端工作区。 <a href="https://golder-cli.pages.dev/?utm_source=github&utm_medium=readme#demo">观看完整录屏</a>。</sub></td>
+    <td><sub><b>TUI 工作区</b><br>agent、后端 shell 和浏览器在同一终端工作区。 <a href="https://golder-cli.pages.dev/zh/?utm_source=github&utm_medium=readme#demo">观看完整录屏</a>。</sub></td>
     <td><sub><b>桌面 GUI</b><br>项目与会话导航、Agent 对话和应用内 SVG 预览。</sub></td>
     <td><sub><b>Android</b><br>GitHub Actions 构建结果、宿主 <b>Install APK</b> 操作和实时上下文占用。</sub></td>
   </tr>
@@ -94,10 +94,10 @@ golder workspace
 ## Swarm 协作
 
 <p align="center">
-  <a href="https://golder-cli.pages.dev/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm 演示：开启 /swarm、派发真实 tester worker、查看 worker 树与评审状态"></a>
+  <a href="https://golder-cli.pages.dev/zh/#swarm"><img src="docs/assets/swarm-demo-preview.gif" width="100%" alt="Swarm 演示：开启 /swarm、派发真实 tester worker、查看 worker 树与评审状态"></a>
 </p>
 
-<p><b>▶ <a href="https://golder-cli.pages.dev/#swarm">在站点观看 Swarm 短演示</a></b> · <a href="docs/assets/swarm-demo.mp4">MP4</a> · <a href="docs/assets/swarm-demo.webm">WebM</a></p>
+<p><b>▶ <a href="https://golder-cli.pages.dev/zh/#swarm">在站点观看 Swarm 短演示</a></b> · <a href="docs/assets/swarm-demo.mp4">MP4</a> · <a href="docs/assets/swarm-demo.webm">WebM</a></p>
 
 启动 `golder`，输入 `/swarm` 开启协作，然后直接让当前 agent 派发可独立完成的工作。再次输入 `/swarm` 或按 F7 打开 worker 树；按 Esc、Ctrl+C 或 F7 返回对话，不会中断任务。方向键选择 worker。worker 结果由协调者自动评审并记录，读写任务都一样；只有权限或安全决策需要用户介入。worker 树中的 `a`（通过）/ `x`（拒绝）保留为待评审结果的人工覆盖入口。
 
