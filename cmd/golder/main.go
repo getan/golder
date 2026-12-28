@@ -228,6 +228,12 @@ func (o cliOptions) providerToken() string {
 	return o.apiKey
 }
 
+// credentialIsNamed reports whether providerToken came from a saved named
+// credential reference, so SetupEnv can keep the source visible in listings.
+func (o cliOptions) credentialIsNamed() bool {
+	return o.resolvedCredential.Status.Source == launchcfg.CredentialNamed
+}
+
 func main() {
 	provider.SetGolderClientVersion(version)
 	if len(os.Args) > 1 && os.Args[1] == browserpool.HelperFlag {
@@ -726,7 +732,7 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 				return code
 			}
 		}
-		env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools))
+		env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools), run.SetupOptions{LaunchCredentialNamed: opts.credentialIsNamed()})
 		if err != nil {
 			fmt.Fprintf(errOut, "golder: %v\n", err)
 			return setupExitCode(err)
@@ -832,7 +838,7 @@ func dispatch(ctx context.Context, opts cliOptions, out, errOut io.Writer) int {
 		return 2
 	}
 
-	env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools))
+	env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools), run.SetupOptions{LaunchCredentialNamed: opts.credentialIsNamed()})
 	if err != nil {
 		fmt.Fprintf(errOut, "golder: %v\n", err)
 		return setupExitCode(err)
@@ -899,7 +905,7 @@ func runGitHubReview(ctx context.Context, opts cliOptions, errOut io.Writer) int
 		fmt.Fprintf(errOut, "golder: --github-review requires a webhook secret in $%s\n", opts.githubWebhookSecretEnv)
 		return 2
 	}
-	env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools))
+	env, err := run.SetupEnv(opts.model, opts.baseURL, opts.protocol, opts.provider, opts.providerToken(), opts.noTools, opts.noSkills, opts.systemPrompt, opts.appendSystemPrompt, opts.memory.Memory.Enabled, run.NewToolPolicy(opts.allowedTools, opts.disallowedTools), run.SetupOptions{LaunchCredentialNamed: opts.credentialIsNamed()})
 	if err != nil {
 		fmt.Fprintf(errOut, "golder: %v\n", err)
 		return setupExitCode(err)

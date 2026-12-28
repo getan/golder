@@ -20,6 +20,10 @@ type SetupOptions struct {
 	ProviderEnv func(string) string
 	// NoAmbientCredentials keeps a managed worker on its handed-off route.
 	NoAmbientCredentials bool
+	// LaunchCredentialNamed reports that the launch apiKey came from a named
+	// credential reference. SetupEnv keeps it in the named layer instead of
+	// recording it as an explicit override, so the displayed source is accurate.
+	LaunchCredentialNamed bool
 	// NoTuios excludes the terminal multiplexer tools, including from task
 	// children, even when the process inherited a tuios environment.
 	NoTuios bool

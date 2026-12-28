@@ -16,6 +16,7 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli/config"
+	"github.com/getan/golder/internal/cli/launchcfg"
 	"github.com/getan/golder/internal/compaction"
 	"github.com/getan/golder/internal/compactionlog"
 	"github.com/getan/golder/internal/contextbudget"
@@ -141,10 +142,21 @@ func SetupEnv(model, baseURL, protocol, providerName, apiKey string, noTools, no
 		return Env{}, err
 	}
 	credentials := provider.NewCredentialStore(nil)
+	preloadNamed := true
 	if len(setup) > 0 && setup[0].NoAmbientCredentials {
 		credentials.DisableEnvironment()
+		preloadNamed = false
 	}
-	credentials.SetOverride(resolvedName, apiKey)
+	if preloadNamed {
+		if cfg, err := config.LoadFileConfig(config.FileConfigPath()); err == nil {
+			launchcfg.ApplySavedNamedCredentials(credentials, cfg)
+		}
+	}
+	namedLaunch := preloadNamed && len(setup) > 0 && setup[0].LaunchCredentialNamed &&
+		credentials.Status(resolvedName).Named
+	if apiKey != "" && !namedLaunch {
+		credentials.SetOverride(resolvedName, apiKey)
+	}
 	diagtrace.Event("setup", "provider name=%s duration=%s", resolvedName, time.Since(step))
 	step = time.Now()
 	appends, err := resolveAppendInstructions(appendSystemPrompt)

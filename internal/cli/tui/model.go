@@ -867,7 +867,8 @@ func providerBadge(creds *provider.CredentialStore, spec provider.ProviderSpec) 
 // providerPickInfo builds the highlighted provider's labeled detail block: the
 // key variable and whether it is configured, the optional base-url variables
 // with the effective endpoint and its source, and the proxy route. Labels name
-// what can be set; notes state what is set.
+// what can be set; notes state what is set and which layer wins (retaining
+// named-credential vs override provenance for the shared CredentialStore).
 func providerPickInfo(live *cli.LiveConfig, spec provider.ProviderSpec, creds *provider.CredentialStore) []pickInfoLine {
 	envVar, base, source, route := prompts.ProviderEndpointParts(live, spec)
 
@@ -875,10 +876,13 @@ func providerPickInfo(live *cli.LiveConfig, spec provider.ProviderSpec, creds *p
 	keyNote, keyTone := "no key needed", pickMuted
 	switch {
 	case len(spec.EnvVars) == 0:
-	case prompts.CredentialAvailable(creds, spec.Name):
-		keyNote, keyTone = "set", pickOK
 	default:
-		keyNote, keyTone = "not set", pickWarn
+		summary := prompts.CredentialSummary(creds, spec.Name)
+		if summary == "not set" {
+			keyNote, keyTone = "not set", pickWarn
+		} else {
+			keyNote, keyTone = summary, pickOK
+		}
 	}
 	if keyValue == "" {
 		keyValue = "—"

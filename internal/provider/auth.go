@@ -163,17 +163,24 @@ func (t *TokenSource) Token(ctx context.Context) (string, error) {
 	return t.accessToken, nil
 }
 
-// CredentialStore resolves API keys per provider from three layers, in order:
-// OAuth token source (if registered), environment variable, config file. It
-// implements the LoopConfig.GetAPIKey shape via GetAPIKey.
+// CredentialStore resolves API keys per provider from layered sources, in
+// order: OAuth token source (if registered), explicit override, saved named
+// credential, environment variable, and config file. It implements the
+// LoopConfig.GetAPIKey shape via GetAPIKey.
 //
 // It is safe for concurrent use.
+type namedCredential struct {
+	reference string
+	key       string
+}
+
 type CredentialStore struct {
 	mu        sync.RWMutex
 	config    *APIKeyConfig
-	sources   map[string]*TokenSource // provider → OAuth token source
-	overrides map[string]string       // provider → explicit key (highest static priority)
-	noEnv     bool                    // do not fall back to this process's ambient credentials
+	sources   map[string]*TokenSource    // provider → OAuth token source
+	overrides map[string]string          // provider → explicit key (highest static priority)
+	named     map[string]namedCredential // provider → saved named credential
+	noEnv     bool                       // do not fall back to this process's ambient credentials
 }
 
 // NewCredentialStore builds a store over an optional config file. A nil config
@@ -186,6 +193,7 @@ func NewCredentialStore(config *APIKeyConfig) *CredentialStore {
 		config:    config,
 		sources:   make(map[string]*TokenSource),
 		overrides: make(map[string]string),
+		named:     make(map[string]namedCredential),
 	}
 }
 
@@ -219,6 +227,27 @@ func (c *CredentialStore) ClearOverride(provider string) {
 	delete(c.overrides, provider)
 }
 
+// SetNamedCredential records a key loaded from a saved provider-profile named
+// credential. Named credentials sit below an explicit override and above the
+// environment/config layers, matching how provider switches have always
+// resolved a saved profile. An empty key is ignored.
+func (c *CredentialStore) SetNamedCredential(provider, reference, key string) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.named[provider] = namedCredential{reference: reference, key: key}
+}
+
+// ClearNamedCredential removes one saved named-credential layer entry so
+// resolution falls back to the environment and config layers.
+func (c *CredentialStore) ClearNamedCredential(provider string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.named, provider)
+}
+
 // RegisterOAuth registers an OAuth TokenSource for a provider. Once registered,
 // GetAPIKey prefers the (auto-refreshing) OAuth token over static keys.
 func (c *CredentialStore) RegisterOAuth(provider string, src *TokenSource) {
@@ -228,17 +257,21 @@ func (c *CredentialStore) RegisterOAuth(provider string, src *TokenSource) {
 }
 
 // GetAPIKey resolves the API key for a provider. Resolution order: OAuth token
-// (refreshed on expiry) → explicit override (--api-key) → environment variable
-// → config file. Returns "" when no credential is available. This matches
-// LoopConfig.GetAPIKey so it can be assigned directly.
+// (refreshed on expiry) → explicit override → saved named credential →
+// environment variable → config file. Returns "" when no credential is
+// available. This matches LoopConfig.GetAPIKey so it can be assigned directly.
 //
-// On OAuth refresh failure it falls back to override/env/config rather than
-// returning a secret-bearing error; the empty return lets the caller fall back
-// to a static key. It never logs secret values.
+// On OAuth refresh failure it falls back to override/named/env/config rather
+// than returning a secret-bearing error; the empty return lets the caller fall
+// back to a static key. It never logs secret values.
 func (c *CredentialStore) GetAPIKey(ctx context.Context, provider string) string {
 	c.mu.RLock()
 	src := c.sources[provider]
 	override := c.overrides[provider]
+	namedKey := ""
+	if named, ok := c.named[provider]; ok {
+		namedKey = named.key
+	}
 	noEnv := c.noEnv
 	cfgKey := ""
 	if c.config != nil {
@@ -255,6 +288,9 @@ func (c *CredentialStore) GetAPIKey(ctx context.Context, provider string) string
 	if override != "" {
 		return override
 	}
+	if namedKey != "" {
+		return namedKey
+	}
 	if !noEnv {
 		if env := envAPIKey(provider); env != "" {
 			return env
@@ -263,8 +299,8 @@ func (c *CredentialStore) GetAPIKey(ctx context.Context, provider string) string
 	return cfgKey
 }
 
-// HasCredential reports whether any credential (OAuth/env/config) is available
-// for a provider, without exposing the value.
+// HasCredential reports whether any credential (OAuth/override/named/env/config)
+// is available for a provider, without exposing the value.
 func (c *CredentialStore) HasCredential(ctx context.Context, provider string) bool {
 	return c.GetAPIKey(ctx, provider) != ""
 }
@@ -275,8 +311,12 @@ func (c *CredentialStore) HasCredential(ctx context.Context, provider string) bo
 type CredentialStatus struct {
 	// OAuth reports a registered OAuth token source (auto-refreshing).
 	OAuth bool
-	// Override reports an explicit key (--api-key).
+	// Override reports an explicit key (--api-key or a key saved this session).
 	Override bool
+	// Named reports a saved provider-profile named credential.
+	Named bool
+	// NamedRef is the credential reference name for the named layer.
+	NamedRef string
 	// EnvVar names the environment variable holding a value, or "" for none.
 	EnvVar string
 	// Config reports a key in the config-file layer.
@@ -285,7 +325,7 @@ type CredentialStatus struct {
 
 // Available reports whether any layer can supply a credential.
 func (s CredentialStatus) Available() bool {
-	return s.OAuth || s.Override || s.EnvVar != "" || s.Config
+	return s.OAuth || s.Override || s.Named || s.EnvVar != "" || s.Config
 }
 
 // Source returns a short, value-free label for the highest-priority layer that
@@ -297,6 +337,8 @@ func (s CredentialStatus) Source() string {
 		return "oauth"
 	case s.Override:
 		return "--api-key"
+	case s.Named:
+		return "named credential"
 	case s.EnvVar != "":
 		return s.EnvVar
 	case s.Config:
@@ -326,6 +368,10 @@ func (c *CredentialStore) Status(provider string) CredentialStatus {
 	}
 	st.OAuth = c.sources[provider] != nil
 	st.Override = c.overrides[provider] != ""
+	if named, ok := c.named[provider]; ok && named.key != "" {
+		st.Named = true
+		st.NamedRef = named.reference
+	}
 	if c.config != nil {
 		st.Config = c.config.Keys[provider] != ""
 	}

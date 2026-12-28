@@ -166,6 +166,30 @@ func Overlay(v Values, cfg config.FileConfig, changed Changed) Values {
 	return v
 }
 
+// ApplySavedNamedCredentials loads every saved provider profile's named
+// credential into creds as the named layer. This lets provider listings,
+// pickers, and switches see keys saved in earlier sessions even when that
+// provider is not the launch provider. Unresolvable references are skipped so
+// environment/config fallback still works. The active provider's launch
+// credential should be applied afterward so explicit/current precedence wins.
+func ApplySavedNamedCredentials(creds *provider.CredentialStore, cfg config.FileConfig) {
+	if creds == nil {
+		return
+	}
+	path := provider.CredentialFilePath()
+	for _, spec := range provider.ProviderSpecs() {
+		profile, saved := SavedProviderProfile(cfg, spec.Name)
+		if !saved || strings.TrimSpace(profile.Credential) == "" {
+			continue
+		}
+		key, err := provider.ResolveCredentialReference(path, profile.Credential)
+		if err != nil || strings.TrimSpace(key) == "" {
+			continue
+		}
+		creds.SetNamedCredential(spec.Name, profile.Credential, key)
+	}
+}
+
 // CredentialSource is safe display metadata. It never contains the credential.
 type CredentialSource string
 

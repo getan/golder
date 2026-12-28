@@ -61,7 +61,7 @@ func maskProviderKey(key string) string {
 func (m Model) existingProviderKey(name string) string {
 	if m.session != nil && m.session.creds != nil {
 		status := m.session.creds.Status(name)
-		if status.OAuth || status.Override || status.Config {
+		if status.OAuth || status.Override || status.Named || status.Config {
 			if key := strings.TrimSpace(m.session.creds.GetAPIKey(context.Background(), name)); key != "" {
 				return key
 			}

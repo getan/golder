@@ -230,3 +230,19 @@ func TestProvidersAvailableFirstOrdersReadyFirst(t *testing.T) {
 		t.Errorf("configured order = %q, %q; want golder-gateway, deepseek", configured[0].Name, configured[1].Name)
 	}
 }
+
+func TestCredentialSummaryDistinguishesNamedFromEnvironment(t *testing.T) {
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "env-key")
+	creds := provider.NewCredentialStore(nil)
+	if got := CredentialSummary(creds, provider.GolderGatewayProvider); got != "set" {
+		t.Fatalf("env-only summary = %q, want set", got)
+	}
+	creds.SetNamedCredential(provider.GolderGatewayProvider, "golder-gateway-default", "named-key")
+	if got := CredentialSummary(creds, provider.GolderGatewayProvider); got != "set via named credential" {
+		t.Fatalf("named summary = %q, want set via named credential", got)
+	}
+	creds.SetOverride(provider.GolderGatewayProvider, "override-key")
+	if got := CredentialSummary(creds, provider.GolderGatewayProvider); got != "set via --api-key" {
+		t.Fatalf("override summary = %q, want set via --api-key", got)
+	}
+}

@@ -1,6 +1,7 @@
 package launchcfg
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,5 +75,30 @@ func TestOverlayProviderProfileDoesNotPinOtherModels(t *testing.T) {
 		if got.Model != tc.wantModel || got.Protocol != tc.wantProtocol || got.BaseURL != "https://go.example/v1" || got.CredentialRef != "opencode-go-default" {
 			t.Fatalf("profile resolution = %+v for model %q", got, tc.model)
 		}
+	}
+}
+
+func TestApplySavedNamedCredentialsLoadsOnlyResolvableProfiles(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	if err := provider.SaveCredential(provider.CredentialFilePath(), "golder-gateway-default", "saved-gateway-key"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.FileConfig{ProviderProfiles: map[string]config.ProviderProfile{
+		"golder-gateway": {Credential: "golder-gateway-default"},
+		"openai":         {Credential: "missing-openai-credential"},
+	}}
+	creds := provider.NewCredentialStore(nil)
+	ApplySavedNamedCredentials(creds, cfg)
+
+	if got := creds.GetAPIKey(context.Background(), "golder-gateway"); got != "saved-gateway-key" {
+		t.Fatalf("golder-gateway key = %q, want saved-gateway-key", got)
+	}
+	if st := creds.Status("golder-gateway"); !st.Named || st.NamedRef != "golder-gateway-default" {
+		t.Fatalf("golder-gateway status = %+v", st)
+	}
+	if st := creds.Status("openai"); st.Named || st.Override {
+		t.Fatalf("missing reference should not load a named credential: %+v", st)
 	}
 }

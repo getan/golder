@@ -8,6 +8,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/getan/golder/internal/cli/config"
+	"github.com/getan/golder/internal/cli/launchcfg"
+	"github.com/getan/golder/internal/cli/prompts"
 	"github.com/getan/golder/internal/provider"
 )
 
@@ -193,5 +195,105 @@ func TestProviderCurrentKeyDefaultsToReplace(t *testing.T) {
 	}
 	if got := creds.GetAPIKey(t.Context(), provider.GolderGatewayProvider); got != replacement {
 		t.Fatalf("current session key was not replaced")
+	}
+}
+
+func TestProviderPickerShowsSavedNamedCredentialWhenNotCurrent(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "")
+	t.Setenv("GOLDER_WIRE_PROBE", "off")
+	const savedKey = "fixture-saved-gateway-key"
+	if err := provider.SaveCredential(provider.CredentialFilePath(), "golder-gateway-default", savedKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetProviderProfile(provider.GolderGatewayProvider, config.ProviderProfile{Credential: "golder-gateway-default"}, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFileConfig(config.FileConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := provider.NewCredentialStore(nil)
+	launchcfg.ApplySavedNamedCredentials(creds, cfg)
+	if !prompts.CredentialAvailable(creds, provider.GolderGatewayProvider) {
+		t.Fatal("saved named credential not available after preload")
+	}
+
+	m := NewModel(Options{})
+	m.session = &runSession{creds: creds}
+	m.live.Model = "deepseek-v4.1-flash"
+	m.live.ProviderName = "opencode-go"
+
+	got, _ := m.runSlash("/provider")
+	m = got.(Model)
+	idx := -1
+	for i, it := range m.menu.pick {
+		if it.Value == provider.GolderGatewayProvider {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("golder-gateway row missing from provider picker")
+	}
+	row := m.menu.pick[idx]
+	if row.Status != "key set" {
+		t.Fatalf("row status = %q, want key set", row.Status)
+	}
+	keyNote := ""
+	for _, line := range row.Info {
+		if line.Label == "key" {
+			keyNote = line.Note
+		}
+	}
+	if keyNote != "set via named credential" {
+		t.Fatalf("key note = %q, want set via named credential", keyNote)
+	}
+
+	// Selecting the saved-key provider must open the action picker, not the key wizard.
+	m.menu.selected = idx
+	next, _ := m.submitSlashSelected()
+	m = next.(Model)
+	if !m.menu.picking() || m.menu.pickKind != "provider-action" {
+		t.Fatalf("selecting saved-key provider should open action picker: picking=%v kind=%q wizard=%v", m.menu.picking(), m.menu.pickKind, m.providerKey != nil)
+	}
+	next, _ = m.submitSlashSelected()
+	m = next.(Model)
+	if m.live.ProviderName != provider.GolderGatewayProvider {
+		t.Fatalf("provider = %q, want golder-gateway", m.live.ProviderName)
+	}
+	if got := creds.GetAPIKey(t.Context(), provider.GolderGatewayProvider); got != savedKey {
+		t.Fatalf("active key = %q, want saved key", got)
+	}
+
+	// On the now-current provider, edit must show the same saved key masked.
+	got, _ = m.runSlash("/provider")
+	m = got.(Model)
+	idx = -1
+	for i, it := range m.menu.pick {
+		if it.Value == provider.GolderGatewayProvider {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("golder-gateway row missing after switch")
+	}
+	m.menu.selected = idx
+	next, _ = m.submitSlashSelected()
+	m = next.(Model)
+	if m.menu.pickKind != "provider-action" {
+		t.Fatalf("current provider action kind = %q", m.menu.pickKind)
+	}
+	if sel, _ := m.menu.pickCurrent(); sel != "edit" {
+		t.Fatalf("current provider default action = %q, want edit", sel)
+	}
+	next, _ = m.submitSlashSelected()
+	m = next.(Model)
+	if m.providerKey == nil || m.providerKey.existingKeyMask == "" {
+		t.Fatalf("edit wizard missing existing key mask: %+v", m.providerKey)
+	}
+	if strings.Contains(m.View().Content, savedKey) {
+		t.Fatal("raw saved key was rendered in the edit wizard")
 	}
 }

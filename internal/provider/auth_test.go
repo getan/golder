@@ -243,3 +243,49 @@ func TestCredentialStoreOAuthRefreshFallback(t *testing.T) {
 		t.Errorf("refresh-failed fallback = %q, want sk-cfg-fallback", got)
 	}
 }
+
+// TestCredentialStoreNamedCredentialLayer verifies the saved named-credential
+// layer sits below an explicit override and above the environment, and reports
+// its source distinctly from an explicit --api-key override.
+func TestCredentialStoreNamedCredentialLayer(t *testing.T) {
+	t.Setenv("GOLDER_GATEWAY_API_KEY", "env-key")
+	store := NewCredentialStore(nil)
+	store.SetNamedCredential("golder-gateway", "golder-gateway-default", "named-key")
+
+	if got := store.GetAPIKey(context.Background(), "golder-gateway"); got != "named-key" {
+		t.Fatalf("named key = %q, want named-key (named should beat env)", got)
+	}
+	st := store.Status("golder-gateway")
+	if !st.Available() || !st.Named || st.NamedRef != "golder-gateway-default" || st.EnvVar != "GOLDER_GATEWAY_API_KEY" {
+		t.Fatalf("status = %+v", st)
+	}
+	if st.Source() != "named credential" {
+		t.Fatalf("source = %q, want named credential", st.Source())
+	}
+
+	store.SetOverride("golder-gateway", "override-key")
+	if got := store.GetAPIKey(context.Background(), "golder-gateway"); got != "override-key" {
+		t.Fatalf("override key = %q, want override-key", got)
+	}
+	if st := store.Status("golder-gateway"); st.Source() != "--api-key" {
+		t.Fatalf("override source = %q", st.Source())
+	}
+
+	store.ClearOverride("golder-gateway")
+	if got := store.GetAPIKey(context.Background(), "golder-gateway"); got != "named-key" {
+		t.Fatalf("key after clearing override = %q, want named-key", got)
+	}
+
+	store.ClearNamedCredential("golder-gateway")
+	if got := store.GetAPIKey(context.Background(), "golder-gateway"); got != "env-key" {
+		t.Fatalf("key after clearing named layer = %q, want env-key", got)
+	}
+	if st := store.Status("golder-gateway"); st.Named || st.Source() != "GOLDER_GATEWAY_API_KEY" {
+		t.Fatalf("status after clearing named layer = %+v", st)
+	}
+
+	store.SetNamedCredential("golder-gateway", "ignored", "")
+	if got := store.GetAPIKey(context.Background(), "golder-gateway"); got != "env-key" {
+		t.Fatalf("empty named credential clobbered env: %q", got)
+	}
+}

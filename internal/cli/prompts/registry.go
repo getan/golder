@@ -412,20 +412,22 @@ func thinkDisplay(live *cli.LiveConfig) agentcore.ThinkingLevel {
 }
 
 // CredentialSummary reports a provider's credential availability as a short,
-// value-free label for listings and pickers: "set", "set via config file",
-// "set via --api-key", "set via oauth", or "not set". It is a presence probe
-// that never names which variable satisfied it — the listing already shows
-// the candidate variables in their own column, so repeating one here is noise.
+// value-free label for listings and pickers: "set" for an environment-only
+// credential, "set via named credential", "set via --api-key", "set via
+// config file", "set via oauth", or "not set". It is a presence probe that
+// never names which variable satisfied it — the listing already shows the
+// candidate variables in their own column, so repeating one here is noise.
 // creds may be nil, which probes the environment layer only.
 func CredentialSummary(creds *provider.CredentialStore, name string) string {
 	st := credentialStatus(creds, name)
 	if !st.Available() {
 		return "not set"
 	}
-	if st.EnvVar != "" {
+	source := st.Source()
+	if source == "" || source == st.EnvVar {
 		return "set"
 	}
-	return "set via " + st.Source()
+	return "set via " + source
 }
 
 // credentialStatus probes a provider's credential layers. creds may be nil, in
@@ -702,8 +704,9 @@ func applySavedProviderCredential(creds *provider.CredentialStore, name string, 
 	}
 	credential := launchcfg.ResolveCredential(name, "", profile.Credential)
 	creds.ClearOverride(name)
+	creds.ClearNamedCredential(name)
 	if key := credential.ResolvedValue(); key != "" {
-		creds.SetOverride(name, key)
+		creds.SetNamedCredential(name, profile.Credential, key)
 	}
 }
 
@@ -742,7 +745,8 @@ func SaveProviderCredential(name, key string, creds *provider.CredentialStore) (
 		return "", fmt.Errorf("cannot save provider credential reference: %w", err)
 	}
 	if creds != nil {
-		creds.SetOverride(canonical, key)
+		creds.ClearOverride(canonical)
+		creds.SetNamedCredential(canonical, credentialName, key)
 	}
 	return credentialName, nil
 }
