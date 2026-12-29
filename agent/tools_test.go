@@ -12,13 +12,15 @@ import (
 )
 
 func TestCustomToolAdapterToleratesConcurrentUpdates(t *testing.T) {
+	releaseLate := make(chan struct{})
+	var lateDone sync.WaitGroup
 	adapted, err := adaptCustomTools([]Tool{{
 		Name:   "piflow_racer",
 		Schema: json.RawMessage(`{"type":"object"}`),
 		Execute: func(_ context.Context, _ ToolCall, onUpdate func(ToolResult)) (ToolResult, error) {
-			// Publish partials from several goroutines, including one that
-			// races past the return: the adapter must serialize and drop
-			// post-return updates without a data race (run with -race).
+			// Publish partials from several goroutines, then leave one gated
+			// until after Execute returns: the adapter must serialize the
+			// concurrent updates and drop post-return ones without a data race.
 			var wg sync.WaitGroup
 			for i := 0; i < 4; i++ {
 				wg.Add(1)
@@ -28,7 +30,12 @@ func TestCustomToolAdapterToleratesConcurrentUpdates(t *testing.T) {
 				}(i)
 			}
 			wg.Wait()
-			go onUpdate(ToolResult{Content: []ToolResultContent{{Type: ToolResultContentText, Text: "late"}}})
+			lateDone.Add(1)
+			go func() {
+				defer lateDone.Done()
+				<-releaseLate
+				onUpdate(ToolResult{Content: []ToolResultContent{{Type: ToolResultContentText, Text: "late"}}})
+			}()
 			return ToolResult{Content: []ToolResultContent{{Type: ToolResultContentText, Text: "done"}}}, nil
 		},
 	}}, nil)
@@ -44,6 +51,8 @@ func TestCustomToolAdapterToleratesConcurrentUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
+	close(releaseLate)
+	lateDone.Wait()
 	if updates != 4 {
 		t.Fatalf("delivered updates = %d, want 4", updates)
 	}
