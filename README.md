@@ -48,6 +48,8 @@ golder workspace
   <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="Demo: run /provider, choose golder-gateway, paste the trial key, and save">
 </p>
 
+New users: star this repository, then email a screenshot of your star to [getanhkhappy@163.com](mailto:getanhkhappy@163.com) to get a golder-gateway trial key.
+
 With a golder-gateway trial key:
 
 1. Run `golder` in your project (or use the agent pane in `golder workspace`).

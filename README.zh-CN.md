@@ -48,6 +48,8 @@ golder workspace
   <img src="docs/assets/golder-gateway-demo.gif" width="100%" alt="演示：输入 /provider，选择 golder-gateway，粘贴体验 Key 并保存">
 </p>
 
+新用户 Star 本项目后，发送 Star 截图到 [getanhkhappy@163.com](mailto:getanhkhappy@163.com) 获取 golder-gateway 体验 Key。
+
 拿到 golder-gateway 体验 Key 后：
 
 1. 在项目目录运行 `golder`（或在 `golder workspace` 的 Agent pane 中操作）。
