@@ -5,13 +5,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/glamour"
 	gansi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
 
@@ -33,7 +31,7 @@ import (
 
 var (
 	mdMu    sync.Mutex
-	mdCache = map[int]*glamour.TermRenderer{}
+	mdCache = map[int]*ui.MarkdownRenderer{}
 	// mdDark selects the glamour style: a dark palette when true (the default,
 	// matching most terminals), a light palette when false. It is set once from
 	// the terminal's real background via SetMarkdownDark and never queried at
@@ -49,7 +47,7 @@ var (
 	// mdBlockParser is used only to find top-level block boundaries; chroma
 	// highlighting and styling stay in the cached glamour renderer.
 	mdBlockParser = goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithExtensions(ui.MarkdownExtensions()...),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 	)
 	mdBlockParseMu sync.Mutex
@@ -91,15 +89,15 @@ func SetMarkdownDark(dark bool) {
 	}
 	mdDark = dark
 	mdEpoch++
-	mdCache = map[int]*glamour.TermRenderer{}
+	mdCache = map[int]*ui.MarkdownRenderer{}
 }
 
-// rendererFor returns a glamour renderer that word-wraps to width columns,
+// rendererFor returns a terminal Markdown renderer that word-wraps to width columns,
 // building and caching one per distinct width. A build failure caches nothing
 // and returns nil so callers fall back to the raw source. The style is fixed
 // (WithStandardStyle) rather than auto-detected, so building a renderer never
 // queries the terminal.
-func rendererFor(width int) *glamour.TermRenderer {
+func rendererFor(width int) *ui.MarkdownRenderer {
 	mdMu.Lock()
 	defer mdMu.Unlock()
 	if width < 0 {
@@ -112,13 +110,7 @@ func rendererFor(width int) *glamour.TermRenderer {
 	if wrap < 0 {
 		wrap = 0
 	}
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(markdownStyle(mdDark)),
-		glamour.WithWordWrap(wrap),
-	)
-	if err != nil {
-		return nil
-	}
+	r := ui.NewMarkdownRenderer(markdownStyle(mdDark), wrap)
 	// Pane/sidebar resizing can visit hundreds of widths in a long session.
 	// Only a handful need to stay warm (content width and scrollbar width).
 	if len(mdCache) >= 4 {

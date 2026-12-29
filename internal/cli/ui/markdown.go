@@ -15,17 +15,16 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/muesli/termenv"
 )
 
-// mdRenderer is the lazily-built glamour renderer. Building it parses a style
+// mdRenderer is the lazily-built terminal Markdown renderer. Building it parses a style
 // and compiles a chroma lexer set, so it is created once and reused across
 // turns. A build failure leaves it nil, degrading to raw output.
 var (
 	mdOnce     sync.Once
-	mdRenderer *glamour.TermRenderer
+	mdRenderer *MarkdownRenderer
 )
 
 // initMarkdown builds the shared renderer on first use. The style selection
@@ -48,14 +47,7 @@ func initMarkdown() {
 		} else if !termenv.HasDarkBackground() {
 			style = styles.LightStyleConfig
 		}
-		r, err := glamour.NewTermRenderer(
-			glamour.WithStyles(WithoutCodeBlockErrorChip(style)),
-			glamour.WithWordWrap(0),
-		)
-		if err != nil {
-			return
-		}
-		mdRenderer = r
+		mdRenderer = NewMarkdownRenderer(WithoutCodeBlockErrorChip(style), 0)
 	})
 }
 

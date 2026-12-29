@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/charmbracelet/glamour"
+	"github.com/getan/golder/internal/cli/ui"
 )
 
 func freshRenderCaches(t *testing.T) {
@@ -21,7 +21,7 @@ func freshRenderCaches(t *testing.T) {
 	cmdHLMu.Unlock()
 	mdMu.Lock()
 	oldMD := mdCache
-	mdCache = map[int]*glamour.TermRenderer{}
+	mdCache = map[int]*ui.MarkdownRenderer{}
 	mdMu.Unlock()
 	t.Cleanup(func() {
 		diffRenderMu.Lock()
