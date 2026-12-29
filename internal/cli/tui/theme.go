@@ -217,6 +217,33 @@ func renderSelectedText(theme Theme, text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// renderSelectedRow paints only the option content with the selection
+// background. The leading cursor/indent and trailing shortcut hint stay
+// outside the highlight so the bar hugs the option itself (starting at its
+// ○/✓/checkbox marker).
+func renderSelectedRow(theme Theme, prefix, content, suffix string) string {
+	return prefix + renderSelectedText(theme, content) + suffix
+}
+
+// renderSelectedWrapped paints a wrapped option body while keeping each line's
+// leading indentation outside the selection background. firstIndent covers the
+// first line's gutter; contIndent covers continuation lines.
+func renderSelectedWrapped(theme Theme, text, firstIndent, contIndent string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		indent := contIndent
+		if i == 0 {
+			indent = firstIndent
+		}
+		if indent != "" && strings.HasPrefix(line, indent) {
+			lines[i] = indent + renderSelectedText(theme, strings.TrimPrefix(line, indent))
+		} else {
+			lines[i] = renderSelectedText(theme, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // ellipsis is the single rune appended to truncated strings. It is itself a
 // single display column, so it is cheap to reserve room for.
 const ellipsis = "…"

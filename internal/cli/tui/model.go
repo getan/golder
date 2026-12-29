@@ -2860,6 +2860,9 @@ func newlineKey(msg tea.KeyPressMsg) bool {
 // and a system note without launching anything, and leaves the editor ready for
 // the next line.
 func (m Model) submit() (tea.Model, tea.Cmd) {
+	if m.approval.active {
+		return m, nil
+	}
 	prompt := strings.TrimSpace(m.expandImages(m.expandPastes(m.input.Value())))
 	if prompt == "" {
 		return m, nil
@@ -4886,10 +4889,12 @@ func (m Model) view() tea.View {
 	// IME candidate window follows (the old virtual cursor hid the real one, so
 	// the candidate popup landed in the wrong place). inputRow counts the frame
 	// rows above the editor; Cursor() already includes the wrapper's top rule.
-	if cur := m.input.Cursor(); cur != nil {
-		cur.Position.Y += inputRow
-		if cur.Position.Y >= 0 && (m.height <= 0 || cur.Position.Y < m.height) {
-			v.Cursor = cur
+	if !m.approval.active {
+		if cur := m.input.Cursor(); cur != nil {
+			cur.Position.Y += inputRow
+			if cur.Position.Y >= 0 && (m.height <= 0 || cur.Position.Y < m.height) {
+				v.Cursor = cur
+			}
 		}
 	}
 	return v

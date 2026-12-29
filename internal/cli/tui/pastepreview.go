@@ -187,6 +187,14 @@ func (m Model) pasteEditHintLine(width int) string {
 // exists. Both View and relayout call it, so the rows painted and the rows
 // reserved cannot disagree.
 func (m Model) composerExtraLines(width int) []string {
+	if m.approval.active {
+		inner := width - 2
+		if inner < 1 {
+			inner = 1
+		}
+		return []string{m.theme.System.Render("  " + TruncateToWidth(
+			"Answer the dialog above to continue · your draft is kept", inner))}
+	}
 	if m.pasteEdit != nil {
 		if hint := m.pasteEditHintLine(width); hint != "" {
 			return []string{hint}

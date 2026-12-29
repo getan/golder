@@ -65,15 +65,37 @@ func TestChoiceCardShowsQuestionOptionsAndOther(t *testing.T) {
 	if len(m.approval.rows) != 3 {
 		t.Fatalf("rows = %d, want 2 options + Other", len(m.approval.rows))
 	}
+	if m.approval.selected != -1 {
+		t.Fatalf("selected = %d, want no pre-selected option", m.approval.selected)
+	}
+	plain := stripANSI(view)
+	if strings.Contains(plain, "✓") {
+		t.Fatalf("active choice card must not show an answered checkmark:\n%s", plain)
+	}
+	for _, want := range []string{"○ lark-v1.5.73", "○ v1.6.22", "○ Other — type a different answer"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("active choice card missing unselected marker %q:\n%s", want, plain)
+		}
+	}
 }
 
 // TestChoiceCardMandatoryAndDigitSelects: Esc must not dismiss the card and
-// unrelated keys must not leak into the composer; a digit picks its option.
+// unrelated keys must not leak into the composer; a digit selects an option,
+// and Enter confirms it. Enter with no selection must not submit the default.
 func TestChoiceCardMandatoryAndDigitSelects(t *testing.T) {
 	reply := make(chan agenttool.AskUserAnswer, 1)
 	m := NewModel(Options{})
 	m.openChoice(testChoiceRequest(), reply)
 
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.approval.active {
+		t.Fatal("Enter with no selection must keep the mandatory choice card open")
+	}
+	select {
+	case ans := <-reply:
+		t.Fatalf("Enter with no selection answered the choice: %+v", ans)
+	default:
+	}
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if !m.approval.active {
 		t.Fatal("Esc must not dismiss the mandatory choice card")
@@ -83,11 +105,21 @@ func TestChoiceCardMandatoryAndDigitSelects(t *testing.T) {
 		t.Fatalf("Esc answered the choice: %+v", ans)
 	default:
 	}
-	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if !m.approval.active || m.input.Value() != "" {
 		t.Fatalf("unrelated key leaked or closed the card: active=%t input=%q", m.approval.active, m.input.Value())
 	}
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: '2', Text: "2"})
+	if !m.approval.active || m.approval.selected != 1 {
+		t.Fatalf("digit selection = active:%t selected:%d, want active row 1",
+			m.approval.active, m.approval.selected)
+	}
+	select {
+	case ans := <-reply:
+		t.Fatalf("digit answered before Enter: %+v", ans)
+	default:
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ans := awaitChoice(t, reply)
 	if ans.Index != 1 || ans.Label != "v1.6.22" || ans.Custom {
 		t.Fatalf("answer = %+v, want option 2 (v1.6.22)", ans)
@@ -102,6 +134,10 @@ func TestChoiceCardArrowAndEnterSelect(t *testing.T) {
 	m := NewModel(Options{})
 	m.openChoice(testChoiceRequest(), reply)
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.approval.selected != 0 {
+		t.Fatalf("first Down selected %d, want first row 0", m.approval.selected)
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ans := awaitChoice(t, reply)
 	if ans.Index != 1 || ans.Label != "v1.6.22" {
@@ -109,6 +145,101 @@ func TestChoiceCardArrowAndEnterSelect(t *testing.T) {
 	}
 	if m.approval.active {
 		t.Error("the card must close after Enter")
+	}
+}
+
+// TestChoiceCardTypingStartsOtherAndPreservesComposerDraft pins Codex parity:
+// typing while the option list is focused switches into the free-form answer
+// instead of dropping the keystroke, while the real composer draft stays put.
+func TestChoiceCardTypingStartsOtherAndPreservesComposerDraft(t *testing.T) {
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m := NewModel(Options{})
+	m.input.SetValue("existing composer draft")
+	m.openChoice(testChoiceRequest(), reply)
+
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if !m.approval.active || !m.approval.choiceTyping || m.approval.choiceDraft != "x" {
+		t.Fatalf("typing on options did not open Other: active=%t typing=%t draft=%q",
+			m.approval.active, m.approval.choiceTyping, m.approval.choiceDraft)
+	}
+	if got := m.input.Value(); got != "existing composer draft" {
+		t.Fatalf("typing leaked into composer: %q", got)
+	}
+	select {
+	case ans := <-reply:
+		t.Fatalf("typing answered before Enter: %+v", ans)
+	default:
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if m.approval.choiceDraft != "xy" {
+		t.Fatalf("choice draft = %q, want xy", m.approval.choiceDraft)
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if ans := awaitChoice(t, reply); !ans.Custom || ans.Label != "xy" {
+		t.Fatalf("typed answer = %+v, want custom xy", ans)
+	}
+	if got := m.input.Value(); got != "existing composer draft" {
+		t.Fatalf("composer draft = %q after answer, want it preserved", got)
+	}
+}
+
+// TestChoiceCardEnterNeverQueuesExistingDraft pins the modal contract while a
+// run is active: the composer cursor is hidden, Enter only acts on the card
+// (and needs an explicit selection first), and the existing draft is neither
+// queued nor replaced.
+func TestChoiceCardEnterNeverQueuesExistingDraft(t *testing.T) {
+	m := NewModel(Options{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = next.(Model)
+	m.running = true
+	m.input.SetValue("draft before ask")
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m.openChoice(testChoiceRequest(), reply)
+	m.relayout()
+
+	if m.approval.selected != -1 {
+		t.Fatalf("selected = %d, want no pre-selected row", m.approval.selected)
+	}
+	if m.View().Cursor != nil {
+		t.Fatal("composer cursor is still visible while the choice card owns the keyboard")
+	}
+	frame := stripANSI(m.View().Content)
+	if strings.Contains(frame, "✓") {
+		t.Fatalf("question frame shows a confirmation checkmark before confirmation:\n%s", frame)
+	}
+	if !strings.Contains(frame, "Answer the dialog above to continue") {
+		t.Fatalf("paused composer hint missing:\n%s", frame)
+	}
+
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.approval.active {
+		t.Fatal("Enter without selection closed the choice card")
+	}
+	select {
+	case ans := <-reply:
+		t.Fatalf("Enter without selection answered: %+v", ans)
+	default:
+	}
+	if got := m.input.Value(); got != "draft before ask" {
+		t.Fatalf("draft changed on Enter: %q", got)
+	}
+	if got := m.steerQ.snapshot(); len(got) != 0 {
+		t.Fatalf("Enter queued the composer draft: %q", got)
+	}
+
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if ans := awaitChoice(t, reply); ans.Index != 0 || ans.Label != "lark-v1.5.73" {
+		t.Fatalf("confirmed answer = %+v, want the first option", ans)
+	}
+	if m.approval.active {
+		t.Fatal("card stayed open after Enter confirmation")
+	}
+	if got := m.input.Value(); got != "draft before ask" {
+		t.Fatalf("composer draft = %q after answering, want it preserved", got)
+	}
+	if got := m.steerQ.snapshot(); len(got) != 0 {
+		t.Fatalf("answering queued the composer draft: %q", got)
 	}
 }
 
@@ -293,7 +424,9 @@ func TestChoiceCardOtherBlankEscAndResume(t *testing.T) {
 	m := NewModel(Options{})
 	m.openChoice(testChoiceRequest(), reply)
 
-	// Enter on the highlighted Other row enters typing too (two downs).
+	// Enter on the highlighted Other row enters typing too (three downs from
+	// the no-selection start).
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.approval.selected != 2 {
@@ -384,6 +517,10 @@ func TestQueuedChoiceOpensAfterApproval(t *testing.T) {
 		t.Fatalf("queued choice should open next: active=%t kind=%q", m.approval.active, m.approval.kind)
 	}
 	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: '1', Text: "1"})
+	if !m.approval.active || m.approval.selected != 0 {
+		t.Fatalf("digit shortcut did not select option 1: active=%t selected=%d", m.approval.active, m.approval.selected)
+	}
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ans := awaitChoice(t, choiceReply)
 	if ans.Index != 0 || ans.Label != "lark-v1.5.73" {
 		t.Fatalf("choice answer = %+v, want option 1", ans)

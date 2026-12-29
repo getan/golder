@@ -52,6 +52,7 @@ func TestAskUserCardRunningIsCompact(t *testing.T) {
 		"lark-v1.5.73", "marker tag only",
 		"v1.6.22", "release tag and build",
 		"Other", "type a different answer",
+		"✓",
 		"map[", "Ran ask_user", "[map[",
 	} {
 		if strings.Contains(out, unwanted) {
@@ -80,8 +81,11 @@ func TestChoicePromptIsNotDuplicatedInTranscript(t *testing.T) {
 	if strings.Count(frame, "lark-v1.5.73") != 1 || strings.Count(frame, "v1.6.22") != 1 {
 		t.Errorf("options should appear only in the choice card:\n%s", frame)
 	}
-	if !strings.Contains(frame, "Asking a question") || !strings.Contains(frame, "Pick one option to continue.") {
+	if !strings.Contains(frame, "Asking a question") || !strings.Contains(frame, "Pick one option and press Enter to confirm.") {
 		t.Errorf("frame lost the compact status or choice prompt:\n%s", frame)
+	}
+	if strings.Contains(frame, "✓") {
+		t.Errorf("active choice frame shows a checkmark before confirmation:\n%s", frame)
 	}
 }
 
@@ -108,8 +112,19 @@ func TestAskUserCardMarksSelectedOption(t *testing.T) {
 	if strings.Contains(out, "map[") {
 		t.Errorf("finished card leaked raw arguments:\n%s", out)
 	}
-	if raw := card.render(DefaultTheme(), 80); !strings.Contains(raw, "48;5;39") {
+	raw := card.render(DefaultTheme(), 80)
+	if !strings.Contains(raw, "48;5;39") {
 		t.Errorf("picked option is not drawn on the blue selection background")
+	}
+	var rawLine string
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.Contains(stripANSI(line), "✓ v1.6.22") {
+			rawLine = line
+			break
+		}
+	}
+	if rawLine == "" || !strings.HasPrefix(rawLine, "  \x1b[") {
+		t.Fatalf("picked option highlight should be indented after two plain spaces: %q", rawLine)
 	}
 }
 

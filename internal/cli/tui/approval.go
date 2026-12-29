@@ -415,25 +415,12 @@ func (m *Model) approvalKey(key, text string) bool {
 	if key == "ctrl+c" {
 		return false
 	}
-	if m.approval.kind == "choice" && m.approval.choiceTyping {
-		m.choiceTypingKey(key, text)
-		return true
-	}
-	if m.approval.kind == "choice" && m.approval.choiceMulti {
-		switch key {
-		case "enter":
-			if m.approval.selected >= len(m.approval.choiceLabels) {
-				// The cursor is on Other: Enter opens its text input instead of
-				// submitting the checkboxes.
-				m.answerChoice(m.approval, choiceOther)
-			} else {
-				m.submitMultiChoice()
-			}
-			return true
-		case "space", " ":
-			m.toggleChoice(m.approval.selected)
+	if m.approval.kind == "choice" {
+		if m.approval.choiceTyping {
+			m.choiceTypingKey(key, text)
 			return true
 		}
+		return m.choiceCardKey(key, text)
 	}
 	switch key {
 	case "up":
@@ -449,11 +436,6 @@ func (m *Model) approvalKey(key, text string) bool {
 	case "enter":
 		m.answerApproval(m.approval.rows[m.approval.selected].value)
 	case "esc":
-		if m.approval.kind == "choice" {
-			// A choice card is mandatory: Esc does not dismiss it. Ctrl+C still
-			// interrupts the run above, which releases the card.
-			break
-		}
 		if m.approval.kind == "trust" {
 			// Cancel: untrusted for this session, nothing persisted. An empty
 			// value is decideTrust's "no answer" case.
@@ -502,6 +484,9 @@ func (m Model) approvalView(width int) string {
 	for i, row := range m.approval.rows {
 		tag := "  (" + row.key + ")"
 		label := row.label
+		if m.approval.kind == "choice" && !m.approval.choiceMulti {
+			label = "○ " + label
+		}
 		checked := false
 		if m.approval.choiceMulti && i < len(m.approval.choiceLabels) {
 			mark := "[ ]"
@@ -515,10 +500,10 @@ func (m Model) approvalView(width int) string {
 		if i == m.approval.selected {
 			if m.approval.kind == "choice" {
 				// A choice is read as a list of rows, not as a sentence: fill the
-				// selected text with the selection background so the cursor is
-				// unmistakable.
-				row := TruncateToWidth("› "+line+tag, width)
-				lines = append(lines, renderSelectedText(m.theme, row))
+				// option itself with the selection background so the cursor is
+				// unmistakable, while the cursor and shortcut hint stay outside
+				// the highlight.
+				lines = append(lines, renderSelectedRow(m.theme, "› ", line, m.theme.System.Render(tag)))
 			} else {
 				lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
 			}
@@ -526,7 +511,7 @@ func (m Model) approvalView(width int) string {
 			// A checked row keeps the same blue selection background when the
 			// cursor moves away, so the multi-select list reads like the
 			// single-select card rather than a second, dimmer state.
-			lines = append(lines, renderSelectedText(m.theme, TruncateToWidth("  "+line+tag, width)))
+			lines = append(lines, renderSelectedRow(m.theme, "  ", line, m.theme.System.Render(tag)))
 		} else {
 			lines = append(lines, TruncateToWidth(m.theme.System.Render("  "+line)+m.theme.System.Render(tag), width))
 		}

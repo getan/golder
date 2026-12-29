@@ -72,8 +72,8 @@ func (s *runSession) askUser(ctx context.Context, req agenttool.AskUserRequest) 
 }
 
 // openChoice arms the dialog for one ask_user call. The options become rows
-// with 1-based digit shortcuts, so Enter or the option's number answers; an
-// Other row is always appended for a typed answer the options do not cover.
+// with 1-based digit shortcuts that select a row; Enter confirms it. An Other
+// row is always appended for a typed answer the options do not cover.
 func (m *Model) openChoice(req agenttool.AskUserRequest, reply chan agenttool.AskUserAnswer) {
 	diagtrace.Event("approval", "open choice running=%t", m.running)
 	m.menu.close()
@@ -96,9 +96,14 @@ func (m *Model) openChoice(req agenttool.AskUserRequest, reply chan agenttool.As
 		key:   "o",
 		value: choiceOther,
 	})
-	detail := "Pick one option to continue."
+	detail := "Pick one option and press Enter to confirm."
+	selected := 0
 	if req.MultiSelect {
 		detail = "Space or a number toggles · Enter submits."
+	} else {
+		// No option is pre-selected: Enter from a pre-existing composer draft
+		// must not answer the question before the user has chosen anything.
+		selected = -1
 	}
 	m.approval = approvalDialog{
 		active:        true,
@@ -110,7 +115,99 @@ func (m *Model) openChoice(req agenttool.AskUserRequest, reply chan agenttool.As
 		choiceLabels:  labels,
 		choiceMulti:   req.MultiSelect,
 		choiceChecked: make(map[int]bool),
+		selected:      selected,
 	}
+}
+
+// moveChoiceSelection moves the highlighted row by delta. -1 means no row is
+// highlighted yet; the first Down selects the first row and Up selects the last.
+func (m *Model) moveChoiceSelection(delta int) {
+	d := &m.approval
+	n := len(d.rows)
+	if n == 0 {
+		return
+	}
+	if d.selected < 0 || d.selected >= n {
+		if delta > 0 {
+			d.selected = 0
+		} else {
+			d.selected = n - 1
+		}
+		return
+	}
+	d.selected = (d.selected + delta + n) % n
+}
+
+// choiceRowIndexForKey maps a row's single-key shortcut to its index.
+func choiceRowIndexForKey(rows []approvalRow, key string) int {
+	if key == "" {
+		return -1
+	}
+	for i, row := range rows {
+		if strings.EqualFold(row.key, key) {
+			return i
+		}
+	}
+	return -1
+}
+
+// choiceCardKey handles keys while the option list (not the Other input) owns
+// the choice card. Numbers select a row and Enter confirms it, so a stray Enter
+// never submits the default option. Typing while the option list is focused
+// switches into the Other answer instead of dropping the keystroke, matching
+// Codex's request_user_input overlay.
+func (m *Model) choiceCardKey(key, text string) bool {
+	d := m.approval
+	switch key {
+	case "up":
+		m.moveChoiceSelection(-1)
+		return true
+	case "down":
+		m.moveChoiceSelection(1)
+		return true
+	case "enter":
+		if d.choiceMulti {
+			if d.selected == len(d.rows)-1 {
+				m.answerChoice(d, choiceOther)
+				return true
+			}
+			m.submitMultiChoice()
+			return true
+		}
+		if d.selected < 0 || d.selected >= len(d.rows) {
+			return true
+		}
+		m.answerApproval(d.rows[d.selected].value)
+		return true
+	case "space", " ":
+		if d.choiceMulti && d.selected >= 0 && d.selected < len(d.choiceLabels) {
+			m.toggleChoice(d.selected)
+		}
+		return true
+	case "esc":
+		// Mandatory choice: Esc does not dismiss it. Ctrl+C still reaches the
+		// shell's interrupt path above.
+		return true
+	}
+	if idx := choiceRowIndexForKey(d.rows, key); idx >= 0 {
+		if d.rows[idx].value == choiceOther {
+			m.answerChoice(d, choiceOther)
+			return true
+		}
+		if d.choiceMulti {
+			m.toggleChoiceIndex(d, d.rows[idx].value)
+		} else {
+			m.approval.selected = idx
+		}
+		return true
+	}
+	if text != "" {
+		// Typing while options are focused starts the free-form answer; Enter is
+		// still required to send it.
+		m.answerChoice(d, choiceOther)
+		m.approval.choiceDraft += text
+	}
+	return true
 }
 
 // answerChoice applies a chosen value: Other switches the open card to its

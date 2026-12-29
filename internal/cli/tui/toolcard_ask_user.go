@@ -242,7 +242,7 @@ func (c toolCard) renderAskUser(theme Theme, width int) string {
 		}
 		line := wrapBodyLine("  "+marker+" ", text, inner)
 		if selected {
-			b.WriteString("\n" + renderSelectedText(theme, line))
+			b.WriteString("\n" + renderSelectedWrapped(theme, line, "  ", bodyIndent))
 		} else {
 			b.WriteString("\n" + theme.System.Render(line))
 		}
@@ -252,7 +252,7 @@ func (c toolCard) renderAskUser(theme Theme, width int) string {
 	// a second, unexplained line.
 	switch {
 	case data.custom:
-		b.WriteString("\n" + renderSelectedText(theme, wrapBodyLine("  ✓ ", "Other: "+data.answer, inner)))
+		b.WriteString("\n" + renderSelectedWrapped(theme, wrapBodyLine("  ✓ ", "Other: "+data.answer, inner), "  ", bodyIndent))
 	case askUserHasOther(data.options):
 		// The model listed its own Other option; do not duplicate it.
 	case data.answered && len(data.selected) > 0:
