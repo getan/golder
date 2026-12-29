@@ -587,6 +587,11 @@ type modelsFetchedMsg struct {
 	key string
 }
 
+// modelPickerHint is the persistent key legend under the /model picker. The
+// forced-refresh key is included here (and in the transcript prompt) so it is
+// discoverable even when a fresh cache opens without a background fetch.
+const modelPickerHint = "↑↓ select · Enter switch · d set default · r refresh · Esc cancel"
+
 // openModelPicker opens immediately with fresh or stale cache (or a bundled
 // fallback/default). A stale or missing catalog refreshes off-loop and updates
 // the open picker when the result lands.
@@ -608,15 +613,31 @@ func (m Model) openModelPicker() (tea.Model, tea.Cmd) {
 		}
 	}
 	m.menu.openPickerDetailed(modelPickItems(m.live.ProviderName, ids), m.live.Model, "model")
-	m.menu.pickHint = "↑↓ select · Enter switch · d set default · Esc cancel"
+	m.menu.pickHint = modelPickerHint
 	if !fresh {
 		m.menu.pickHint += " · refreshing…"
 	}
-	m.transcript.addSystem("Select a model (↑↓ + Enter, d sets the default, Esc cancels):")
+	m.transcript.addSystem("Select a model (↑↓ + Enter, d sets the default, r refreshes, Esc cancels):")
 	m.relayout()
 	if fresh {
 		return m, nil
 	}
+	return m, func() tea.Msg {
+		key := prompts.ModelCatalogKey(m.live)
+		ids, err := prompts.RefreshModelCatalog(m.live, m.session.creds)
+		return modelsFetchedMsg{ids: ids, err: err, key: key}
+	}
+}
+
+// refreshModelPicker starts a forced catalog fetch for an already-open /model
+// picker. It deliberately bypasses the TTL and session cache; the old rows stay
+// visible (and selectable) until the response updates the picker in place.
+func (m Model) refreshModelPicker() (tea.Model, tea.Cmd) {
+	if m.session == nil || m.live == nil {
+		return m, nil
+	}
+	m.menu.pickHint = modelPickerHint + " · refreshing…"
+	m.relayout()
 	return m, func() tea.Msg {
 		key := prompts.ModelCatalogKey(m.live)
 		ids, err := prompts.RefreshModelCatalog(m.live, m.session.creds)
@@ -635,7 +656,7 @@ func (m Model) applyModelsFetched(msg modelsFetchedMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if m.menu.picking() && m.menu.pickKind == "model" {
-			m.menu.pickHint = "↑↓ select · Enter switch · d set default · Esc cancel · refresh failed"
+			m.menu.pickHint = modelPickerHint + " · refresh failed"
 			m.transcript.addSystem(fmt.Sprintf("Model refresh failed; keeping cached list: %v", msg.err))
 			m.relayout()
 		}
@@ -664,7 +685,7 @@ func (m Model) applyModelsFetched(msg modelsFetchedMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	m.menu.pickHint = "↑↓ select · Enter switch · d set default · Esc cancel"
+	m.menu.pickHint = modelPickerHint
 	m.relayout()
 	return m, nil
 }
@@ -2560,6 +2581,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				case "model-level":
 					return m.setPickerDefaultLevel()
 				}
+			}
+		case "r", "R":
+			// Force a live catalog refresh even when the cache is fresh. Only
+			// the model picker owns this key; in the slash menu and other
+			// pickers it keeps its normal behavior.
+			if m.menu.picking() && m.menu.pickKind == "model" {
+				return m.refreshModelPicker()
 			}
 		case "esc", "ctrl+c":
 			// Ctrl+C is the shell's way out of a prompt, so with the popup or a

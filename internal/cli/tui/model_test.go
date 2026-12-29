@@ -1378,9 +1378,83 @@ func TestModelPickerAsyncFetch(t *testing.T) {
 	if !got2.(Model).menu.picking() {
 		t.Error("picker must stay open on refresh error")
 	}
+	if hint := got2.(Model).menu.pickHint; !strings.Contains(hint, "r refresh") || !strings.Contains(hint, "refresh failed") {
+		t.Errorf("error hint = %q, want r refresh and refresh failed", hint)
+	}
 	joined := strings.Join(blockTexts(got2.(Model).transcript), "\n")
 	if !strings.Contains(joined, "keeping cached list") {
 		t.Errorf("error should keep the cached list visible, got %q", joined)
+	}
+}
+
+// TestModelPickerForceRefreshKey: `r` triggers a live catalog refresh even when
+// the cache is fresh, shows the refreshing hint, and updates the open picker in
+// place while keeping the highlighted model selected.
+func TestModelPickerForceRefreshKey(t *testing.T) {
+	t.Setenv("GOLDER_HOME", t.TempDir())
+	m := NewModel(Options{})
+	m.session = &runSession{}
+	m.live.FetchedModels = []string{"m-a", "m-b"}
+	m.live.Model = "m-a"
+	m.live.ProviderName = "openai"
+
+	got, cmd := m.runSlash("/model")
+	if cmd != nil {
+		t.Fatalf("fresh cache: expected nil cmd, got %T", cmd)
+	}
+	m = got.(Model)
+	if !m.menu.picking() || m.menu.pickKind != "model" {
+		t.Fatalf("bare /model should open the model picker: picking=%v kind=%q", m.menu.picking(), m.menu.pickKind)
+	}
+	if !strings.Contains(m.menu.pickHint, "r refresh") {
+		t.Fatalf("model picker hint missing r refresh: %q", m.menu.pickHint)
+	}
+	for i, item := range m.menu.pick {
+		if item.Value == "m-b" {
+			m.menu.selected = i
+			break
+		}
+	}
+
+	got, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m = got.(Model)
+	if cmd == nil {
+		t.Fatal("r on the model picker should start a forced refresh")
+	}
+	if !strings.Contains(m.menu.pickHint, "r refresh") || !strings.Contains(m.menu.pickHint, "refreshing") {
+		t.Fatalf("refreshing hint = %q, want r refresh and refreshing", m.menu.pickHint)
+	}
+	if m.input.Value() != "" {
+		t.Fatalf("r leaked into the composer: %q", m.input.Value())
+	}
+
+	got, _ = m.applyModelsFetched(modelsFetchedMsg{
+		ids: []string{"m-c", "m-b"},
+		key: prompts.ModelCatalogKey(m.live),
+	})
+	m = got.(Model)
+	if !m.menu.picking() {
+		t.Fatal("refresh result should keep the model picker open")
+	}
+	var foundC, foundB, foundA bool
+	for _, item := range m.menu.pick {
+		switch item.Value {
+		case "m-c":
+			foundC = true
+		case "m-b":
+			foundB = true
+		case "m-a":
+			foundA = true
+		}
+	}
+	if !foundC || !foundB || foundA {
+		t.Fatalf("refreshed rows = %+v, want m-c and m-b but not m-a", m.menu.pick)
+	}
+	if m.menu.selected < 0 || m.menu.selected >= len(m.menu.pick) || m.menu.pick[m.menu.selected].Value != "m-b" {
+		t.Fatalf("refresh lost the selected row: selected=%d pick=%+v", m.menu.selected, m.menu.pick)
+	}
+	if m.menu.pickHint != modelPickerHint {
+		t.Errorf("hint after refresh = %q, want %q", m.menu.pickHint, modelPickerHint)
 	}
 }
 
