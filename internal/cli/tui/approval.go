@@ -475,7 +475,9 @@ func (m Model) approvalView(width int) string {
 	lines = append(lines, TruncateToWidth(m.theme.MenuHeader.Render("  "+TruncateToWidth(m.approval.title, rowWidth)), width))
 	if m.approval.kind == "choice" && m.approval.choiceTyping {
 		lines = append(lines, dim("Type your answer · Enter to send · Esc to go back"))
-		lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+choiceDraftPreview(m.approval.choiceDraft)+"▏"), width))
+		// The real terminal cursor is attached in Model.view(), so the IME
+		// candidate window follows this draft line's text end.
+		lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+choiceDraftVisible(m.approval.choiceDraft, width)), width))
 		return strings.Join(lines, "\n")
 	}
 	for _, d := range m.approval.detail {

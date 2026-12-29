@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/judge"
 )
 
@@ -279,6 +280,50 @@ func TestChoiceCardOtherAcceptsTypedAnswer(t *testing.T) {
 	}
 	if m.approval.active {
 		t.Error("the card must close after the typed answer is sent")
+	}
+}
+
+// TestChoiceCardOtherAnchorsIMEAtDraftEnd: the Other text field must report the
+// real terminal cursor at the end of the visible draft, with CJK width included,
+// so the IME candidate window follows the typing position instead of an old
+// hardware-cursor location.
+func TestChoiceCardOtherAnchorsIMEAtDraftEnd(t *testing.T) {
+	next, _ := NewModel(Options{}).Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := next.(Model)
+	reply := make(chan agenttool.AskUserAnswer, 1)
+	m.openChoice(testChoiceRequest(), reply)
+	m.relayout()
+
+	m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: 'n', Text: "n"})
+	for _, r := range "你好" {
+		m = pressChoiceKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if !m.approval.choiceTyping || m.approval.choiceDraft != "n你好" {
+		t.Fatalf("draft = %q, typing=%t, want n你好", m.approval.choiceDraft, m.approval.choiceTyping)
+	}
+
+	view := m.View()
+	if view.Cursor == nil {
+		t.Fatal("Other input must attach the real terminal cursor for the IME anchor")
+	}
+	draftRow := -1
+	for i, line := range strings.Split(view.Content, "\n") {
+		if strings.HasPrefix(stripANSI(line), "› n你好") {
+			draftRow = i
+			break
+		}
+	}
+	if draftRow < 0 {
+		t.Fatalf("Other draft line missing from view:\n%s", stripANSI(view.Content))
+	}
+	if view.Cursor.Position.Y != draftRow {
+		t.Errorf("cursor Y = %d, want draft row %d", view.Cursor.Position.Y, draftRow)
+	}
+	if want := 2 + ui.Width("n你好"); view.Cursor.Position.X != want {
+		t.Errorf("cursor X = %d, want %d at the end of the CJK draft", view.Cursor.Position.X, want)
+	}
+	if strings.Contains(view.Content, "▏") {
+		t.Errorf("fake block cursor remained in the Other input:\n%s", view.Content)
 	}
 }
 

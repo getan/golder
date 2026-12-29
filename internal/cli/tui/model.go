@@ -4898,7 +4898,7 @@ func (m Model) view() tea.View {
 		return tea.View{Content: m.applySelection(m.swarmView()), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
 	}
 
-	content, inputRow := m.renderContent()
+	content, anchors := m.renderContentWithAnchors()
 	content = m.applySelection(content)
 
 	// MouseModeCellMotion enables click/release/wheel events. It is off by
@@ -4917,9 +4917,16 @@ func (m Model) view() tea.View {
 	// IME candidate window follows (the old virtual cursor hid the real one, so
 	// the candidate popup landed in the wrong place). inputRow counts the frame
 	// rows above the editor; Cursor() already includes the wrapper's top rule.
-	if !m.approval.active {
+	// The choice card's Other draft lives in the modal slot above the composer,
+	// so renderContentWithAnchors records its row separately.
+	if m.approval.active && anchors.choiceTypingRow >= 0 {
+		cur := tea.NewCursor(choiceTypingCursorX(m.approval.choiceDraft, m.width), anchors.choiceTypingRow)
+		if cur.Position.Y >= 0 && (m.height <= 0 || cur.Position.Y < m.height) {
+			v.Cursor = cur
+		}
+	} else if !m.approval.active {
 		if cur := m.input.Cursor(); cur != nil {
-			cur.Position.Y += inputRow
+			cur.Position.Y += anchors.inputRow
 			if cur.Position.Y >= 0 && (m.height <= 0 || cur.Position.Y < m.height) {
 				v.Cursor = cur
 			}
@@ -4935,6 +4942,18 @@ func (m Model) view() tea.View {
 // zero-based frame row where the input editor starts, so View can offset the
 // real cursor onto the caret (the IME anchor).
 func (m Model) renderContent() (string, int) {
+	content, anchors := m.renderContentWithAnchors()
+	return content, anchors.inputRow
+}
+
+// frameAnchors records the frame rows where View must report a real terminal
+// cursor. choiceTypingRow is -1 unless the ask_user Other field is active.
+type frameAnchors struct {
+	inputRow        int
+	choiceTypingRow int
+}
+
+func (m Model) renderContentWithAnchors() (string, frameAnchors) {
 	width := m.width
 	if width <= 0 {
 		width = 80
@@ -4958,6 +4977,7 @@ func (m Model) renderContent() (string, int) {
 
 	var b strings.Builder
 	inputRow := 0
+	choiceTypingRow := -1
 	countRows := func(s string) int {
 		if s == "" {
 			return 0
@@ -5024,6 +5044,11 @@ func (m Model) renderContent() (string, int) {
 	// decision is pending the composer is unusable, so the slash menu (if it
 	// was open) is suppressed rather than stacked above it.
 	if dialog := m.approvalView(width); dialog != "" {
+		if m.approval.kind == "choice" && m.approval.choiceTyping {
+			// Choice-typing layout is title + hint + draft; the last row is the
+			// draft input whose end anchors the IME cursor.
+			choiceTypingRow = inputRow + countRows(dialog) - 1
+		}
 		b.WriteString(dialog)
 		b.WriteByte('\n')
 		inputRow += countRows(dialog)
@@ -5067,7 +5092,7 @@ func (m Model) renderContent() (string, int) {
 	// The status bar is the final line, pinned to the very bottom of the shell
 	// below the input editor.
 	b.WriteString(status)
-	return b.String(), inputRow
+	return b.String(), frameAnchors{inputRow: inputRow, choiceTypingRow: choiceTypingRow}
 }
 
 // queuedPreviewMaxLines caps how many message rows the mid-run queue preview

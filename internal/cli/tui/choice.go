@@ -26,6 +26,7 @@ import (
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/diagtrace"
 	"github.com/getan/golder/internal/judge"
 )
@@ -356,6 +357,33 @@ func choiceDraftPreview(text string) string {
 			return r
 		}
 	}, text)
+}
+
+// choiceDraftVisible returns the one-row draft clipped to the cells available
+// after the "› " prompt. The renderer and the IME cursor anchor share this so
+// the caret lands exactly at the end of the visible text.
+func choiceDraftVisible(text string, width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	return TruncateToWidth(choiceDraftPreview(text), max(0, width-2))
+}
+
+// choiceTypingCursorX returns the terminal column at the end of the Other
+// draft. CJK runes are two cells wide, so this must go through ui.Width rather
+// than counting runes.
+func choiceTypingCursorX(text string, width int) int {
+	if width <= 0 {
+		width = 80
+	}
+	x := 2 + ui.Width(choiceDraftVisible(text, width))
+	if x >= width {
+		x = width - 1
+	}
+	if x < 0 {
+		x = 0
+	}
+	return x
 }
 
 // submitChoiceDraft sends the typed Other answer when it is not blank and
