@@ -482,7 +482,7 @@ func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, cha
 			return nil, w.enqueueSteering(agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent("Manager answer: " + question.Answer)}))
 		}
 		return nil, nil
-	case "task.advise", "task.request_evidence", "worker.send":
+	case "task.advise", "task.request_evidence", "worker.send", "board.notify":
 		var msg manager.TaskMessage
 		if err := json.Unmarshal(params, &msg); err != nil {
 			return nil, err
@@ -520,6 +520,9 @@ func (w *worker) currentTask() manager.Task {
 
 func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen bool) {
 	prompt := task.Goal
+	if task.WorkspaceNote != "" {
+		prompt += task.WorkspaceNote
+	}
 	if (reopen || task.Attempt > 1) && len(task.Review.Comments) > 0 {
 		prompt += "\n\nManager review comments:\n- " + strings.Join(task.Review.Comments, "\n- ")
 	}
@@ -530,6 +533,9 @@ func (w *worker) runRuntimeTask(ctx context.Context, task manager.Task, reopen b
 		if len(task.Review.RequestedEvidence) > 0 {
 			prompt += "\nRequested evidence: " + strings.Join(task.Review.RequestedEvidence, "; ")
 		}
+	}
+	if len(task.BoardNotes) > 0 {
+		prompt += "\n\nShared swarm board mentions for you:\n" + strings.Join(task.BoardNotes, "\n")
 	}
 	w.mu.Lock()
 	w.messages = append(w.messages, agentcore.NewUserInput(agentcore.ContentList{agentcore.NewTextContent(prompt)}))

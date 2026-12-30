@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/manager"
+	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/redact"
 	"github.com/getan/golder/internal/workerproto"
 )
@@ -116,6 +118,48 @@ func (t *managerExplainTool) Execute(ctx context.Context, _ string, args json.Ra
 		return agentcore.AgentToolResult{}, err
 	}
 	return textResult("Explanation sent to manager."), nil
+}
+
+type boardPostTool struct{ worker *worker }
+
+func (*boardPostTool) Name() string { return "board_post" }
+func (*boardPostTool) Description() string {
+	return "Post a short coordination note to the shared swarm board. Mention @workerName only for a teammate who must act next; @coordinator reports to the coordinator. Board posts do not change task state or grant permissions."
+}
+func (*boardPostTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","maxLength":4000},"channel":{"type":"string","maxLength":64}},"required":["text"],"additionalProperties":false}`)
+}
+func (*boardPostTool) ExecutionMode() agentcore.ToolExecutionMode {
+	return agentcore.ToolExecutionParallel
+}
+func (t *boardPostTool) Execute(ctx context.Context, _ string, args json.RawMessage, _ agentcore.ToolUpdateFunc) (agentcore.AgentToolResult, error) {
+	var req struct {
+		Text    string `json:"text"`
+		Channel string `json:"channel"`
+	}
+	if err := json.Unmarshal(args, &req); err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	task := t.worker.currentTask()
+	if task.ID == "" {
+		return agentcore.AgentToolResult{}, errors.New("board_post: no active task")
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return agentcore.AgentToolResult{}, errors.New("board_post: text is required")
+	}
+	text := workerText(req.Text, 4000)
+	if t.worker.env.Permissions != nil &&
+		t.worker.env.Permissions.Mode() == permissions.Ask && manager.BoardMentionSteersWorker(text) {
+		return agentcore.AgentToolResult{}, errors.New("board_post: mentioning a worker requires operator confirmation; report this blocker instead of seeking a bypass")
+	}
+	payload, _ := json.Marshal(manager.BoardWorkerRequest{
+		TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance,
+		Text: text, Channel: workerText(req.Channel, 64),
+	})
+	if err := t.worker.notify(ctx, workerproto.ChannelEvents, "worker.board", payload); err != nil {
+		return agentcore.AgentToolResult{}, err
+	}
+	return textResult("Board post queued."), nil
 }
 
 type managerAnswerTool struct{ worker *worker }

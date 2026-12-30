@@ -14,6 +14,9 @@ type WorkerView struct {
 	ID, Name, Workspace, PaneID, SessionID, Project, Model string
 	Provider                                               string
 	Template                                               string
+	WorkspaceMode                                          string
+	Worktree                                               string
+	WorktreeBranch                                         string
 	Capabilities                                           []string
 	Instance                                               string
 	Status                                                 WorkerStatus
@@ -43,9 +46,14 @@ type WorkerScheduleView struct {
 }
 
 type WorkspaceView struct {
-	Workers    []WorkerView
-	Attention  []string
-	TotalUsage agentcore.TokenTotals
+	Workers       []WorkerView
+	Attention     []string
+	Tasks         []Task
+	Board         []BoardPost
+	Plan          SwarmPlan
+	BoardLastSeq  uint64
+	BoardNeedsYou int
+	TotalUsage    agentcore.TokenTotals
 }
 
 type ApprovalView struct {
@@ -69,10 +77,11 @@ func (m *Manager) View(now time.Time) WorkspaceView {
 }
 
 func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
-	view := WorkspaceView{Workers: make([]WorkerView, 0, len(workers)), Attention: []string{}}
+	view := WorkspaceView{Workers: make([]WorkerView, 0, len(workers)), Attention: []string{}, Tasks: make([]Task, 0, len(tasks))}
 	byWorker := make(map[string]Task)
 	usageByWorker := make(map[string]agentcore.TokenTotals)
 	for _, task := range tasks {
+		view.Tasks = append(view.Tasks, compactTaskForView(task))
 		for workerID, usage := range task.UsageByWorker {
 			total := usageByWorker[workerID]
 			total.AddSnapshotDelta(agentcore.TokenTotals{}, usage)
@@ -96,6 +105,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 	for _, worker := range workers {
 		row := WorkerView{ID: worker.ID, Name: worker.Name, Workspace: worker.Workspace, PaneID: worker.PaneID, SessionID: worker.SessionID, Instance: worker.WorkerInstance,
 			Project: worker.Project, Provider: worker.Provider, Model: worker.Model, Template: worker.Template, Capabilities: slices.Clone(worker.Capabilities),
+			WorkspaceMode: worker.WorkspaceMode, Worktree: worker.Worktree, WorktreeBranch: worker.WorktreeBranch,
 			Status: worker.Status, LastSeenAt: worker.LastSeenAt, ReadOnly: worker.GWPSocket == ""}
 		row.WorkerReason, row.LastError = worker.Reason, Brief(worker.LastError, 160)
 		row.TotalUsage = usageByWorker[worker.ID]
@@ -132,6 +142,53 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		return cmp.Or(cmp.Compare(taskPriority(a.TaskStatus), taskPriority(b.TaskStatus)), cmp.Compare(a.Workspace, b.Workspace), cmp.Compare(a.ID, b.ID))
 	})
 	return view
+}
+
+func compactTaskForView(task Task) Task {
+	task = cloneTask(task)
+	task.Goal = Brief(task.Goal, 800)
+	task.BlockedReason = Brief(task.BlockedReason, 160)
+	task.PathGrants = nil
+	task.WorktreeGrants = nil
+	task.UsageByWorker = nil
+	task.WorkerCursors = nil
+	task.Evidence = nil
+	task.ReviewHistory = nil
+	task.Advice = nil
+	task.Explanations = nil
+	task.BoardNotes = nil
+	task.WorkspaceNote = Brief(task.WorkspaceNote, 600)
+	// The reviewer UI fetches the full task before confirming approval; snapshots
+	// stay on the authoritative task record instead of every status projection.
+	task.WorktreeDiff = ""
+	task.WorktreeSnapshot = WorktreeSnapshot{}
+	task.Recommendation = Brief(task.Recommendation, 240)
+	task.Progress.Step = Brief(task.Progress.Step, 120)
+	task.Progress.LastTool = Brief(task.Progress.LastTool, 80)
+	task.Progress.OutputTail = BriefMultiline(task.Progress.OutputTail, 300)
+	task.Progress.FilesChanged = nil
+	task.Progress.Tests = Brief(task.Progress.Tests, 160)
+	task.Review.Comments = nil
+	task.Review.RequestedEvidence = nil
+	if task.Failure != nil {
+		failure := *task.Failure
+		failure.Message = Brief(failure.Message, 200)
+		failure.Source = Brief(failure.Source, 80)
+		task.Failure = &failure
+	}
+	questions := make([]Question, 0, 3)
+	for _, q := range task.Questions {
+		if q.Status != "open" || len(questions) >= 3 {
+			continue
+		}
+		q.Body = Brief(q.Body, 300)
+		q.Context = Brief(q.Context, 200)
+		q.Options = nil
+		q.Answer = ""
+		questions = append(questions, q)
+	}
+	task.Questions = questions
+	return task
 }
 
 // A live attempt or pending review takes precedence over historical failures

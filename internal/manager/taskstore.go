@@ -181,6 +181,7 @@ func cloneTask(task Task) Task {
 	task.WorkerCursors = maps.Clone(task.WorkerCursors)
 	task.UsageByWorker = maps.Clone(task.UsageByWorker)
 	task.PathGrants = slices.Clone(task.PathGrants)
+	task.WorktreeGrants = slices.Clone(task.WorktreeGrants)
 	task.Progress.FilesChanged = slices.Clone(task.Progress.FilesChanged)
 	task.Evidence = slices.Clone(task.Evidence)
 	task.Review = cloneReview(task.Review)
@@ -189,6 +190,7 @@ func cloneTask(task Task) Task {
 		task.ReviewHistory[i] = cloneReview(task.ReviewHistory[i])
 	}
 	task.Advice = slices.Clone(task.Advice)
+	task.BoardNotes = slices.Clone(task.BoardNotes)
 	task.Questions = slices.Clone(task.Questions)
 	for i := range task.Questions {
 		task.Questions[i].Options = slices.Clone(task.Questions[i].Options)

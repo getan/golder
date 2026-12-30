@@ -35,7 +35,7 @@ func (m *Manager) SendMessageAttempt(ctx context.Context, taskID, kind, body str
 }
 
 func (m *Manager) sendMessage(ctx context.Context, taskID, kind, body string, attempt int, instance string) (Task, error) {
-	method, ok := map[string]string{"send": "worker.send", "advice": "task.advise", "evidence": "task.request_evidence"}[kind]
+	method, ok := map[string]string{"send": "worker.send", "advice": "task.advise", "evidence": "task.request_evidence", "board": "board.notify"}[kind]
 	if !ok || strings.TrimSpace(body) == "" || len(body) > 4096 {
 		return Task{}, errors.New("manager: expected a nonempty message of at most 4096 bytes")
 	}

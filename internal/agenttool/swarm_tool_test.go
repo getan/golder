@@ -68,3 +68,51 @@ func TestSwarmReadOnlyAndUnboundToolFailClosed(t *testing.T) {
 		t.Fatalf("read-only status = %+v, %v; calls=%d", result, err, h.calls)
 	}
 }
+
+func TestSwarmBoardPlanPermissionSemantics(t *testing.T) {
+	h := &countingSwarmHandler{}
+	tool := &SwarmTool{}
+	mode := permissions.New(permissions.Auto)
+	tool.Bind(h, mode)
+	plain := json.RawMessage(`{"action":"board_post","text":"coordination note"}`)
+	mention := json.RawMessage(`{"action":"board_post","text":"@api please check"}`)
+	humanMention := json.RawMessage(`{"action":"board_post","text":"@you review this"}`)
+	plan := json.RawMessage(`{"action":"plan_set","plan":"{}"}`)
+	read := json.RawMessage(`{"action":"board_read"}`)
+	for _, raw := range []json.RawMessage{plain, mention, humanMention, plan, read} {
+		if tool.RequiresOperatorConfirmationFor(raw) {
+			t.Fatalf("auto mode requested confirmation for %s", raw)
+		}
+	}
+
+	mode.Set(permissions.ReadOnly)
+	for _, raw := range []json.RawMessage{plain, plan} {
+		result, err := tool.Execute(t.Context(), "ro-"+string(raw), raw, nil)
+		if err != nil || !result.IsError || h.calls != 0 {
+			t.Fatalf("read-only write %s = %+v, %v; calls=%d", raw, result, err, h.calls)
+		}
+	}
+	result, err := tool.Execute(t.Context(), "ro-read", read, nil)
+	if err != nil || result.IsError || h.calls != 1 {
+		t.Fatalf("read-only board_read = %+v, %v; calls=%d", result, err, h.calls)
+	}
+
+	mode.Set(permissions.Ask)
+	if tool.RequiresOperatorConfirmationFor(plain) || tool.RequiresOperatorConfirmationFor(humanMention) ||
+		tool.RequiresOperatorConfirmationFor(plan) || tool.RequiresOperatorConfirmationFor(read) {
+		t.Fatal("ask mode over-gated coordination actions without worker mention")
+	}
+	if !tool.RequiresOperatorConfirmationFor(mention) {
+		t.Fatal("ask mode did not gate board_post that steers a worker")
+	}
+	if _, err := tool.Execute(t.Context(), "ask-mention", mention, nil); err == nil || h.calls != 1 {
+		t.Fatalf("ask unconfirmed mention err=%v calls=%d", err, h.calls)
+	}
+	confirmed := agentcore.WithOperatorConfirmation(t.Context(), "ask-mention-confirmed", tool.Name(), mention)
+	if _, err := tool.Execute(confirmed, "ask-mention-confirmed", mention, nil); err != nil || h.calls != 2 {
+		t.Fatalf("confirmed mention err=%v calls=%d", err, h.calls)
+	}
+	if _, err := tool.Execute(t.Context(), "ask-plain", plain, nil); err != nil || h.calls != 3 {
+		t.Fatalf("ask plain board_post err=%v calls=%d", err, h.calls)
+	}
+}

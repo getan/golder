@@ -22,6 +22,7 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/execobserve"
 	"github.com/getan/golder/internal/execsess"
+	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/seatbelt"
@@ -247,6 +248,21 @@ func (t *BashTool) sandboxArgv(ctx context.Context, shell shellSpec, command, pe
 		policy.ReadOnlyFilesystem = true
 	}
 	seatbelt.RefusedPaths(&policy)
+	if store := grants.Process(); store != nil {
+		for _, g := range store.Entries().All() {
+			if g.Scope != grants.Exact {
+				continue
+			}
+			if g.Allow.Has(grants.Read) {
+				policy.ReadFiles = append(policy.ReadFiles, g.Path)
+			}
+			if g.Allow.Has(grants.Write) {
+				if info, err := os.Stat(g.Path); err == nil && info.Mode().IsRegular() {
+					policy.WriteFiles = append(policy.WriteFiles, g.Path)
+				}
+			}
+		}
+	}
 	if p := agentcore.ReadGrantFromContext(ctx); p != "" {
 		// A one-call read grant on a directory is a subtree: the tool-level
 		// check already treats children as covered, and a literal mount here
@@ -254,7 +270,7 @@ func (t *BashTool) sandboxArgv(ctx context.Context, shell shellSpec, command, pe
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
 			policy.ReadDirs = []string{p}
 		} else {
-			policy.ReadFiles = []string{p}
+			policy.ReadFiles = append(policy.ReadFiles, p)
 		}
 	}
 	if p := agentcore.WriteGrantFromContext(ctx); p != "" {
@@ -264,7 +280,7 @@ func (t *BashTool) sandboxArgv(ctx context.Context, shell shellSpec, command, pe
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
 			policy.WriteDirs = []string{p}
 		} else {
-			policy.WriteFiles = []string{p}
+			policy.WriteFiles = append(policy.WriteFiles, p)
 		}
 	}
 	if grant, ok := agentcore.ToolchainGrantFromContext(ctx); ok {

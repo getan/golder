@@ -1220,6 +1220,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateSwarm(msg)
 	case swarmReviewedMsg:
 		return m.finishSwarmReview(msg)
+	case swarmBoardPostedMsg:
+		return m.finishSwarmBoardPost(msg)
 	case mobileStartMsg:
 		return m.finishMobileRemote(msg)
 	case mobileActionMsg:
@@ -1651,6 +1653,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.approval.active {
 			return m.handleApprovalPaste(msg.Content)
 		}
+		if m.swarm.open && m.swarm.boardPosting && m.session != nil && m.session.swarm != nil {
+			m.appendSwarmBoardDraft(msg.Content)
+			m.relayout()
+			return m, nil
+		}
 		// Bracketed paste (e.g. Cmd+V / right-click paste): the terminal delivers
 		// the whole clipboard payload as one message. A multi-line paste is
 		// collapsed to a compact placeholder (expanded at submit); a single-line
@@ -1673,6 +1680,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.approval.active {
 			return m.handleApprovalPaste(msg.Content)
+		}
+		if m.swarm.open && m.swarm.boardPosting && m.session != nil && m.session.swarm != nil {
+			m.appendSwarmBoardDraft(msg.Content)
+			m.relayout()
+			return m, nil
 		}
 		// OSC52 clipboard read reply (from tea.ReadClipboard on Ctrl+V / Cmd+V).
 		// Route through the same collapse-or-insert path as bracketed paste.
@@ -1700,6 +1712,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.cancelResume(), nil
 		}
 		if !m.approval.active && !m.pendingTrust && !m.privateOperation() {
+			if m.swarm.open && m.swarm.boardPosting {
+				if handled, cmd := m.swarmBoardKey(msg); handled {
+					m.relayout()
+					return m, cmd
+				}
+			}
 			if handled, cmd := m.swarmKey(msg.String()); handled {
 				m.relayout()
 				return m, cmd
@@ -4895,7 +4913,11 @@ func (m Model) view() tea.View {
 		return tea.View{Content: m.providerKey.view(), AltScreen: m.altScreen()}
 	}
 	if m.swarmViewActive() {
-		return tea.View{Content: m.applySelection(m.swarmView()), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
+		v := tea.View{Content: m.applySelection(m.swarmView()), AltScreen: m.altScreen(), MouseMode: m.mouseMode()}
+		if cur := m.swarmBoardCursor(max(1, m.width)); cur != nil {
+			v.Cursor = cur
+		}
+		return v
 	}
 
 	content, anchors := m.renderContentWithAnchors()

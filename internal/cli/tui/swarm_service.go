@@ -29,23 +29,25 @@ import (
 // swarmController belongs to one conversation. Close detaches it for a session
 // switch; Shutdown additionally stops workers created by this controller.
 type swarmController struct {
-	core      *manager.Manager
-	project   string
-	sessionID string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	launch    manager.WorkerLaunch
-	creds     *provider.CredentialStore
-	perms     *permissions.State
-	observed  map[string]bool
-	created   map[string]string
-	calls     sync.WaitGroup
-	pending   int
-	closed    bool
-	closeDone chan struct{}
-	closeErr  error
-	schedules *workerSchedules
+	core       *manager.Manager
+	project    string
+	sessionID  string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	launch     manager.WorkerLaunch
+	creds      *provider.CredentialStore
+	perms      *permissions.State
+	observed   map[string]bool
+	created    map[string]string
+	calls      sync.WaitGroup
+	pending    int
+	closed     bool
+	closeDone  chan struct{}
+	closeErr   error
+	schedules  *workerSchedules
+	watchdog   manager.WatchdogState
+	boardLimit int
 }
 
 func newSwarmController(sessionID, project string, backend manager.Backend) (*swarmController, error) {
@@ -77,7 +79,7 @@ func newSwarmController(sessionID, project string, backend manager.Backend) (*sw
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{})}
+	c := &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{}), boardLimit: 120}
 	c.schedules = newWorkerSchedules(c)
 	return c, nil
 }
@@ -189,16 +191,18 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	var args struct {
-		Action, Name, Goal, Mode, TaskID, WorkerID, Instance, QuestionID, Message, Verdict, ScheduleID string
-		Attempt                                                                                        int
-		Comments                                                                                       []string
+		Action, Name, Goal, Brief, Mode, WorkspaceMode, TaskID, WorkerID, Instance, QuestionID, Message, Text, Channel, Verdict, ScheduleID, Plan string
+		Attempt                                                                                                                                   int
+		Since                                                                                                                                     uint64
+		MentionsOnly                                                                                                                              bool
+		Comments                                                                                                                                  []string
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid action")
 	}
 	switch args.Action {
 	case "status":
-		return c.scheduleView(), nil
+		return c.statusView(), nil
 	case "schedule_list":
 		return c.schedules.snapshot(args.WorkerID), nil
 	case "schedule_delete":
@@ -209,8 +213,53 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, errors.New("schedule not found or dispatch is already in progress")
 		}
 		return map[string]string{"workerId": args.WorkerID, "scheduleId": args.ScheduleID, "status": "deleted"}, nil
+	case "board_post":
+		if strings.TrimSpace(args.Text) == "" || len(args.Text) > manager.BoardTextMax {
+			return nil, errors.New("board_post requires bounded text")
+		}
+		post, notified, warnings, err := c.core.BoardPost(ctx, manager.BoardRequest{
+			Author: "coordinator", Text: args.Text, Channel: args.Channel, Kind: "post",
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"post": post, "seq": post.Seq, "notified": notified}
+		if len(warnings) > 0 {
+			out["warnings"] = warnings
+		}
+		return out, nil
+	case "board_read":
+		posts, next, hasMore, last, err := c.core.BoardReadBudget("coordinator", args.Since, args.Since > 0, args.MentionsOnly, 80, 50_000)
+		if err != nil {
+			return nil, err
+		}
+		lines := make([]string, len(posts))
+		for i, post := range posts {
+			lines[i] = manager.BoardPostLine(post, 0)
+		}
+		text := strings.Join(lines, "\n")
+		if text == "" {
+			text = "(nothing new)"
+		}
+		return map[string]any{"text": text, "last": last, "nextCursor": next, "hasMore": hasMore, "count": len(posts)}, nil
+	case "plan_set":
+		if strings.TrimSpace(args.Plan) == "" || len(args.Plan) > 16000 {
+			return nil, errors.New("plan_set requires a bounded JSON plan")
+		}
+		var plan manager.SwarmPlan
+		if err := json.Unmarshal([]byte(args.Plan), &plan); err != nil {
+			return nil, fmt.Errorf("plan_set: %w", err)
+		}
+		if err := c.core.SetPlan(plan); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "plan": c.core.Plan()}, nil
 	case "spawn":
-		if strings.TrimSpace(args.Name) == "" || strings.TrimSpace(args.Goal) == "" || len(args.Goal) > 4096 {
+		goal := strings.TrimSpace(args.Goal)
+		if goal == "" {
+			goal = strings.TrimSpace(args.Brief)
+		}
+		if strings.TrimSpace(args.Name) == "" || goal == "" || len(goal) > 4096 {
 			return nil, errors.New("spawn requires a worker name and bounded goal")
 		}
 		if args.Mode == "" {
@@ -218,6 +267,16 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		}
 		if args.Mode != "read" && args.Mode != "write" {
 			return nil, errors.New("mode must be read or write")
+		}
+		workspaceMode := args.WorkspaceMode
+		if workspaceMode == "" {
+			workspaceMode = manager.WorkspaceModeShared
+		}
+		if workspaceMode != manager.WorkspaceModeShared && workspaceMode != manager.WorkspaceModeWorktree {
+			return nil, errors.New("workspaceMode must be shared or worktree")
+		}
+		if workspaceMode == manager.WorkspaceModeWorktree && args.Mode != "write" {
+			return nil, errors.New("workspaceMode=worktree is only available for write workers")
 		}
 		c.mu.Lock()
 		if c.closed {
@@ -277,7 +336,7 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if args.Mode == "write" {
 			template = "coding"
 		}
-		createReq := manager.CreateWorkerRequest{Name: args.Name, Project: c.project, Template: template, Launch: &launch}
+		createReq := manager.CreateWorkerRequest{Name: args.Name, Project: c.project, Template: template, Launch: &launch, WorkspaceMode: workspaceMode}
 		if hostcompat.Resolve(os.Getenv).Multiplexer != hostcompat.MuxGolder {
 			digest := sha256.Sum256([]byte(c.sessionID + "\x00" + args.Name))
 			createReq.Workspace = fmt.Sprintf("sw-%x", digest[:10])
@@ -294,7 +353,13 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		c.created[worker.ID] = worker.WorkerInstance
 		c.mu.Unlock()
 		out := map[string]any{"workerId": worker.ID, "instance": worker.WorkerInstance, "status": worker.Status,
-			"providerReadiness": worker.ProviderState, "providerIssue": worker.ProviderIssue, "dispatchable": worker.Dispatchable()}
+			"providerReadiness": worker.ProviderState, "providerIssue": worker.ProviderIssue, "dispatchable": worker.Dispatchable(),
+			"project": worker.Project, "workspaceMode": worker.WorkspaceMode}
+		if worker.WorktreeBranch != "" {
+			out["worktree"] = worker.Worktree
+			out["worktreeBranch"] = worker.WorktreeBranch
+			out["worktreeBase"] = worker.WorktreeBase
+		}
 		if len(resourceNotices) > 0 {
 			out["resourceNotice"] = strings.Join(resourceNotices, "; ")
 		}
@@ -304,9 +369,9 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if err := c.checkWorkerBinding(worker.ID, worker.WorkerInstance); err != nil {
 			return nil, fmt.Errorf("worker %s was created but not assigned: %w", worker.ID, err)
 		}
-		req := manager.CreateTaskRequest{Goal: args.Goal, Mode: args.Mode}
+		req := manager.CreateTaskRequest{Goal: goal, Mode: args.Mode, WorkspaceNote: manager.WorkerWorkspaceNote(worker)}
 		if args.Mode == "write" {
-			req.Repo = c.project
+			req.Repo = worker.Project
 		}
 		task, err := c.core.CreateTask(ctx, req)
 		if err != nil {
@@ -319,7 +384,11 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		out["taskId"], out["attempt"], out["taskStatus"] = assigned.ID, assigned.Attempt, assigned.Status
 		return out, nil
 	case "assign":
-		if args.WorkerID == "" || args.Instance == "" || strings.TrimSpace(args.Goal) == "" || len(args.Goal) > 4096 {
+		goal := strings.TrimSpace(args.Goal)
+		if goal == "" {
+			goal = strings.TrimSpace(args.Brief)
+		}
+		if args.WorkerID == "" || args.Instance == "" || goal == "" || len(goal) > 4096 {
 			return nil, errors.New("assign requires workerId, instance and a bounded goal")
 		}
 		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
@@ -331,9 +400,13 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if args.Mode != "read" && args.Mode != "write" {
 			return nil, errors.New("mode must be read or write")
 		}
-		req := manager.CreateTaskRequest{Goal: args.Goal, Mode: args.Mode}
+		worker, ok := c.core.WorkersByID(args.WorkerID)
+		if !ok {
+			return nil, manager.ErrWorkerNotFound
+		}
+		req := manager.CreateTaskRequest{Goal: goal, Mode: args.Mode, WorkspaceNote: manager.WorkerWorkspaceNote(worker)}
 		if args.Mode == "write" {
-			req.Repo = c.project
+			req.Repo = worker.Project
 		}
 		task, err := c.core.CreateTask(ctx, req)
 		if err != nil {
@@ -397,6 +470,9 @@ func (c *swarmController) checkWorkerBinding(workerID, instance string) error {
 	worker, ok := c.core.WorkersByID(workerID)
 	if !ok || instance == "" || worker.WorkerInstance != instance {
 		return errors.New("worker instance changed; inspect status before retrying")
+	}
+	if worker.WorkspaceMode == manager.WorkspaceModeWorktree && worker.WorktreeSource != c.project {
+		return errors.New("worktree belongs to another project; create a new worker")
 	}
 	c.mu.Lock()
 	launch, perms := c.launch, c.perms
@@ -500,3 +576,38 @@ func (s *runSession) closeSwarm() {
 
 var _ agenttool.SwarmHandler = (*swarmController)(nil)
 var _ agentcore.AgentTool = (*agenttool.SwarmTool)(nil)
+
+func (c *swarmController) postBoardAsUser(ctx context.Context, text, channel string) (manager.BoardPost, []string, []string, error) {
+	return c.core.BoardPost(ctx, manager.BoardRequest{Author: "you", Text: text, Channel: channel, Kind: "post"})
+}
+
+// watchdogProbe reports whether an alert is due without consuming it. When no
+// alert is due it still commits quiet-clock/signature state so stale issues
+// clear promptly.
+func (c *swarmController) watchdogProbe(now time.Time, view manager.WorkspaceView) string {
+	c.mu.Lock()
+	state := c.watchdog
+	c.mu.Unlock()
+	observed := manager.ObserveWatchdog(now, view, state)
+	c.mu.Lock()
+	c.watchdog = observed
+	c.mu.Unlock()
+	return manager.WatchdogDue(now, view, observed)
+}
+
+// watchdogCommit consumes one due alert and records a watchdog board post.
+func (c *swarmController) watchdogCommit(now time.Time, view manager.WorkspaceView) string {
+	c.mu.Lock()
+	state := c.watchdog
+	c.mu.Unlock()
+	next, alert := manager.AcknowledgeWatchdog(now, view, state)
+	c.mu.Lock()
+	c.watchdog = next
+	c.mu.Unlock()
+	if alert != "" {
+		ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+		defer cancel()
+		_, _, _, _ = c.core.BoardPost(ctx, manager.BoardRequest{Author: "monitor", Text: alert, Kind: "watchdog"})
+	}
+	return alert
+}

@@ -100,8 +100,18 @@ type Worker struct {
 	Template       string            `json:"template,omitempty"`
 	GWPSocket      string            `json:"gwpSocket,omitempty"`
 	GWPTokenFile   string            `json:"gwpTokenFile,omitempty"`
-	StartedAt      time.Time         `json:"startedAt"`
-	LastSeenAt     time.Time         `json:"lastSeenAt"`
+	// WorkspaceMode records whether this worker shares the owner project or
+	// owns a dedicated git worktree. Worktree metadata is informational for
+	// the coordinator and UI; the worker's Project is already the real path.
+	WorkspaceMode     string    `json:"workspaceMode,omitempty"`
+	Worktree          string    `json:"worktree,omitempty"`
+	WorktreeBranch    string    `json:"worktreeBranch,omitempty"`
+	WorktreeBase      string    `json:"worktreeBase,omitempty"`
+	WorktreeGitDir    string    `json:"worktreeGitDir,omitempty"`
+	WorktreeCommonDir string    `json:"worktreeCommonDir,omitempty"`
+	WorktreeSource    string    `json:"worktreeSourceProject,omitempty"`
+	StartedAt         time.Time `json:"startedAt"`
+	LastSeenAt        time.Time `json:"lastSeenAt"`
 }
 
 // Dispatchable is the single admission predicate shared by projections and
@@ -165,26 +175,29 @@ func (l WorkerLaunch) PermitsAnonymous() bool {
 }
 
 type CreateWorkerRequest struct {
-	Name         string        `json:"name"`
-	Template     string        `json:"template,omitempty"`
-	Workspace    string        `json:"workspace,omitempty"`
-	Project      string        `json:"project"`
-	Provider     string        `json:"provider"`
-	Model        string        `json:"model"`
-	Thinking     string        `json:"thinking,omitempty"`
-	Role         string        `json:"role,omitempty"`
-	Capabilities []string      `json:"capabilities,omitempty"`
-	Launch       *WorkerLaunch `json:"-"`
+	Name          string        `json:"name"`
+	Template      string        `json:"template,omitempty"`
+	Workspace     string        `json:"workspace,omitempty"`
+	Project       string        `json:"project"`
+	Provider      string        `json:"provider"`
+	Model         string        `json:"model"`
+	Thinking      string        `json:"thinking,omitempty"`
+	Role          string        `json:"role,omitempty"`
+	Capabilities  []string      `json:"capabilities,omitempty"`
+	WorkspaceMode string        `json:"workspaceMode,omitempty"`
+	Launch        *WorkerLaunch `json:"-"`
 	// RequireNewWorkspace prevents a fresh swarm from adopting an existing
 	// workspace that merely happens to have the same generated name.
 	RequireNewWorkspace bool `json:"-"`
 }
 
 type CreateTaskRequest struct {
-	Goal     string `json:"goal"`
-	Assignee string `json:"assignee,omitempty"`
-	Repo     string `json:"repo,omitempty"`
-	Mode     string `json:"mode,omitempty"` // read or write
+	Goal          string   `json:"goal"`
+	Assignee      string   `json:"assignee,omitempty"`
+	Repo          string   `json:"repo,omitempty"`
+	Mode          string   `json:"mode,omitempty"` // read or write
+	BoardNotes    []string `json:"-"`
+	WorkspaceNote string   `json:"-"`
 }
 
 type ProgressRequest struct {
@@ -370,6 +383,7 @@ type Task struct {
 	UpdatedAt          time.Time                        `json:"updatedAt"`
 	WriteScope         WriteScope                       `json:"writeScope"`
 	PathGrants         []PathGrant                      `json:"pathGrants,omitempty"`
+	WorktreeGrants     []PathGrant                      `json:"worktreeGrants,omitempty"`
 	Progress           TaskProgress                     `json:"progress"`
 	UsageByWorker      map[string]agentcore.TokenTotals `json:"usageByWorker,omitempty"`
 	Evidence           []Evidence                       `json:"evidence,omitempty"`
@@ -383,6 +397,10 @@ type Task struct {
 	Recommendation     string                           `json:"recommendation,omitempty"`
 	RecommendedAttempt int                              `json:"recommendedAttempt,omitempty"`
 	RecommendedState   string                           `json:"recommendedState,omitempty"`
+	BoardNotes         []string                         `json:"boardNotes,omitempty"`
+	WorkspaceNote      string                           `json:"workspaceNote,omitempty"`
+	WorktreeDiff       string                           `json:"worktreeDiff,omitempty"`
+	WorktreeSnapshot   WorktreeSnapshot                 `json:"worktreeSnapshot,omitempty"`
 }
 
 func (task *Task) accumulateUsage(update agentcore.TokenTotals) {

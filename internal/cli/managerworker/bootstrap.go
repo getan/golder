@@ -78,7 +78,7 @@ func (w *worker) configure(raw json.RawMessage) error {
 		return errors.New("manager-worker: bootstrap provider did not match the selected route")
 	}
 	env.Permissions.Set(mode)
-	tools := make([]agentcore.AgentTool, 0, len(env.Tools)+6)
+	tools := make([]agentcore.AgentTool, 0, len(env.Tools)+7)
 	for _, tool := range env.Tools {
 		if slices.Contains(launch.AllowedTools, tool.Name()) {
 			switch tool.Name() {
@@ -89,7 +89,7 @@ func (w *worker) configure(raw json.RawMessage) error {
 			}
 		}
 	}
-	tools = append(tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w})
+	tools = append(tools, &managerAskTool{worker: w}, &managerExplainTool{worker: w}, &managerAnswerTool{worker: w}, &boardPostTool{worker: w})
 	for _, name := range []string{"task_progress", "task_evidence", "task_submit_review"} {
 		tools = append(tools, taskReportTool{worker: w, name: name})
 	}

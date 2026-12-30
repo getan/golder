@@ -7,8 +7,13 @@ import (
 	"sync"
 
 	"github.com/getan/golder/internal/agentcore"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissions"
 )
+
+func boardPostSteersWorker(text string) bool {
+	return manager.BoardMentionSteersWorker(text)
+}
 
 // SwarmHandler is installed by an interactive session after the operator opens
 // /swarm. The model cannot install or replace its own control plane.
@@ -26,16 +31,18 @@ func (*SwarmTool) Name() string { return "swarm" }
 func (*SwarmTool) Description() string {
 	return "Coordinate managed worker processes owned by this session after the operator opens /swarm. " +
 		"In Swarm mode use workers for delegated work, including read-only work (mode=read); do not substitute a task subagent. " +
-		"Spawn only independent work the user requested, give each worker a clear file scope, " +
+		"Spawn only independent work the user requested, give each worker a clear file scope and a self-contained brief, " +
 		"and review its result. Workers share the project tree and retain the normal security gates. " +
-		"spawn needs name and goal; assign needs workerId, instance and goal; wait needs taskId; " +
+		"spawn needs name and goal (or brief), optional mode=read|write and workspaceMode=shared|worktree; assign needs workerId, instance and goal; wait needs taskId; " +
 		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
 		"review needs taskId, attempt, instance and verdict; the coordinator inspects evidence and records ordinary task verdicts itself. Involve the user only for permission or security decisions. " +
 		"reopen needs taskId, attempt and instance; stop needs workerId and instance. " +
+		"board_post posts a coordination note (text, optional channel) and may mention @workerName; board_read returns posts (since optional, mentionsOnly optional); " +
+		"plan_set stores the structured overview JSON (goal, tasks, threads). " +
 		"schedule_list lists worker schedules; schedule_delete needs workerId and scheduleId. Schedules are session-local and never grant permissions."
 }
 func (*SwarmTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","status","wait","send","answer","review","reopen","stop","schedule_list","schedule_delete"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"scheduleId":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","status","wait","send","answer","review","reopen","stop","schedule_list","schedule_delete","board_post","board_read","plan_set"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"brief":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"workspaceMode":{"enum":["shared","worktree"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"scheduleId":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"text":{"type":"string","maxLength":16000},"channel":{"type":"string","maxLength":64},"since":{"type":"integer","minimum":1},"mentionsOnly":{"type":"boolean"},"plan":{"type":"string","maxLength":16000},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
 }
 func (*SwarmTool) ExecutionMode() agentcore.ToolExecutionMode { return agentcore.ToolExecutionParallel }
 
@@ -53,12 +60,22 @@ func (t *SwarmTool) RequiresOperatorConfirmationFor(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &args) != nil {
 		return true
 	}
-	if args.Action == "review" || args.Action == "schedule_list" || args.Action == "schedule_delete" {
+	if args.Action == "review" || args.Action == "schedule_list" || args.Action == "schedule_delete" ||
+		args.Action == "board_read" || args.Action == "plan_set" {
 		return false
 	}
 	t.mu.RLock()
 	mode := t.mode
 	t.mu.RUnlock()
+	if args.Action == "board_post" {
+		return mode != nil && mode.Mode() == permissions.Ask && boardPostSteersWorker(func() string {
+			var detail struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &detail)
+			return detail.Text
+		}())
+	}
 	return mode != nil && mode.Mode() == permissions.Ask && args.Action != "status" && args.Action != "wait"
 }
 
@@ -73,7 +90,8 @@ func (t *SwarmTool) Execute(ctx context.Context, id string, raw json.RawMessage,
 	if json.Unmarshal(raw, &args) != nil {
 		return errorResult("swarm: invalid action"), nil
 	}
-	if mode != nil && mode.Mode() == permissions.ReadOnly && args.Action != "status" && args.Action != "wait" && args.Action != "schedule_list" && args.Action != "schedule_delete" {
+	if mode != nil && mode.Mode() == permissions.ReadOnly && args.Action != "status" && args.Action != "wait" &&
+		args.Action != "schedule_list" && args.Action != "schedule_delete" && args.Action != "board_read" {
 		return errorResult("swarm: this action is unavailable in read-only mode"), nil
 	}
 	if t.RequiresOperatorConfirmationFor(raw) && !agentcore.OperatorConfirmedFor(ctx, id, t.Name(), raw) {

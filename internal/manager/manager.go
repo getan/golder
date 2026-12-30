@@ -45,12 +45,17 @@ func (e *WorkerProviderUnavailableError) Error() string { return e.Reason }
 
 // Manager owns the control-plane state. It is safe for concurrent use.
 type Manager struct {
-	root     string
-	backend  Backend
-	registry *Registry
-	tasks    *TaskStore
-	leases   *LeaseStore
-	paths    *PathPolicy
+	root              string
+	backend           Backend
+	registry          *Registry
+	tasks             *TaskStore
+	leases            *LeaseStore
+	paths             *PathPolicy
+	board             *BoardStore
+	plan              *PlanStore
+	reviewMu          sync.Mutex
+	boardDeliverMu    sync.Mutex
+	boardDeliverLocks map[string]*sync.Mutex
 
 	mu        sync.Mutex
 	replayMu  sync.Mutex
@@ -96,8 +101,19 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
+	board, err := openBoardStore(filepath.Join(root, "board.jsonl"), filepath.Join(root, "board.state.json"), true)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	plan, err := OpenPlanStore(filepath.Join(root, "plan.json"))
+	if err != nil {
+		unlock()
+		return nil, err
+	}
 	m := &Manager{
 		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(), paths: paths,
+		board: board, plan: plan,
 		auditPath: filepath.Join(root, "audit.jsonl"),
 		events:    make(chan Event, 256), wake: make(chan Event, 64), unlock: unlock, creating: make(map[string]bool),
 	}
@@ -142,6 +158,8 @@ const orphanDismissMinAge = time.Hour
 // HandleWorkerEvent applies a structured worker notification received over GWP.
 func (m *Manager) HandleWorkerEvent(ctx context.Context, workerID, method string, params json.RawMessage) error {
 	switch method {
+	case "worker.board":
+		return m.boardWorkerEvent(ctx, workerID, params)
 	case "task.progress":
 		var req ProgressRequest
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -396,7 +414,9 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 			if !ok || !result.alive || result.refreshed == nil || result.refreshed.WorkerInstance != worker.WorkerInstance {
 				continue
 			}
+			original := worker
 			worker = *result.refreshed
+			preserveWorkerWorkspaceMetadata(&worker, original)
 			worker.Reason, worker.LastError = "", ""
 			if err := m.registry.Upsert(ctx, worker); err != nil {
 				return err
@@ -447,8 +467,17 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	if req.Name == "" {
 		return Worker{}, errors.New("manager: worker name is required")
 	}
+	if err := validateWorkerName(req.Name); err != nil {
+		return Worker{}, err
+	}
 	if req.Project == "" {
 		return Worker{}, errors.New("manager: worker project is required")
+	}
+	if req.WorkspaceMode == "" {
+		req.WorkspaceMode = WorkspaceModeShared
+	}
+	if req.WorkspaceMode != WorkspaceModeShared && req.WorkspaceMode != WorkspaceModeWorktree {
+		return Worker{}, fmt.Errorf("manager: workspace mode must be %s or %s", WorkspaceModeShared, WorkspaceModeWorktree)
 	}
 	if m.backend == nil {
 		return Worker{}, errors.New("manager: no backend")
@@ -462,12 +491,12 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 		req.Workspace = m.DefaultWorkerWorkspace(req.Name)
 	}
 	for _, prior := range m.registry.List() {
-		if prior.Workspace == req.Workspace && prior.Name == req.Name {
+		if strings.EqualFold(prior.Name, req.Name) {
 			m.mu.Unlock()
-			return Worker{}, fmt.Errorf("manager: worker %q already exists in workspace %q", req.Name, req.Workspace)
+			return Worker{}, fmt.Errorf("manager: worker %q already exists in workspace %q", req.Name, prior.Workspace)
 		}
 	}
-	key := req.Workspace + "\x00" + req.Name
+	key := strings.ToLower(req.Name)
 	if m.creating[key] {
 		m.mu.Unlock()
 		return Worker{}, fmt.Errorf("manager: worker %q is already being created", req.Name)
@@ -481,11 +510,22 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 		m.mu.Unlock()
 		m.projectWrites.Done()
 	}()
-	worker, err := m.backend.CreateWorker(ctx, req)
+	workspaceInfo, cleanupWorkspace, err := m.prepareWorkerWorkspace(ctx, &req)
 	if err != nil {
 		return Worker{}, err
 	}
 	registered := false
+	if cleanupWorkspace != nil {
+		defer func() {
+			if !registered {
+				cleanupWorkspace()
+			}
+		}()
+	}
+	worker, err := m.backend.CreateWorker(ctx, req)
+	if err != nil {
+		return Worker{}, err
+	}
 	defer func() {
 		if !registered {
 			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -497,6 +537,16 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 		worker.ID = req.Name
 	}
 	worker.Name = req.Name
+	if err := validateWorkerCheckout(req, workspaceInfo, worker); err != nil {
+		return Worker{}, err
+	}
+	worker.WorkspaceMode = workspaceInfo.Mode
+	worker.Worktree = workspaceInfo.Worktree
+	worker.WorktreeBranch = workspaceInfo.Branch
+	worker.WorktreeBase = workspaceInfo.BaseCommit
+	worker.WorktreeGitDir = workspaceInfo.GitDir
+	worker.WorktreeCommonDir = workspaceInfo.CommonDir
+	worker.WorktreeSource = workspaceInfo.Source
 	if worker.Status == "" {
 		worker.Status = WorkerReady
 	}
@@ -535,6 +585,7 @@ func (m *Manager) StartWorker(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	preserveWorkerWorkspaceMetadata(&started, worker)
 	if started.WorkerInstance != worker.WorkerInstance {
 		if err := m.blockWorkerTasksLocked(id, "worker_stopped", EventTaskBlocked, TaskBlocked); err != nil {
 			return err
@@ -697,6 +748,10 @@ func (m *Manager) CreateTask(ctx context.Context, req CreateTaskRequest) (Task, 
 		WriteScope: WriteScope{Repo: req.Repo, Mode: mode},
 		Review:     Review{MaxRounds: 3},
 	}
+	if len(req.BoardNotes) > 0 {
+		task.BoardNotes = append([]string(nil), req.BoardNotes[:min(8, len(req.BoardNotes))]...)
+	}
+	task.WorkspaceNote = req.WorkspaceNote
 	return m.appendTaskLocked(EventTaskCreated, task)
 }
 
@@ -755,6 +810,7 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 		if err != nil {
 			return Task{}, err
 		}
+		preserveWorkerWorkspaceMetadata(&started, worker)
 		worker = started
 		if err := m.registry.Upsert(ctx, worker); err != nil {
 			return Task{}, err
@@ -778,6 +834,17 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", workerID, active.ID)
 		}
 	}
+	if err := validateWorktreeTaskAssignment(worker, task); err != nil {
+		return Task{}, err
+	}
+	if task.WriteScope.Mode == "write" && worker.WorkspaceMode == WorkspaceModeWorktree {
+		if err := ensureWorktreeClean(ctx, worker); err != nil {
+			return Task{}, err
+		}
+	}
+	recipientLock := m.boardRecipientLock(m.workerBoardName(worker))
+	recipientLock.Lock()
+	defer recipientLock.Unlock()
 	priorTask := cloneTask(task)
 	if priorTask.WriteScope.LeaseID != "" && priorTask.WorkerInstance != worker.WorkerInstance {
 		priorTask.WriteScope.LeaseID, priorTask.WriteScope.LeaseExpiresAt = "", time.Time{}
@@ -797,7 +864,11 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.PathGrants = m.PathGrants(workerID)
+	if task.WriteScope.Mode == "write" {
+		task.WorktreeGrants = worktreePathGrants(worker)
+	}
 	task.Status, task.BlockedReason = TaskDispatching, ""
+	notesSeq := m.applyBoardNotesToTask(&task, worker)
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
 		m.leases.Release(task.WriteScope.LeaseID)
@@ -831,7 +902,11 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	}
 	latest, _ := m.tasks.Get(task.ID)
 	latest.Status = TaskRunning
-	return m.appendTaskLocked(EventTaskAssigned, latest)
+	assigned, err = m.appendTaskLocked(EventTaskAssigned, latest)
+	if err == nil {
+		m.markBoardNotesRead(worker, notesSeq)
+	}
+	return assigned, err
 }
 
 // Progress records a worker progress snapshot.
@@ -882,16 +957,48 @@ func (m *Manager) AddEvidence(ctx context.Context, req EvidenceRequest) (Task, e
 // SubmitReview moves a task into manager review and wakes the manager.
 func (m *Manager) SubmitReview(ctx context.Context, taskID string, attempt int, instance string) (Task, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	task, err := m.taskAttemptLocked(taskID, attempt, instance)
 	if err != nil {
+		m.mu.Unlock()
 		return Task{}, err
 	}
 	switch task.Status {
 	case TaskDispatching, TaskRunning, TaskBlocked, TaskChangesRequested:
 	default:
+		m.mu.Unlock()
 		return Task{}, fmt.Errorf("manager: task %s is %s", taskID, task.Status)
 	}
+	if task.WriteScope.Mode == "write" {
+		if worker, ok := m.registry.Get(task.Assignee); ok && worker.WorkspaceMode == WorkspaceModeWorktree {
+			workerCopy, taskIDCopy := worker, task.ID
+			m.mu.Unlock()
+			snapshot, diff, err := m.worktreeSnapshotForReview(ctx, workerCopy, taskIDCopy)
+			if err != nil {
+				return Task{}, fmt.Errorf("manager: snapshot worktree task %s: %w", taskIDCopy, err)
+			}
+			m.mu.Lock()
+			task, err = m.taskAttemptLocked(taskID, attempt, instance)
+			if err != nil {
+				m.mu.Unlock()
+				return Task{}, err
+			}
+			switch task.Status {
+			case TaskDispatching, TaskRunning, TaskBlocked, TaskChangesRequested:
+			default:
+				m.mu.Unlock()
+				return Task{}, fmt.Errorf("manager: task %s is %s", taskID, task.Status)
+			}
+			currentWorker, ok := m.registry.Get(task.Assignee)
+			if !ok || currentWorker.WorkerInstance != workerCopy.WorkerInstance ||
+				currentWorker.Worktree != workerCopy.Worktree || currentWorker.Project != workerCopy.Project {
+				m.mu.Unlock()
+				return Task{}, errors.New("manager: worker changed while capturing worktree review snapshot; inspect it again")
+			}
+			task.WorktreeSnapshot = snapshot
+			task.WorktreeDiff = diff
+		}
+	}
+	defer m.mu.Unlock()
 	// A worker can finish before its blocking question is answered. Refusing the
 	// review would leave a finished worker with a task stuck in running; mark
 	// the review and keep the question open for the manager to see.
@@ -902,28 +1009,86 @@ func (m *Manager) SubmitReview(ctx context.Context, taskID string, attempt int, 
 }
 
 // ReviewTask applies a manager verdict.
-func (m *Manager) ReviewTask(_ context.Context, taskID string, req ReviewRequest) (Task, error) {
+func (m *Manager) ReviewTask(ctx context.Context, taskID string, req ReviewRequest) (Task, error) {
+	m.reviewMu.Lock()
+	defer m.reviewMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.closed {
+		m.mu.Unlock()
+		return Task{}, errors.New("manager: session closed")
+	}
 	task, ok := m.tasks.Get(taskID)
 	if !ok {
+		m.mu.Unlock()
 		return Task{}, ErrTaskNotFound
 	}
 	if task.Status != TaskReview {
+		m.mu.Unlock()
 		return Task{}, fmt.Errorf("manager: task %s is not in review", taskID)
 	}
 	if req.Attempt != 0 && req.Attempt != task.Attempt {
+		m.mu.Unlock()
 		return Task{}, errors.New("manager: stale review attempt")
 	}
 	if req.WorkerInstance != "" && req.WorkerInstance != task.WorkerInstance {
+		m.mu.Unlock()
 		return Task{}, errors.New("manager: stale review worker instance")
 	}
 	if !req.ExpectedUpdatedAt.IsZero() && !req.ExpectedUpdatedAt.Equal(task.UpdatedAt) {
+		m.mu.Unlock()
 		return Task{}, errors.New("manager: task changed since review was opened; inspect it again")
 	}
 	if req.Verdict != "approve" && req.Verdict != "needs_changes" && req.Verdict != "reject" {
+		m.mu.Unlock()
 		return Task{}, fmt.Errorf("manager: invalid review verdict %q", req.Verdict)
 	}
+	if req.Verdict == "approve" && task.WriteScope.Mode == "write" {
+		worker, ok := m.registry.Get(task.Assignee)
+		if task.WorktreeSnapshot.Commit != "" && (!ok || worker.WorkspaceMode != WorkspaceModeWorktree || worker.WorkerInstance != task.WorkerInstance) {
+			m.mu.Unlock()
+			return Task{}, errors.New("manager: reviewed worktree worker changed")
+		}
+		if ok && worker.WorkspaceMode == WorkspaceModeWorktree {
+			if err := validateWorktreeTaskAssignment(worker, task); err != nil {
+				m.mu.Unlock()
+				return Task{}, err
+			}
+			expectedUpdated := task.UpdatedAt
+			expectedAttempt := task.Attempt
+			expectedInstance := task.WorkerInstance
+			expectedSnapshot := task.WorktreeSnapshot
+			taskCopy, workerCopy := task, worker
+			m.mu.Unlock()
+			if err := verifyWorktreeSnapshot(ctx, taskCopy, workerCopy); err != nil {
+				return Task{}, fmt.Errorf("manager: verify worktree task %s snapshot: %w", taskID, err)
+			}
+			m.mu.Lock()
+			current, ok := m.tasks.Get(taskID)
+			if !ok {
+				m.mu.Unlock()
+				return Task{}, ErrTaskNotFound
+			}
+			if m.closed || current.Status != TaskReview || current.Attempt != expectedAttempt ||
+				current.WorkerInstance != expectedInstance || !current.UpdatedAt.Equal(expectedUpdated) ||
+				current.WorktreeSnapshot != expectedSnapshot {
+				m.mu.Unlock()
+				return Task{}, errors.New("manager: task changed while verifying worktree snapshot; inspect it again")
+			}
+			currentWorker, ok := m.registry.Get(current.Assignee)
+			if !ok || currentWorker.WorkerInstance != workerCopy.WorkerInstance ||
+				currentWorker.Worktree != workerCopy.Worktree || currentWorker.Project != workerCopy.Project ||
+				currentWorker.WorktreeBranch != workerCopy.WorktreeBranch {
+				m.mu.Unlock()
+				return Task{}, errors.New("manager: worker changed while verifying worktree snapshot; inspect it again")
+			}
+			if err := applyWorktreeSnapshot(ctx, current, currentWorker); err != nil {
+				m.mu.Unlock()
+				return Task{}, fmt.Errorf("manager: commit worktree task %s: %w", taskID, err)
+			}
+			task = current
+		}
+	}
+	defer m.mu.Unlock()
 	if len(task.ReviewHistory) == 0 && task.Review.Verdict != "" {
 		task.ReviewHistory = append(task.ReviewHistory, task.Review)
 	}
@@ -1124,6 +1289,7 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 		if err != nil {
 			return Task{}, err
 		}
+		preserveWorkerWorkspaceMetadata(&started, worker)
 		worker = started
 	}
 	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
@@ -1137,6 +1303,12 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 			return Task{}, fmt.Errorf("manager: worker %s is busy with task %s", task.Assignee, active.ID)
 		}
 	}
+	if err := validateWorktreeTaskAssignment(worker, task); err != nil {
+		return Task{}, err
+	}
+	recipientLock := m.boardRecipientLock(m.workerBoardName(worker))
+	recipientLock.Lock()
+	defer recipientLock.Unlock()
 	priorTask := cloneTask(task)
 	if priorTask.WriteScope.LeaseID != "" && priorTask.WorkerInstance != worker.WorkerInstance {
 		priorTask.WriteScope.LeaseID, priorTask.WriteScope.LeaseExpiresAt = "", time.Time{}
@@ -1162,8 +1334,12 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.PathGrants = m.PathGrants(task.Assignee)
+	if task.WriteScope.Mode == "write" {
+		task.WorktreeGrants = worktreePathGrants(worker)
+	}
 	task.Status, task.BlockedReason = TaskDispatching, ""
 	task.Progress = TaskProgress{}
+	notesSeq := m.applyBoardNotesToTask(&task, worker)
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
 		releaseNewLease()
@@ -1197,7 +1373,11 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	}
 	latest, _ := m.tasks.Get(task.ID)
 	latest.Status = TaskRunning
-	return m.appendTaskLocked(EventTaskAssigned, latest)
+	reopened, err := m.appendTaskLocked(EventTaskAssigned, latest)
+	if err == nil {
+		m.markBoardNotesRead(worker, notesSeq)
+	}
+	return reopened, err
 }
 
 func (m *Manager) rollbackDispatchLocked(ctx context.Context, priorTask Task, priorWorker Worker, attemptedLeaseID string) (Task, error) {
@@ -1429,6 +1609,7 @@ func (m *Manager) appendTaskLocked(kind EventKind, task Task) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	m.mirrorTaskEvent(kind, updated)
 	m.publish(kind, task.ID, task.Assignee, task.Attempt, task.WorkerInstance, updated)
 	return updated, nil
 }

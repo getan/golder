@@ -226,6 +226,43 @@ func scheduleOrigin(goal string) string {
 
 func (c *swarmController) scheduleView() manager.WorkspaceView {
 	view := c.core.View(time.Now())
+	view.Board = c.core.BoardTail(c.boardHistoryLimit())
+	for i := range view.Board {
+		view.Board[i].Text = manager.TruncateUTF8(view.Board[i].Text, 6000)
+	}
+	view.Plan = c.core.Plan()
+	view.BoardLastSeq = c.core.BoardLastSeq()
+	view.BoardNeedsYou = len(c.core.BoardUnread("you"))
+	c.attachSchedules(&view)
+	return view
+}
+
+func (c *swarmController) boardHistoryLimit() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.boardLimit <= 0 {
+		return 120
+	}
+	return c.boardLimit
+}
+
+func (c *swarmController) moreBoardHistory() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.boardLimit <= 0 {
+		c.boardLimit = 120
+	}
+	next := c.boardLimit * 2
+	if next > manager.BoardPostLimit {
+		next = manager.BoardPostLimit
+	}
+	if next > c.boardLimit {
+		c.boardLimit = next
+	}
+	return c.boardLimit
+}
+
+func (c *swarmController) attachSchedules(view *manager.WorkspaceView) {
 	for _, item := range c.schedules.snapshot("") {
 		for i := range view.Workers {
 			if view.Workers[i].ID == item.WorkerID {
@@ -234,6 +271,16 @@ func (c *swarmController) scheduleView() manager.WorkspaceView {
 			}
 		}
 	}
+}
+
+// statusView is the model-facing lightweight snapshot. Board history and full
+// task details are fetched explicitly through board_read/wait.
+func (c *swarmController) statusView() manager.WorkspaceView {
+	view := c.core.View(time.Now())
+	view.Plan = c.core.Plan()
+	view.BoardLastSeq = c.core.BoardLastSeq()
+	view.BoardNeedsYou = len(c.core.BoardUnread("you"))
+	c.attachSchedules(&view)
 	return view
 }
 
@@ -317,16 +364,25 @@ func (s *workerSchedules) dispatchDue(now time.Time) {
 	if err == nil {
 		issue = "dispatch failed or outcome is unknown; inspect before retrying"
 		goal := fmt.Sprintf("[Swarm scheduled task %s; originating task %s]\nOriginal task: %s\nFollow-up: %s", chosen.id, chosen.originTask, chosen.originGoal, strings.TrimSpace(prompt))
-		req := manager.CreateTaskRequest{Goal: goal, Mode: chosen.mode}
+		var boardWorker manager.Worker
+		workspaceNote := ""
+		if worker, ok := s.owner.core.WorkersByID(chosen.workerID); ok {
+			boardWorker = worker
+			workspaceNote = manager.WorkerWorkspaceNote(worker)
+		}
+		req := manager.CreateTaskRequest{Goal: goal, Mode: chosen.mode, WorkspaceNote: workspaceNote}
 		if chosen.mode == "write" {
 			req.Repo = s.owner.project
+			if boardWorker.Project != "" {
+				req.Repo = boardWorker.Project
+			}
 		}
 		task, err = s.owner.core.CreateTask(ctx, req)
+		if err == nil {
+			_, err = s.owner.core.AssignTaskInstance(ctx, task.ID, chosen.workerID, chosen.instance)
+		}
 	}
 	taskID := task.ID
-	if err == nil {
-		_, err = s.owner.core.AssignTaskInstance(ctx, taskID, chosen.workerID, chosen.instance)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	chosen.dispatching = false

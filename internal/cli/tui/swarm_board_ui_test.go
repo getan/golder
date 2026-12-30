@@ -1,0 +1,149 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/getan/golder/internal/manager"
+)
+
+func TestSwarmOverviewAndBoardViewsShowPlanAndWorktree(t *testing.T) {
+	m := NewModel(Options{})
+	m.width, m.height = 110, 32
+	m.swarm = swarmPanel{open: true, tab: "overview", selected: "w1", view: manager.WorkspaceView{
+		Tasks: []manager.Task{
+			{ID: "t1", Goal: "build board", Status: manager.TaskReview, Attempt: 1},
+			{ID: "t2", Goal: "needs approval", Status: manager.TaskBlocked, BlockedReason: "operator_required"},
+		},
+		Workers: []manager.WorkerView{{
+			ID: "w1", Name: "writer", TaskStatus: manager.TaskDone,
+			WorkspaceMode: manager.WorkspaceModeWorktree, Worktree: "/tmp/wt", WorktreeBranch: "swarm/writer",
+		}},
+		Plan: manager.SwarmPlan{
+			Goal:  manager.SwarmPlanGoal{Title: "Ship the board", Line: "coordinate independently"},
+			Tasks: map[string]string{"t1": "build board", "t2": "approval"},
+			Threads: []manager.SwarmPlanThread{{
+				ID: "th1", Title: "Board UI", Tasks: []string{"t1"},
+			}},
+		},
+		BoardNeedsYou: 1,
+		Board: []manager.BoardPost{
+			{Seq: 1, Author: "you", Text: "hello board"},
+			{Seq: 2, Author: "api", Text: "@you check this", Mentions: []string{"you"}},
+		},
+	}}
+
+	overview := ansi.Strip(m.swarmView())
+	for _, want := range []string{
+		"Overview", "Ship the board", "coordinate independently", "0 done / 2 tasks",
+		"1 review", "1 blocked", "Needs you", "build board", "writer",
+	} {
+		if !strings.Contains(overview, want) {
+			t.Fatalf("overview missing %q:\n%s", want, overview)
+		}
+	}
+
+	m.swarm.tab = "workers"
+	workers := ansi.Strip(m.swarmView())
+	for _, want := range []string{"worktree", "swarm/writer", "/tmp/wt"} {
+		if !strings.Contains(workers, want) {
+			t.Fatalf("workers view missing worktree field %q:\n%s", want, workers)
+		}
+	}
+
+	m.swarm.tab = "board"
+	board := ansi.Strip(m.swarmView())
+	for _, want := range []string{"#1 you", "hello board", "#2 api", "@you check this", "p post as you"} {
+		if !strings.Contains(board, want) {
+			t.Fatalf("board view missing %q:\n%s", want, board)
+		}
+	}
+}
+
+func TestSwarmBoardPostingKeysAndCursor(t *testing.T) {
+	c := newTestSwarm(t, &swarmTestBackend{})
+	m := NewModel(Options{})
+	m.width, m.height = 100, 30
+	m.session = &runSession{swarm: c, swarmMode: true}
+	m.swarm = swarmPanel{open: true, tab: "overview", view: manager.WorkspaceView{BoardNeedsYou: 2}}
+
+	if handled, _ := m.swarmKey("2"); !handled || m.swarm.tab != "board" || m.swarm.view.BoardNeedsYou != 0 {
+		t.Fatalf("tab switch = handled=%v tab=%q needs=%d", handled, m.swarm.tab, m.swarm.view.BoardNeedsYou)
+	}
+	if handled, _ := m.swarmKey("p"); !handled || !m.swarm.boardPosting {
+		t.Fatalf("p did not start board posting: handled=%v posting=%v", handled, m.swarm.boardPosting)
+	}
+	for _, key := range []string{"h", "i", "space", "你"} {
+		if handled, _ := m.swarmKey(key); !handled {
+			t.Fatalf("key %q was not consumed while posting", key)
+		}
+	}
+	if m.swarm.boardDraft != "hi 你" {
+		t.Fatalf("draft = %q, want %q", m.swarm.boardDraft, "hi 你")
+	}
+	m.swarmKey("backspace")
+	m.swarmKey("好")
+	if m.swarm.boardDraft != "hi 好" {
+		t.Fatalf("draft after backspace/input = %q", m.swarm.boardDraft)
+	}
+	m.swarmKey("esc")
+	if m.swarm.boardPosting || m.swarm.boardDraft != "" {
+		t.Fatalf("esc did not cancel posting: posting=%v draft=%q", m.swarm.boardPosting, m.swarm.boardDraft)
+	}
+	m.swarmKey("p")
+	m.swarmKey("h")
+	m.swarmKey("i")
+	handled, cmd := m.swarmKey("enter")
+	if !handled || cmd == nil || m.swarm.boardPosting || !m.swarm.boardSubmitting || m.swarm.boardDraft != "hi" {
+		t.Fatalf("enter submit = handled=%v cmd!=nil=%v posting=%v submitting=%v draft=%q", handled, cmd != nil, m.swarm.boardPosting, m.swarm.boardSubmitting, m.swarm.boardDraft)
+	}
+	msg, ok := cmd().(swarmBoardPostedMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("board post command = %#v", msg)
+	}
+	next, _ := m.finishSwarmBoardPost(msg)
+	m = next.(Model)
+	if m.swarm.boardSubmitting || m.swarm.boardDraft != "" {
+		t.Fatalf("successful post kept draft/submitting: submitting=%v draft=%q", m.swarm.boardSubmitting, m.swarm.boardDraft)
+	}
+
+	m.swarm.tab = "board"
+	m.swarm.boardPosting = true
+	m.swarm.boardDraft = "测试"
+	m.swarm.view = manager.WorkspaceView{Board: []manager.BoardPost{{Seq: 1, Author: "you", Text: "hi"}}}
+	cur := m.swarmBoardCursor(100)
+	if cur == nil {
+		t.Fatal("board posting has no real terminal cursor")
+	}
+	wantCol := ansi.StringWidth("  You › 测试")
+	if cur.Position.Y < 0 || cur.Position.Y >= m.height || cur.Position.X != wantCol {
+		t.Fatalf("board cursor position = %+v, want col=%d row<height", cur.Position, wantCol)
+	}
+}
+
+func TestSwarmMainStripShowsNeedsYou(t *testing.T) {
+	m := NewModel(Options{})
+	m.width = 100
+	m.session = &runSession{swarm: &swarmController{}, swarmMode: true}
+	m.swarm.view = manager.WorkspaceView{
+		BoardNeedsYou: 2,
+		Workers:       []manager.WorkerView{{ID: "w", Name: "writer", TaskStatus: manager.TaskDone}},
+	}
+	got := ansi.Strip(strings.Join(m.swarmLines(100), "\n"))
+	if !strings.Contains(got, "2 needs you") {
+		t.Fatalf("main strip missing needs-you count: %q", got)
+	}
+}
+
+func TestSwarmRoutingGuideCoversBoardPlanAndWatchdog(t *testing.T) {
+	for _, want := range []string{
+		"Brief contract", "Board and plan", "Watchdog and lifecycle",
+		"swarm board_post", "swarm board_read", "swarm plan_set", "workspaceMode=worktree",
+	} {
+		if !strings.Contains(swarmRoutingGuide, want) {
+			t.Fatalf("swarm routing guide missing %q", want)
+		}
+	}
+}

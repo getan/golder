@@ -17,7 +17,8 @@ func (w *worker) applyTaskPathGrants(task manager.Task) (*trust.Manager, error) 
 		Remembered: append([]grants.Grant(nil), w.baseGrants.Remembered...),
 		Session:    append([]grants.Grant(nil), w.baseGrants.Session...),
 	}
-	for _, row := range task.PathGrants {
+	allGrants := append(append([]manager.PathGrant(nil), task.PathGrants...), task.WorktreeGrants...)
+	for _, row := range allGrants {
 		caps, ok := grants.ParseCapability(row.Allow)
 		if !ok {
 			return nil, fmt.Errorf("manager-worker: invalid path grant for %s", row.Path)
