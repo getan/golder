@@ -244,7 +244,7 @@ func (c *swarmController) scheduleView() manager.WorkspaceView {
 	for i := range view.Board {
 		view.Board[i].Text = manager.TruncateUTF8(view.Board[i].Text, 6000)
 	}
-	view.Plan = c.core.Plan()
+	view.Plan, view.PlanStatus = c.core.PlanOverview()
 	view.BoardLastSeq = c.core.BoardLastSeq()
 	view.BoardNeedsYou = len(c.core.BoardUnread("you"))
 	c.attachSchedules(&view)
@@ -291,7 +291,7 @@ func (c *swarmController) attachSchedules(view *manager.WorkspaceView) {
 // task details are fetched explicitly through board_read/wait.
 func (c *swarmController) statusView() manager.WorkspaceView {
 	view := c.core.View(time.Now())
-	view.Plan = c.core.Plan()
+	view.Plan, view.PlanStatus = c.core.PlanOverview()
 	view.BoardLastSeq = c.core.BoardLastSeq()
 	view.BoardNeedsYou = len(c.core.BoardUnread("you"))
 	c.attachSchedules(&view)

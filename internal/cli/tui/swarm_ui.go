@@ -1052,6 +1052,93 @@ func swarmWorkerCleanupHint(worker manager.WorkerView) string {
 	}
 }
 
+func effectivePlanStatus(view manager.WorkspaceView) manager.PlanStatus {
+	status := view.PlanStatus
+	if status.Set || status.CurrentTaskID != "" || status.CurrentGoal != "" {
+		return status
+	}
+	if view.Plan.Configured() || len(view.Tasks) > 0 {
+		return manager.PlanStatusFor(view.Plan, status.Restored, view.Tasks)
+	}
+	return status
+}
+
+func planOverviewGoal(status manager.PlanStatus, planTitle, currentGoal string) (string, bool) {
+	switch {
+	case status.Set && !status.Stale && planTitle != "":
+		return planTitle, false
+	case status.Stale && currentGoal != "":
+		return currentGoal, true
+	case status.Set && !status.Stale && currentGoal != "":
+		return currentGoal, true
+	case planTitle != "":
+		return planTitle, false
+	case currentGoal != "":
+		return currentGoal, true
+	default:
+		return "No plan set", false
+	}
+}
+
+func planAgeLabel(updatedAt, now time.Time) string {
+	if updatedAt.IsZero() {
+		return "update time unknown"
+	}
+	age := now.Sub(updatedAt)
+	if age < 0 {
+		age = 0
+	}
+	switch {
+	case age < time.Minute:
+		return "updated just now"
+	case age < time.Hour:
+		return fmt.Sprintf("updated %dm ago", int(age/time.Minute))
+	case age < 24*time.Hour:
+		return fmt.Sprintf("updated %dh ago", int(age/time.Hour))
+	default:
+		return fmt.Sprintf("updated %dd ago", int(age/(24*time.Hour)))
+	}
+}
+
+func (m Model) planStatusLines(status manager.PlanStatus, planTitle string, showingCurrent bool) []string {
+	now := time.Now()
+	age := planAgeLabel(status.UpdatedAt, now)
+	if status.Set {
+		restored := ""
+		if status.Restored {
+			restored = " · restored from previous session"
+		}
+		if status.Stale {
+			text := fmt.Sprintf("  Plan may be stale · %s%s · %d newer task(s) since update", age, restored, status.NewerTasks)
+			lines := []string{m.theme.Warn.Render(text)}
+			if showingCurrent && status.CurrentTaskID != "" {
+				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    Showing current task %s (%s) instead; old plan kept below.",
+					manager.Brief(status.CurrentTaskID, 40), status.CurrentTaskStatus)))
+			}
+			if strings.TrimSpace(planTitle) != "" {
+				lines = append(lines, m.theme.System.Render("    Stale plan goal · "+manager.Brief(planTitle, 180)))
+			}
+			return lines
+		}
+		text := "  Plan · " + age + restored
+		if showingCurrent && strings.TrimSpace(planTitle) == "" && status.CurrentTaskID != "" {
+			text += fmt.Sprintf(" · plan has no goal title; showing current task %s", manager.Brief(status.CurrentTaskID, 40))
+		}
+		return []string{m.theme.System.Render(text)}
+	}
+	if status.CurrentGoal != "" {
+		text := "  Plan · No coordinator plan set · showing current task"
+		if status.CurrentTaskID != "" {
+			text += " " + manager.Brief(status.CurrentTaskID, 40)
+		}
+		if status.CurrentTaskStatus != "" {
+			text += " (" + string(status.CurrentTaskStatus) + ")"
+		}
+		return []string{m.theme.System.Render(text)}
+	}
+	return []string{m.theme.System.Render("  Plan · No coordinator plan set · use swarm plan_set or spawn/assign with plan when useful")}
+}
+
 func (m Model) swarmView() string {
 	width := m.width
 	if width <= 0 {
@@ -1280,14 +1367,16 @@ func (m Model) swarmOverviewView(width int) string {
 		m.swarmHeader("Overview"),
 		m.swarmTabBar("Esc/F7 close"),
 	}
-	title := strings.TrimSpace(view.Plan.Goal.Title)
-	if title == "" {
-		title = "No coordinator plan yet"
-	}
+	status := effectivePlanStatus(view)
+	planGoalTitle := strings.TrimSpace(view.Plan.Goal.Title)
+	planGoalLine := strings.TrimSpace(view.Plan.Goal.Line)
+	currentGoal := strings.TrimSpace(status.CurrentGoal)
+	title, showingCurrent := planOverviewGoal(status, planGoalTitle, currentGoal)
 	lines = append(lines, m.theme.Accent.Render("  Goal · ")+manager.Brief(title, 180))
-	if line := strings.TrimSpace(view.Plan.Goal.Line); line != "" {
-		lines = append(lines, m.theme.System.Render("    "+manager.Brief(line, 360)))
+	if status.Set && !status.Stale && planGoalTitle != "" && planGoalLine != "" {
+		lines = append(lines, m.theme.System.Render("    "+manager.Brief(planGoalLine, 360)))
 	}
+	lines = append(lines, m.planStatusLines(status, planGoalTitle, showingCurrent)...)
 	done, running, review, blocked, failed, changes := 0, 0, 0, 0, 0, 0
 	stalled := 0
 	for _, task := range view.Tasks {
@@ -1329,7 +1418,11 @@ func (m Model) swarmOverviewView(width int) string {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
-		lines = append(lines, m.theme.Accent.Render("  Plan"))
+		planLabel, planStyle := "  Plan", m.theme.Accent
+		if status.Set && status.Stale {
+			planLabel, planStyle = "  Plan · stale manual plan", m.theme.Warn
+		}
+		lines = append(lines, planStyle.Render(planLabel))
 		for _, key := range keys {
 			if m.height > 0 && len(lines) >= m.height-4 {
 				lines = append(lines, m.theme.System.Render("    … more plan items in the coordinator's plan"))
@@ -1346,7 +1439,11 @@ func (m Model) swarmOverviewView(width int) string {
 		}
 	}
 	if len(view.Plan.Threads) > 0 {
-		lines = append(lines, m.theme.Accent.Render("  Threads"))
+		threadLabel, threadStyle := "  Threads", m.theme.Accent
+		if status.Set && status.Stale {
+			threadLabel, threadStyle = "  Threads · stale manual plan", m.theme.Warn
+		}
+		lines = append(lines, threadStyle.Render(threadLabel))
 		for _, thread := range view.Plan.Threads {
 			if m.height > 0 && len(lines) >= m.height-3 {
 				break

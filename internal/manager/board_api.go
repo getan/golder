@@ -335,6 +335,22 @@ func (m *Manager) Plan() SwarmPlan { return m.plan.get() }
 // SetPlan validates and persists the overview structure.
 func (m *Manager) SetPlan(plan SwarmPlan) error { return m.plan.set(plan) }
 
+// ClearPlan removes the persisted manual plan so Overview falls back to live
+// task state instead of silently carrying an old goal into a new phase.
+func (m *Manager) ClearPlan() error { return m.plan.clear() }
+
+// PlanStatus derives plan freshness and current focus from live task state.
+func (m *Manager) PlanStatus() PlanStatus {
+	return PlanStatusFor(m.plan.get(), m.plan.wasRestored(), m.tasks.List())
+}
+
+// PlanOverview returns a coherent pair for projections: the manual plan and its
+// live status projection.
+func (m *Manager) PlanOverview() (SwarmPlan, PlanStatus) {
+	plan := m.plan.get()
+	return plan, PlanStatusFor(plan, m.plan.wasRestored(), m.tasks.List())
+}
+
 // BoardWorkerRequest is the bounded payload a worker posts to the board.
 type BoardWorkerRequest struct {
 	TaskID         string `json:"taskId"`

@@ -59,6 +59,7 @@ type WorkspaceView struct {
 	Tasks         []Task
 	Board         []BoardPost
 	Plan          SwarmPlan
+	PlanStatus    PlanStatus
 	BoardLastSeq  uint64
 	BoardNeedsYou int
 	TotalUsage    agentcore.TokenTotals

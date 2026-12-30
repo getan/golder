@@ -40,11 +40,12 @@ func (*SwarmTool) Description() string {
 		"Reusing a worker keeps its ID and task history; use rename when its role changes so the Workers list stays clear. " +
 		"Unused workers are cleaned up automatically: idle workers after the reuse window, then stopped/failed records after the retention window; active and scheduled workers are protected and task history stays available. " +
 		"board_post posts a coordination note (text, optional channel) and may mention @workerName; board_read returns posts (since optional, mentionsOnly optional); " +
-		"plan_set stores the structured overview JSON (goal, tasks, threads). " +
+		"plan_set stores the structured overview JSON (goal, tasks, threads) with its updatedAt; plan_clear removes it; spawn and assign may also include plan to publish it after dispatch. " +
+		"Overview derives freshness from live tasks: a plan older than newer tasks is marked stale and the current task goal is shown instead, and a restored plan is marked as restored from a previous session. " +
 		"schedule_list lists worker schedules; schedule_delete needs workerId and scheduleId. Schedules are session-local and never grant permissions."
 }
 func (*SwarmTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","rename","status","wait","send","answer","review","reopen","stop","schedule_list","schedule_delete","board_post","board_read","plan_set"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"brief":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"workspaceMode":{"enum":["shared","worktree"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"scheduleId":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"text":{"type":"string","maxLength":16000},"channel":{"type":"string","maxLength":64},"since":{"type":"integer","minimum":1},"mentionsOnly":{"type":"boolean"},"plan":{"type":"string","maxLength":16000},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"action":{"enum":["spawn","assign","rename","status","wait","send","answer","review","reopen","stop","schedule_list","schedule_delete","board_post","board_read","plan_set","plan_clear"]},"name":{"type":"string","maxLength":48},"goal":{"type":"string","maxLength":4096},"brief":{"type":"string","maxLength":4096},"mode":{"enum":["read","write"]},"workspaceMode":{"enum":["shared","worktree"]},"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1},"workerId":{"type":"string"},"instance":{"type":"string"},"scheduleId":{"type":"string"},"questionId":{"type":"string"},"message":{"type":"string","maxLength":4096},"text":{"type":"string","maxLength":16000},"channel":{"type":"string","maxLength":64},"since":{"type":"integer","minimum":1},"mentionsOnly":{"type":"boolean"},"plan":{"type":"string","maxLength":16000},"verdict":{"enum":["approve","needs_changes","reject"]},"comments":{"type":"array","items":{"type":"string"},"maxItems":8}},"required":["action"],"additionalProperties":false}`)
 }
 func (*SwarmTool) ExecutionMode() agentcore.ToolExecutionMode { return agentcore.ToolExecutionParallel }
 
@@ -63,7 +64,7 @@ func (t *SwarmTool) RequiresOperatorConfirmationFor(raw json.RawMessage) bool {
 		return true
 	}
 	if args.Action == "review" || args.Action == "schedule_list" || args.Action == "schedule_delete" ||
-		args.Action == "board_read" || args.Action == "plan_set" {
+		args.Action == "board_read" || args.Action == "plan_set" || args.Action == "plan_clear" {
 		return false
 	}
 	t.mu.RLock()

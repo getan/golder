@@ -78,15 +78,16 @@ func TestSwarmBoardPlanPermissionSemantics(t *testing.T) {
 	mention := json.RawMessage(`{"action":"board_post","text":"@api please check"}`)
 	humanMention := json.RawMessage(`{"action":"board_post","text":"@you review this"}`)
 	plan := json.RawMessage(`{"action":"plan_set","plan":"{}"}`)
+	clear := json.RawMessage(`{"action":"plan_clear"}`)
 	read := json.RawMessage(`{"action":"board_read"}`)
-	for _, raw := range []json.RawMessage{plain, mention, humanMention, plan, read} {
+	for _, raw := range []json.RawMessage{plain, mention, humanMention, plan, clear, read} {
 		if tool.RequiresOperatorConfirmationFor(raw) {
 			t.Fatalf("auto mode requested confirmation for %s", raw)
 		}
 	}
 
 	mode.Set(permissions.ReadOnly)
-	for _, raw := range []json.RawMessage{plain, plan} {
+	for _, raw := range []json.RawMessage{plain, plan, clear} {
 		result, err := tool.Execute(t.Context(), "ro-"+string(raw), raw, nil)
 		if err != nil || !result.IsError || h.calls != 0 {
 			t.Fatalf("read-only write %s = %+v, %v; calls=%d", raw, result, err, h.calls)
@@ -99,7 +100,7 @@ func TestSwarmBoardPlanPermissionSemantics(t *testing.T) {
 
 	mode.Set(permissions.Ask)
 	if tool.RequiresOperatorConfirmationFor(plain) || tool.RequiresOperatorConfirmationFor(humanMention) ||
-		tool.RequiresOperatorConfirmationFor(plan) || tool.RequiresOperatorConfirmationFor(read) {
+		tool.RequiresOperatorConfirmationFor(plan) || tool.RequiresOperatorConfirmationFor(clear) || tool.RequiresOperatorConfirmationFor(read) {
 		t.Fatal("ask mode over-gated coordination actions without worker mention")
 	}
 	if !tool.RequiresOperatorConfirmationFor(mention) {

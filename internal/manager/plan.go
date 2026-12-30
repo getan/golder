@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 // SwarmPlan is coordinator-authored structure shown in the Overview panel.
@@ -15,6 +17,10 @@ type SwarmPlan struct {
 	Goal    SwarmPlanGoal     `json:"goal,omitempty"`
 	Tasks   map[string]string `json:"tasks,omitempty"`
 	Threads []SwarmPlanThread `json:"threads,omitempty"`
+	// UpdatedAt is set by PlanStore when the coordinator publishes a plan. It
+	// is authoritative for staleness relative to Task.CreatedAt; callers
+	// cannot supply it through plan_set.
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
 
 type SwarmPlanGoal struct {
@@ -30,9 +36,10 @@ type SwarmPlanThread struct {
 }
 
 type PlanStore struct {
-	mu   sync.RWMutex
-	path string
-	plan SwarmPlan
+	mu       sync.RWMutex
+	path     string
+	plan     SwarmPlan
+	restored bool
 }
 
 func OpenPlanStore(path string) (*PlanStore, error) {
@@ -48,8 +55,116 @@ func OpenPlanStore(path string) (*PlanStore, error) {
 		if err := json.Unmarshal(data, &p.plan); err != nil {
 			return nil, fmt.Errorf("manager: invalid plan: %w", err)
 		}
+		if p.plan.Configured() {
+			p.restored = true
+			if p.plan.UpdatedAt.IsZero() {
+				if info, statErr := os.Stat(path); statErr == nil && !info.ModTime().IsZero() {
+					p.plan.UpdatedAt = info.ModTime().UTC()
+				}
+			}
+		}
 	}
 	return p, nil
+}
+
+// Configured reports whether a plan has any coordinator-authored content.
+func (p SwarmPlan) Configured() bool {
+	return strings.TrimSpace(p.Goal.Title) != "" || strings.TrimSpace(p.Goal.Line) != "" ||
+		len(p.Tasks) > 0 || len(p.Threads) > 0
+}
+
+// PlanStatus is a live projection over the persisted plan and current tasks.
+// It is never persisted; a manual plan can be fresh, stale, or restored while
+// the task/worker data beside it continues to update from authoritative state.
+type PlanStatus struct {
+	Set               bool       `json:"set"`
+	Restored          bool       `json:"restored,omitempty"`
+	UpdatedAt         time.Time  `json:"updatedAt,omitempty"`
+	Stale             bool       `json:"stale,omitempty"`
+	NewerTasks        int        `json:"newerTasks,omitempty"`
+	CurrentTaskID     string     `json:"currentTaskId,omitempty"`
+	CurrentTaskStatus TaskStatus `json:"currentTaskStatus,omitempty"`
+	CurrentGoal       string     `json:"currentGoal,omitempty"`
+}
+
+// PlanStatusFor derives freshness and the current focus from authoritative
+// task records. A newer task (CreatedAt after the plan update) marks the manual
+// plan stale; the current focus still comes from live tasks so an old plan is
+// never silently presented as the current task goal.
+func PlanStatusFor(plan SwarmPlan, restored bool, tasks []Task) PlanStatus {
+	status := PlanStatus{Set: plan.Configured(), UpdatedAt: plan.UpdatedAt}
+	if !status.Set {
+		status.UpdatedAt = time.Time{}
+		status.Restored = false
+	} else {
+		status.Restored = restored
+		if !plan.UpdatedAt.IsZero() {
+			for _, task := range tasks {
+				if task.CreatedAt.After(plan.UpdatedAt) {
+					status.NewerTasks++
+				}
+			}
+			status.Stale = status.NewerTasks > 0
+		}
+	}
+	if task, ok := currentPlanTask(tasks); ok {
+		status.CurrentTaskID = task.ID
+		status.CurrentTaskStatus = task.Status
+		status.CurrentGoal = task.Goal
+	}
+	return status
+}
+
+func currentPlanTask(tasks []Task) (Task, bool) {
+	var active, latest Task
+	var hasActive, hasLatest bool
+	for _, task := range tasks {
+		if isOpenPlanTask(task.Status) {
+			if !hasActive || planTaskMoreRecent(task, active) {
+				active, hasActive = task, true
+			}
+		}
+		if !hasLatest || planTaskMoreRecent(task, latest) {
+			latest, hasLatest = task, true
+		}
+	}
+	if hasActive {
+		return active, true
+	}
+	return latest, hasLatest
+}
+
+func isOpenPlanTask(status TaskStatus) bool {
+	switch status {
+	case TaskQueued, TaskDispatching, TaskRunning, TaskBlocked, TaskReview, TaskChangesRequested:
+		return true
+	}
+	return false
+}
+
+func planTaskMoreRecent(a, b Task) bool {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	return a.ID > b.ID
+}
+
+// ParseSwarmPlan decodes and validates coordinator plan input without changing
+// the persisted plan. This lets mutations such as spawn/assign reject an
+// invalid plan before creating workers or tasks.
+func ParseSwarmPlan(raw []byte) (SwarmPlan, error) {
+	var plan SwarmPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return SwarmPlan{}, fmt.Errorf("invalid plan JSON: %w", err)
+	}
+	clean, err := validateSwarmPlan(plan)
+	if err != nil {
+		return SwarmPlan{}, err
+	}
+	return clean, nil
 }
 
 func validateSwarmPlan(plan SwarmPlan) (SwarmPlan, error) {
@@ -118,11 +233,30 @@ func (p *PlanStore) set(plan SwarmPlan) error {
 	if err != nil {
 		return err
 	}
+	clean.UpdatedAt = time.Now().UTC()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := writeJSONAtomic(p.path, clean); err != nil {
 		return err
 	}
 	p.plan = clean
+	p.restored = false
 	return nil
+}
+
+func (p *PlanStore) clear() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := os.Remove(p.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	p.plan = SwarmPlan{}
+	p.restored = false
+	return nil
+}
+
+func (p *PlanStore) wasRestored() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.restored
 }

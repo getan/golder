@@ -223,6 +223,17 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid action")
 	}
+	var planUpdate *manager.SwarmPlan
+	if (args.Action == "spawn" || args.Action == "assign") && strings.TrimSpace(args.Plan) != "" {
+		if len(args.Plan) > 16000 {
+			return nil, errors.New("plan is too large")
+		}
+		plan, err := manager.ParseSwarmPlan([]byte(args.Plan))
+		if err != nil {
+			return nil, fmt.Errorf("plan: %w", err)
+		}
+		planUpdate = &plan
+	}
 	switch args.Action {
 	case "status":
 		return c.statusView(), nil
@@ -269,14 +280,21 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if strings.TrimSpace(args.Plan) == "" || len(args.Plan) > 16000 {
 			return nil, errors.New("plan_set requires a bounded JSON plan")
 		}
-		var plan manager.SwarmPlan
-		if err := json.Unmarshal([]byte(args.Plan), &plan); err != nil {
+		plan, err := manager.ParseSwarmPlan([]byte(args.Plan))
+		if err != nil {
 			return nil, fmt.Errorf("plan_set: %w", err)
 		}
 		if err := c.core.SetPlan(plan); err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "plan": c.core.Plan()}, nil
+		planView, planStatus := c.core.PlanOverview()
+		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus}, nil
+	case "plan_clear":
+		if err := c.core.ClearPlan(); err != nil {
+			return nil, err
+		}
+		planView, planStatus := c.core.PlanOverview()
+		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus}, nil
 	case "spawn":
 		goal := strings.TrimSpace(args.Goal)
 		if goal == "" {
@@ -406,6 +424,14 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, fmt.Errorf("worker %s and task %s created, but assignment failed: %w", worker.ID, task.ID, err)
 		}
 		out["taskId"], out["attempt"], out["taskStatus"] = assigned.ID, assigned.Attempt, assigned.Status
+		if planUpdate != nil {
+			if err := c.core.SetPlan(*planUpdate); err != nil {
+				return nil, fmt.Errorf("worker %s and task %s assigned, but plan update failed: %w", worker.ID, assigned.ID, err)
+			}
+			planView, planStatus := c.core.PlanOverview()
+			out["plan"] = planView
+			out["planStatus"] = planStatus
+		}
 		return out, nil
 	case "assign":
 		goal := strings.TrimSpace(args.Goal)
@@ -446,6 +472,11 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		assigned, err := c.core.AssignTaskInstance(ctx, task.ID, args.WorkerID, args.Instance)
 		if err != nil {
 			return nil, fmt.Errorf("task %s was queued but not assigned: %w", task.ID, err)
+		}
+		if planUpdate != nil {
+			if err := c.core.SetPlan(*planUpdate); err != nil {
+				return nil, fmt.Errorf("task %s was queued and assigned, but plan update failed: %w", assigned.ID, err)
+			}
 		}
 		return assigned, nil
 	case "rename":
