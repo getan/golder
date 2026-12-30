@@ -1632,23 +1632,27 @@ func (m Model) swarmBoardRenderedPosts(width int) []renderedBoardPost {
 	width = max(1, width)
 	rendered := make([]renderedBoardPost, 0, len(m.swarm.view.Board))
 	for _, post := range m.swarm.view.Board {
-		raw := "  " + manager.BoardPostLine(post, 0)
-		wrapped := wrapToWidth(raw, max(20, width))
+		seqPrefix := fmt.Sprintf("  #%d ", post.Seq)
+		plain := "  " + manager.BoardPostLine(post, 0)
+		bodyStyle := m.theme.Assistant
+		if post.Kind == "watchdog" || boardPostMentions(post, "you") {
+			bodyStyle = m.theme.Warn
+		}
+		styled := plain
+		switch {
+		case strings.HasPrefix(plain, seqPrefix+post.Author):
+			rest := plain[len(seqPrefix+post.Author):]
+			styled = m.theme.ToolBody.Render(seqPrefix) +
+				m.theme.BoardAuthor(post.Author, post.Kind).Render(post.Author) +
+				bodyStyle.Render(rest)
+		case strings.HasPrefix(plain, seqPrefix):
+			styled = m.theme.ToolBody.Render(seqPrefix) +
+				m.theme.BoardAuthor(post.Author, post.Kind).Render(plain[len(seqPrefix):])
+		}
+		wrapped := wrapToWidth(styled, max(20, width))
 		if len(wrapped) > 24 {
 			wrapped = wrapped[:24]
 			wrapped[23] = ansi.Truncate(wrapped[23], max(0, width-1), "") + "…"
-		}
-		for i := range wrapped {
-			line := wrapped[i]
-			switch {
-			case strings.EqualFold(post.Author, "you"):
-				line = m.theme.Accent.Render(line)
-			case post.Kind == "watchdog" || boardPostMentions(post, "you"):
-				line = m.theme.Warn.Render(line)
-			default:
-				line = m.theme.System.Render(line)
-			}
-			wrapped[i] = line
 		}
 		rendered = append(rendered, renderedBoardPost{post: post, lines: wrapped})
 	}

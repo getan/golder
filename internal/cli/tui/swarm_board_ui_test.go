@@ -130,6 +130,62 @@ func TestSwarmMainStripShowsNeedsYou(t *testing.T) {
 	}
 }
 
+func TestSwarmBoardAuthorRolesUseDistinctStyles(t *testing.T) {
+	theme := DefaultTheme()
+	roles := []struct{ author, kind string }{
+		{"you", "post"},
+		{"coordinator", "post"},
+		{"monitor", "watchdog"},
+		{"system", "post"},
+		{"api", "post"},
+		{"renamed-probe", "post"},
+	}
+	seen := make(map[string]string, len(roles))
+	for _, role := range roles {
+		key := theme.BoardAuthor(role.author, role.kind).Render("X")
+		if key == "X" {
+			t.Fatalf("%s/%s has no ANSI highlight", role.author, role.kind)
+		}
+		if prev, ok := seen[key]; ok {
+			t.Fatalf("board roles %q and %q share the same author style", prev, role.author)
+		}
+		seen[key] = role.author
+	}
+}
+
+func TestSwarmBoardHighlightsAuthorAndKeepsBodyReadable(t *testing.T) {
+	m := NewModel(Options{})
+	m.width, m.height = 120, 30
+	m.swarm = swarmPanel{open: true, tab: "board", view: manager.WorkspaceView{Board: []manager.BoardPost{
+		{Seq: 1, Author: "you", Text: "hello board", Kind: "post"},
+		{Seq: 2, Author: "coordinator", Text: "ship it", Kind: "post"},
+		{Seq: 3, Author: "api", Text: "plain body", Kind: "post"},
+	}}}
+
+	groups := m.swarmBoardRenderedPosts(120)
+	if len(groups) != 3 {
+		t.Fatalf("rendered board groups = %d, want 3", len(groups))
+	}
+	for i, want := range []struct {
+		author, kind, body, plain string
+	}{
+		{"you", "post", "hello board", "  #1 you: hello board"},
+		{"coordinator", "post", "ship it", "  #2 coordinator: ship it"},
+		{"api", "post", "plain body", "  #3 api: plain body"},
+	} {
+		line := groups[i].lines[0]
+		if !strings.Contains(line, m.theme.BoardAuthor(want.author, want.kind).Render(want.author)) {
+			t.Errorf("board line %q did not highlight author %q with its role style", line, want.author)
+		}
+		if !strings.Contains(line, m.theme.Assistant.Render(": "+want.body)) {
+			t.Errorf("board line %q did not render body %q in readable text style", line, want.body)
+		}
+		if got := ansi.Strip(line); got != want.plain {
+			t.Errorf("stripped board line = %q, want %q", got, want.plain)
+		}
+	}
+}
+
 func TestSwarmRoutingGuideCoversBoardPlanAndWatchdog(t *testing.T) {
 	for _, want := range []string{
 		"Brief contract", "Board and plan", "Watchdog and lifecycle",

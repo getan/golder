@@ -204,6 +204,34 @@ func DefaultTheme() Theme {
 	}
 }
 
+// BoardAuthor returns the highlight style for a board post's author role.
+// Operator, coordinator, watch and system roles use fixed distinct colors;
+// worker names map to a deterministic palette so different workers stay
+// visually distinct.
+func (t Theme) BoardAuthor(author, kind string) lipgloss.Style {
+	a := strings.ToLower(strings.TrimSpace(author))
+	switch a {
+	case "you":
+		return t.Accent.Bold(true)
+	case "coordinator":
+		return t.Success.Bold(true)
+	case "monitor", "watchdog":
+		return t.Warn.Bold(true)
+	case "system":
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("170")).Bold(true)
+	}
+	if strings.EqualFold(kind, "watchdog") {
+		return t.Warn.Bold(true)
+	}
+	palette := []string{"37", "141", "173", "81", "154", "208", "213", "75"}
+	h := uint32(2166136261)
+	for _, b := range []byte(a) {
+		h ^= uint32(b)
+		h *= 16777619
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(palette[int(h)%len(palette)])).Bold(true)
+}
+
 // renderSelectedText paints the text itself with the selection background. It
 // deliberately does not pad to the row width: a full-width bar is visually
 // louder than the choice needs, while a background that hugs the words is
