@@ -977,18 +977,27 @@ func swarmWorkerState(worker manager.WorkerView) string {
 		}
 		return state
 	}
-	state := string(worker.Status)
-	if worker.TaskStatus != "" {
-		state = string(worker.TaskStatus)
-		if worker.Status == manager.WorkerUnknown || worker.Status == manager.WorkerStopped || worker.Status == manager.WorkerFailed || worker.Status == manager.WorkerDestroyed {
-			state += " · worker " + string(worker.Status)
+	taskStatus := worker.TaskStatus
+	workerStatus := worker.Status
+	terminalWorker := workerStatus == manager.WorkerUnknown || workerStatus == manager.WorkerStopped ||
+		workerStatus == manager.WorkerFailed || workerStatus == manager.WorkerDestroyed
+	state := string(workerStatus)
+	if taskStatus != "" {
+		state = string(taskStatus)
+	}
+	if terminalWorker {
+		if taskStatus != "" {
+			state += " · worker " + string(workerStatus)
+		}
+		if reason := strings.TrimSpace(worker.WorkerReason); reason != "" {
+			state += " (" + manager.Brief(reason, 80) + ")"
 		}
 	}
 	if worker.ProviderState == manager.ProviderNotReady {
 		state += " · provider not ready"
-	} else if worker.Reason != "" {
-		state += " · " + manager.Brief(worker.Reason, 80)
-	} else if worker.TaskStatus == manager.TaskRunning || worker.TaskStatus == manager.TaskDispatching {
+	} else if reason := manager.Brief(worker.Reason, 80); reason != "" && !(terminalWorker && swarmWorkerReasonDuplicates(reason, worker)) {
+		state += " · " + reason
+	} else if !terminalWorker && (taskStatus == manager.TaskRunning || taskStatus == manager.TaskDispatching) {
 		step := worker.Step
 		if step == "" && worker.ActiveTool != "" {
 			step = "Running " + worker.ActiveTool
@@ -1001,6 +1010,30 @@ func swarmWorkerState(worker manager.WorkerView) string {
 		}
 	}
 	return state
+}
+
+// swarmWorkerReasonDuplicates reports whether a task's BlockedReason merely
+// repeats the worker status/reason already shown beside it. The common case is
+// task reason "worker_stopped" on a stopped worker; displaying both made the
+// row read "blocked · worker stopped · worker_stopped". Distinct task reasons
+// such as operator_required are still kept.
+func swarmWorkerReasonDuplicates(reason string, worker manager.WorkerView) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		s = strings.ReplaceAll(s, "_", " ")
+		return strings.Join(strings.Fields(s), " ")
+	}
+	r := norm(reason)
+	if r == "" {
+		return false
+	}
+	if r == "worker "+norm(string(worker.Status)) {
+		return true
+	}
+	if wr := norm(worker.WorkerReason); wr != "" && r == wr {
+		return true
+	}
+	return false
 }
 
 func cleanupWindowLabel(d time.Duration) string {

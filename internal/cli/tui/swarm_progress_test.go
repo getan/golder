@@ -62,3 +62,41 @@ func TestSwarmWorkerStateShowsElapsedAndStalledAlert(t *testing.T) {
 		t.Fatalf("overview missing stalled count: %q", overview)
 	}
 }
+
+func TestSwarmWorkerStateShowsWorkerExitReasonOnce(t *testing.T) {
+	blocked := manager.WorkerView{
+		Status: manager.WorkerStopped, WorkerReason: manager.WorkerReasonProcessExited,
+		TaskStatus: manager.TaskBlocked, Reason: "worker_stopped",
+	}
+	if got, want := swarmWorkerState(blocked), "blocked · worker stopped (process_exited)"; got != want {
+		t.Fatalf("blocked stopped state = %q, want %q", got, want)
+	}
+	if got := swarmWorkerState(blocked); strings.Contains(got, "worker_stopped") {
+		t.Fatalf("blocked state repeated the stop reason: %q", got)
+	}
+
+	done := manager.WorkerView{
+		Status: manager.WorkerStopped, WorkerReason: manager.WorkerReasonProcessExited,
+		TaskStatus: manager.TaskDone,
+	}
+	if got, want := swarmWorkerState(done), "done · worker stopped (process_exited)"; got != want {
+		t.Fatalf("done stopped state = %q, want %q", got, want)
+	}
+
+	unknown := manager.WorkerView{
+		Status: manager.WorkerUnknown, WorkerReason: manager.WorkerReasonStaleHeartbeat,
+		TaskStatus: manager.TaskRunning, Step: "Running read",
+	}
+	if got, want := swarmWorkerState(unknown), "running · worker unknown (stale_heartbeat)"; got != want {
+		t.Fatalf("unknown worker state = %q, want %q", got, want)
+	}
+	if strings.Contains(swarmWorkerState(unknown), "Running read") {
+		t.Fatalf("unknown worker still presented an old progress step: %q", swarmWorkerState(unknown))
+	}
+
+	distinct := blocked
+	distinct.Reason = "operator_required"
+	if got, want := swarmWorkerState(distinct), "blocked · worker stopped (process_exited) · operator_required"; got != want {
+		t.Fatalf("distinct blocked reason = %q, want %q", got, want)
+	}
+}
