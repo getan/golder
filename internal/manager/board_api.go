@@ -59,24 +59,41 @@ func newBoardTaskContext(tasks []Task) boardTaskContext {
 	return ctx
 }
 
-func (c boardTaskContext) groupFor(taskID string) (string, string, bool) {
+func (c boardTaskContext) infoFor(taskID string) (task Task, root, taskGoal, bigID, bigGoal string, ok bool) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
-		return "", "", false
+		return Task{}, "", "", "", "", false
 	}
-	task, ok := c.tasks[taskID]
+	task, ok = c.tasks[taskID]
 	if !ok {
-		return taskID, "", false
+		return Task{}, taskID, "", taskID, "", false
 	}
-	root := taskThreadRoot(taskID, c.origins)
-	goal := ""
-	if rootTask, ok := c.tasks[root]; ok {
-		goal = strings.TrimSpace(rootTask.Goal)
+	root = taskThreadRoot(taskID, c.origins)
+	if root == "" {
+		root = taskID
 	}
-	if goal == "" {
-		goal = strings.TrimSpace(task.Goal)
+	taskGoal = strings.TrimSpace(task.Goal)
+	bigID = strings.TrimSpace(task.BigTaskID)
+	rootTask, haveRoot := c.tasks[root]
+	if bigID == "" {
+		if haveRoot && strings.TrimSpace(rootTask.BigTaskID) != "" {
+			bigID = strings.TrimSpace(rootTask.BigTaskID)
+		} else {
+			bigID = root
+		}
 	}
-	return root, goal, true
+	bigGoal = strings.TrimSpace(task.BigTaskGoal)
+	if bigGoal == "" && haveRoot {
+		if g := strings.TrimSpace(rootTask.BigTaskGoal); g != "" {
+			bigGoal = g
+		} else if g := strings.TrimSpace(rootTask.Goal); g != "" {
+			bigGoal = g
+		}
+	}
+	if bigGoal == "" {
+		bigGoal = taskGoal
+	}
+	return task, root, taskGoal, bigID, bigGoal, true
 }
 
 func (c boardTaskContext) enrich(post BoardPost) BoardPost {
@@ -84,27 +101,82 @@ func (c boardTaskContext) enrich(post BoardPost) BoardPost {
 	kind := strings.ToLower(strings.TrimSpace(post.Kind))
 	author := strings.ToLower(strings.TrimSpace(post.Author))
 	if kind == "watchdog" || author == "monitor" {
-		post.GroupID = ""
+		post.TaskID, post.Attempt = "", 0
+		post.GroupID, post.BigTaskID = "", ""
+		post.BigTaskGoalSnapshot, post.TaskGoalSnapshot = "", ""
 		return post
 	}
 	taskID := strings.TrimSpace(post.TaskID)
-	if taskID == "" {
-		post.GroupID = ""
-		post.TaskGoalSnapshot = ""
+	if taskID != "" {
+		if task, root, taskGoal, bigID, bigGoal, ok := c.infoFor(taskID); ok {
+			post.TaskID = task.ID
+			if post.Attempt == 0 {
+				post.Attempt = task.Attempt
+			}
+			if post.GroupID == "" {
+				post.GroupID = root
+			}
+			if post.TaskGoalSnapshot == "" {
+				post.TaskGoalSnapshot = Brief(taskGoal, 240)
+			}
+			if post.BigTaskID == "" {
+				post.BigTaskID = Brief(bigID, 80)
+			}
+			if post.BigTaskGoalSnapshot == "" {
+				post.BigTaskGoalSnapshot = Brief(bigGoal, BoardTextMax)
+			}
+		} else {
+			if post.GroupID == "" {
+				post.GroupID = taskID
+			}
+			if post.BigTaskID == "" {
+				if post.GroupID != "" {
+					post.BigTaskID = Brief(post.GroupID, 80)
+				} else {
+					post.BigTaskID = Brief(taskID, 80)
+				}
+			}
+			if post.BigTaskGoalSnapshot == "" {
+				post.BigTaskGoalSnapshot = post.TaskGoalSnapshot
+			}
+		}
+		if post.BigTaskID == "" {
+			post.BigTaskID = Brief(post.GroupID, 80)
+		}
 		return post
 	}
-	root, goal, ok := c.groupFor(taskID)
-	if ok {
-		if post.GroupID == "" {
+	// Legacy task/system posts may have only a task-chain GroupID or a stored
+	// BigTaskID. Recover their big task from the task records when possible.
+	if groupID := strings.TrimSpace(post.GroupID); groupID != "" {
+		if task, root, _, bigID, bigGoal, ok := c.infoFor(groupID); ok {
 			post.GroupID = root
+			if post.BigTaskID == "" {
+				post.BigTaskID = Brief(bigID, 80)
+			}
+			if post.BigTaskGoalSnapshot == "" {
+				post.BigTaskGoalSnapshot = Brief(bigGoal, BoardTextMax)
+			}
+			if post.TaskGoalSnapshot == "" {
+				post.TaskGoalSnapshot = Brief(task.Goal, 240)
+			}
+		} else {
+			if post.BigTaskID == "" {
+				post.BigTaskID = Brief(groupID, 80)
+			}
+			if post.BigTaskGoalSnapshot == "" {
+				post.BigTaskGoalSnapshot = post.TaskGoalSnapshot
+			}
 		}
-		if post.TaskGoalSnapshot == "" {
-			post.TaskGoalSnapshot = Brief(goal, 240)
+		return post
+	}
+	if bigID := strings.TrimSpace(post.BigTaskID); bigID != "" {
+		if post.BigTaskGoalSnapshot == "" {
+			post.BigTaskGoalSnapshot = post.TaskGoalSnapshot
 		}
+		return post
 	}
-	if post.GroupID == "" {
-		post.GroupID = taskID
-	}
+	post.GroupID, post.BigTaskID = "", ""
+	post.BigTaskGoalSnapshot, post.TaskGoalSnapshot = "", ""
 	return post
 }
 
@@ -124,6 +196,12 @@ func (m *Manager) enrichBoardPosts(posts []BoardPost) []BoardPost {
 // applies. Worker posts already carry validated task identity; coordinator and
 // user posts default to the current task unless they explicitly request the
 // Swarm / General group via taskId="general" (or "swarm").
+func clearBoardAttribution(req *BoardRequest) {
+	req.TaskID, req.Attempt = "", 0
+	req.GroupID, req.BigTaskID = "", ""
+	req.BigTaskGoalSnapshot, req.TaskGoalSnapshot = "", ""
+}
+
 func (m *Manager) normalizeBoardRequest(req BoardRequest) (BoardRequest, error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind == "" {
@@ -134,41 +212,36 @@ func (m *Manager) normalizeBoardRequest(req BoardRequest) (BoardRequest, error) 
 	taskID := strings.TrimSpace(req.TaskID)
 	if kind == "watchdog" || author == "monitor" ||
 		strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "swarm") {
-		req.TaskID, req.Attempt = "", 0
-		req.GroupID, req.TaskGoalSnapshot = "", ""
+		clearBoardAttribution(&req)
 		return req, nil
 	}
 	if taskID == "" {
 		if kind != "post" || (author != "you" && author != "coordinator") {
-			req.TaskID, req.Attempt = "", 0
-			req.GroupID, req.TaskGoalSnapshot = "", ""
+			clearBoardAttribution(&req)
 			return req, nil
 		}
 		tasks := m.tasks.List()
 		task, ok := currentPlanTask(tasks)
 		if !ok {
-			req.Attempt = 0
-			req.GroupID, req.TaskGoalSnapshot = "", ""
+			clearBoardAttribution(&req)
 			return req, nil
 		}
 		taskID = task.ID
 	}
 	tasks := m.tasks.List()
 	ctx := newBoardTaskContext(tasks)
-	task, ok := ctx.tasks[taskID]
+	task, root, taskGoal, bigID, bigGoal, ok := ctx.infoFor(taskID)
 	if !ok {
 		return req, fmt.Errorf("manager: board post task %q not found", Brief(taskID, 80))
-	}
-	root, goal, ok := ctx.groupFor(taskID)
-	if !ok {
-		root, goal = taskID, task.Goal
 	}
 	req.TaskID = task.ID
 	if req.Attempt == 0 {
 		req.Attempt = task.Attempt
 	}
 	req.GroupID = Brief(root, 80)
-	req.TaskGoalSnapshot = Brief(goal, 240)
+	req.BigTaskID = Brief(bigID, 80)
+	req.BigTaskGoalSnapshot = Brief(bigGoal, BoardTextMax)
+	req.TaskGoalSnapshot = Brief(taskGoal, 240)
 	return req, nil
 }
 
@@ -420,51 +493,70 @@ func (m *Manager) BoardRead(viewer string, since uint64, hasSince, mentionsOnly 
 // BoardReadPage returns one bounded page and never advances past posts the
 // caller has not received.
 func (m *Manager) BoardReadPage(viewer string, since uint64, hasSince, mentionsOnly bool, limit int) ([]BoardPost, uint64, bool, uint64, error) {
-	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, "", "", limit, 0)
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, BoardReadFilter{}, limit, 0)
 }
 
 // BoardReadBudget bounds a page by serialized post bytes as well as count.
 // Cursor advancement happens only for the returned page.
 func (m *Manager) BoardReadBudget(viewer string, since uint64, hasSince, mentionsOnly bool, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
-	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, "", "", limit, maxBytes)
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, BoardReadFilter{}, limit, maxBytes)
 }
 
-// BoardReadFiltered bounds a page by taskId/group attribution as well as count
-// and bytes. Filtered reads are scoped queries and do not consume the normal
-// reading cursor. group="general" or "swarm" selects Swarm / General.
-func (m *Manager) BoardReadFiltered(viewer string, since uint64, hasSince, mentionsOnly bool, taskID, group string, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
-	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, taskID, group, limit, maxBytes)
+// BoardReadFilter scopes a board query by big task, task or task-chain group.
+// Values "general" and "swarm" select the Swarm / General section.
+type BoardReadFilter struct {
+	BigTaskID string
+	TaskID    string
+	Group     string
 }
 
-func (m *Manager) readBoardPage(viewer string, since uint64, hasSince, mentionsOnly bool, taskID, group string, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
+// BoardReadFiltered bounds a page by bigTaskId/taskId/group attribution as well
+// as count and bytes. Filtered reads are scoped queries and do not consume the
+// normal reading cursor.
+func (m *Manager) BoardReadFiltered(viewer string, since uint64, hasSince, mentionsOnly bool, filter BoardReadFilter, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, filter, limit, maxBytes)
+}
+
+func (m *Manager) readBoardPage(viewer string, since uint64, hasSince, mentionsOnly bool, filter BoardReadFilter, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
 	if limit <= 0 {
 		limit = 80
 	}
-	taskID = strings.TrimSpace(taskID)
-	group = strings.TrimSpace(group)
+	filter.BigTaskID = strings.TrimSpace(filter.BigTaskID)
+	filter.TaskID = strings.TrimSpace(filter.TaskID)
+	filter.Group = strings.TrimSpace(filter.Group)
 	ctx := newBoardTaskContext(m.tasks.List())
-	var filter func(BoardPost) bool
-	if taskID != "" || group != "" {
-		filter = func(post BoardPost) bool {
+	var predicate func(BoardPost) bool
+	if filter.BigTaskID != "" || filter.TaskID != "" || filter.Group != "" {
+		predicate = func(post BoardPost) bool {
 			enriched := ctx.enrich(post)
-			key := BoardPostGroupKey(enriched)
-			if taskID != "" {
-				if strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "swarm") {
-					if key != "" {
+			bigKey := BoardPostBigTaskKey(enriched)
+			groupKey := BoardPostGroupKey(enriched)
+			if filter.TaskID != "" {
+				if strings.EqualFold(filter.TaskID, "general") || strings.EqualFold(filter.TaskID, "swarm") {
+					if bigKey != "" {
 						return false
 					}
-				} else if enriched.TaskID != taskID {
+				} else if enriched.TaskID != filter.TaskID {
 					return false
 				}
 			}
-			if group != "" {
-				switch strings.ToLower(group) {
+			if filter.BigTaskID != "" {
+				if strings.EqualFold(filter.BigTaskID, "general") || strings.EqualFold(filter.BigTaskID, "swarm") {
+					if bigKey != "" {
+						return false
+					}
+				} else if bigKey != filter.BigTaskID {
+					return false
+				}
+			}
+			if filter.Group != "" {
+				switch strings.ToLower(filter.Group) {
 				case "general", "swarm":
-					if key != "" {
+					if bigKey != "" {
 						return false
 					}
 				default:
-					if key != group {
+					if groupKey != filter.Group {
 						return false
 					}
 				}
@@ -472,7 +564,7 @@ func (m *Manager) readBoardPage(viewer string, since uint64, hasSince, mentionsO
 			return true
 		}
 	}
-	posts, next, hasMore, last, err := m.board.readPageFiltered(strings.ToLower(viewer), since, hasSince, mentionsOnly, limit, maxBytes, filter)
+	posts, next, hasMore, last, err := m.board.readPageFiltered(strings.ToLower(viewer), since, hasSince, mentionsOnly, limit, maxBytes, predicate)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}

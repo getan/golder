@@ -409,9 +409,13 @@ type Advice struct {
 }
 
 type Task struct {
-	ID       string `json:"id"`
-	Goal     string `json:"goal"`
-	Assignee string `json:"assignee,omitempty"`
+	ID string `json:"id"`
+	// BigTaskID groups tasks created during one coordinator run/turn (and
+	// scheduled follow-ups that inherit their origin) into one Board block.
+	BigTaskID   string `json:"bigTaskId,omitempty"`
+	BigTaskGoal string `json:"bigTaskGoal,omitempty"`
+	Goal        string `json:"goal"`
+	Assignee    string `json:"assignee,omitempty"`
 	// WorkerName snapshots the display name selected for this task attempt; a
 	// reused worker can be renamed for a later task without rewriting history.
 	WorkerName         string                           `json:"workerName,omitempty"`

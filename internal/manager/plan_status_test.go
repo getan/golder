@@ -103,6 +103,26 @@ func TestPlanStatusIgnoresOrphanQueuedTask(t *testing.T) {
 	}
 }
 
+func TestPlanStatusSkipsDismissedTaskForFocus(t *testing.T) {
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	realTask := Task{
+		ID: "real-task", Goal: "current work", Status: TaskDone,
+		CreatedAt: base.Add(-time.Hour), UpdatedAt: base.Add(-30 * time.Minute),
+	}
+	dismissed := Task{
+		ID: "old-blocked", Goal: "old audit", Status: TaskDismissed,
+		CreatedAt: base.Add(-2 * time.Hour), UpdatedAt: base.Add(time.Hour),
+	}
+	status := PlanStatusFor([]Task{realTask, dismissed})
+	if status.CurrentTaskID != "real-task" || status.CurrentTaskStatus != TaskDone || status.CurrentGoal != "current work" {
+		t.Fatalf("dismissed task became current focus: %+v", status)
+	}
+	onlyDismissed := PlanStatusFor([]Task{dismissed})
+	if onlyDismissed.Source != "none" || onlyDismissed.CurrentTaskID != "" || onlyDismissed.CurrentGoal != "" {
+		t.Fatalf("dismissed-only status = %+v", onlyDismissed)
+	}
+}
+
 func TestDeriveLivePlanBuildsTasksAndScheduledThreads(t *testing.T) {
 	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	root := Task{

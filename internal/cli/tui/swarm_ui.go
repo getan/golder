@@ -33,6 +33,7 @@ type swarmPanel struct {
 	boardDraft         string
 	boardScroll        int
 	boardTargetGeneral bool
+	boardFilter        string
 	boardSelectedSeq   uint64
 	boardExpanded      map[uint64]bool
 	watchdogNotice     string
@@ -513,6 +514,15 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 			return true, nil
 		}
 		return false, nil
+	case "f":
+		if m.swarm.tab == "board" {
+			m.swarm.boardFilter = nextSwarmBoardFilter(m.swarm.boardFilter)
+			m.swarm.boardScroll = 0
+			m.swarm.boardSelectedSeq = 0
+			m.markVisibleBoardMentionsRead()
+			return true, nil
+		}
+		return false, nil
 	case "b":
 		if m.swarm.tab != "board" || m.session == nil || m.session.swarm == nil {
 			return false, nil
@@ -622,6 +632,7 @@ func (m *Model) setSwarmTab(tab string) {
 	m.swarm.boardDraft = ""
 	m.swarm.boardScroll = 0
 	m.swarm.boardTargetGeneral = false
+	m.swarm.boardFilter = ""
 	m.swarm.boardSelectedSeq = 0
 	m.swarm.boardExpanded = nil
 	if tab == "board" && m.session != nil && m.session.swarm != nil {
@@ -1456,6 +1467,81 @@ func swarmProgressLine(view manager.WorkspaceView) string {
 	return "  Progress · " + strings.Join(parts, " · ")
 }
 
+func wrapPlainWords(text string, width int) []string {
+	width = max(1, width)
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	lines := make([]string, 0, max(1, len(words)/4))
+	current, currentWidth := "", 0
+	for _, word := range words {
+		wordWidth := ansi.StringWidth(word)
+		if current != "" {
+			if currentWidth+1+wordWidth <= width {
+				current += " " + word
+				currentWidth += 1 + wordWidth
+				continue
+			}
+			lines = append(lines, current)
+			current, currentWidth = "", 0
+		}
+		if wordWidth <= width {
+			current, currentWidth = word, wordWidth
+			continue
+		}
+		chunks := wrapToWidth(word, width)
+		if len(chunks) > 1 {
+			lines = append(lines, chunks[:len(chunks)-1]...)
+		}
+		if len(chunks) > 0 {
+			current = chunks[len(chunks)-1]
+			currentWidth = ansi.StringWidth(current)
+		}
+	}
+	if current != "" || len(lines) == 0 {
+		lines = append(lines, current)
+	}
+	return lines
+}
+
+// swarmGoalLines renders the full Goal text without truncating it. The first
+// line keeps the accent label; continuation lines use the same content column
+// so long goals wrap naturally at the panel width. Wrapping prefers word
+// boundaries and falls back to display-width chunks for an oversized word.
+func (m Model) swarmGoalLines(title string, width int) []string {
+	// Brief normalizes control characters and whitespace; passing the original
+	// rune count as the limit keeps the complete text and adds no ellipsis.
+	title = manager.Brief(title, len([]rune(title)))
+	if title == "" {
+		title = "No plan set"
+	}
+	prefix := "  Goal · "
+	width = max(1, width)
+	contentWidth := width - ansi.StringWidth(prefix)
+	if contentWidth < 1 {
+		lines := []string{m.theme.Accent.Render("  Goal ·")}
+		for _, chunk := range wrapPlainWords(title, width) {
+			lines = append(lines, chunk)
+		}
+		return lines
+	}
+	chunks := wrapPlainWords(title, contentWidth)
+	if len(chunks) == 0 {
+		chunks = []string{""}
+	}
+	indent := strings.Repeat(" ", ansi.StringWidth(prefix))
+	lines := make([]string, 0, len(chunks))
+	for i, chunk := range chunks {
+		if i == 0 {
+			lines = append(lines, m.theme.Accent.Render(prefix)+chunk)
+			continue
+		}
+		lines = append(lines, indent+chunk)
+	}
+	return lines
+}
+
 func (m Model) swarmOverviewView(width int) string {
 	view := m.swarm.view
 	lines := []string{
@@ -1465,7 +1551,7 @@ func (m Model) swarmOverviewView(width int) string {
 	status := effectivePlanStatus(view)
 	livePlan := effectiveLivePlan(view, status)
 	title := planOverviewGoal(status, livePlan)
-	lines = append(lines, m.theme.Accent.Render("  Goal · ")+manager.Brief(title, 180))
+	lines = append(lines, m.swarmGoalLines(title, width)...)
 	lines = append(lines, m.planStatusLines(status)...)
 	lines = append(lines, m.theme.System.Render(swarmProgressLine(view)))
 	needs := view.BoardNeedsYou
@@ -1566,7 +1652,7 @@ func boardDraftTail(draft string, maxWidth int) (string, int) {
 }
 
 func (m Model) swarmBoardReserveRows() int {
-	reserve := 3
+	reserve := 4 // header + tab bar + filter bar + bottom input/help
 	if m.swarm.boardPosting || m.swarm.boardSubmitting {
 		reserve++
 	}
@@ -1599,11 +1685,82 @@ type renderedBoardPost struct {
 
 type renderedBoardGroup struct {
 	key    string
-	header string
+	header []string
 	posts  []renderedBoardPost
 }
 
-const swarmBoardCollapsedLines = 6
+const (
+	swarmBoardCollapsedLines = 6
+	swarmBoardFilterAll      = ""
+	swarmBoardFilterCurrent  = "current"
+	swarmBoardFilterGeneral  = "general"
+)
+
+func normalizedSwarmBoardFilter(value string) string {
+	switch value {
+	case swarmBoardFilterCurrent, swarmBoardFilterGeneral:
+		return value
+	default:
+		return swarmBoardFilterAll
+	}
+}
+
+func nextSwarmBoardFilter(value string) string {
+	switch normalizedSwarmBoardFilter(value) {
+	case swarmBoardFilterAll:
+		return swarmBoardFilterCurrent
+	case swarmBoardFilterCurrent:
+		return swarmBoardFilterGeneral
+	default:
+		return swarmBoardFilterAll
+	}
+}
+
+func (m Model) swarmBoardFilterValue() string {
+	return normalizedSwarmBoardFilter(m.swarm.boardFilter)
+}
+
+func (m Model) swarmBoardCurrentBigTaskID() string {
+	status := effectivePlanStatus(m.swarm.view)
+	if status.CurrentTaskID == "" {
+		return ""
+	}
+	return manager.BigTaskIDForTask(status.CurrentTaskID, m.swarm.view.Tasks)
+}
+
+type boardViewBigTask struct {
+	goal         string
+	tasks        int
+	done         int
+	firstCreated time.Time
+	firstID      string
+}
+
+func (m Model) swarmBoardBigTaskSummaries() map[string]boardViewBigTask {
+	tasks := m.swarm.view.Tasks
+	out := make(map[string]boardViewBigTask, len(tasks))
+	for _, task := range tasks {
+		key := manager.BigTaskIDForTask(task.ID, tasks)
+		if key == "" {
+			continue
+		}
+		info := out[key]
+		info.tasks++
+		if task.Status == manager.TaskDone {
+			info.done++
+		}
+		goal := strings.TrimSpace(task.BigTaskGoal)
+		if goal == "" {
+			goal = strings.TrimSpace(task.Goal)
+		}
+		if info.firstID == "" || task.CreatedAt.Before(info.firstCreated) ||
+			(task.CreatedAt.Equal(info.firstCreated) && task.ID < info.firstID) {
+			info.firstCreated, info.firstID, info.goal = task.CreatedAt, task.ID, goal
+		}
+		out[key] = info
+	}
+	return out
+}
 
 func (m Model) swarmBoardRenderedPosts(width int) []renderedBoardPost {
 	var rendered []renderedBoardPost
@@ -1620,18 +1777,10 @@ func (m Model) swarmBoardRenderedGroups(width int) []renderedBoardGroup {
 		return nil
 	}
 	sort.SliceStable(posts, func(i, j int) bool { return posts[i].Seq < posts[j].Seq })
-	taskByID := make(map[string]manager.Task, len(m.swarm.view.Tasks))
-	for _, task := range m.swarm.view.Tasks {
-		taskByID[task.ID] = task
-	}
-	workerByID := make(map[string]manager.WorkerView, len(m.swarm.view.Workers))
-	for _, worker := range m.swarm.view.Workers {
-		workerByID[worker.ID] = worker
-	}
 	byKey := make(map[string]*renderedBoardGroup, 4)
 	keys := make([]string, 0, 4)
 	for _, post := range posts {
-		key := manager.BoardPostGroupKey(post)
+		key := manager.BoardPostBigTaskKey(post)
 		group := byKey[key]
 		if group == nil {
 			group = &renderedBoardGroup{key: key}
@@ -1640,22 +1789,53 @@ func (m Model) swarmBoardRenderedGroups(width int) []renderedBoardGroup {
 		}
 		group.posts = append(group.posts, m.swarmBoardRenderedPost(post, width))
 	}
-	groups := make([]renderedBoardGroup, 0, len(keys))
+	summaries := m.swarmBoardBigTaskSummaries()
+	var general *renderedBoardGroup
+	bigGroups := make([]renderedBoardGroup, 0, len(keys))
 	for _, key := range keys {
 		group := byKey[key]
-		group.header = m.swarmBoardGroupHeader(*group, taskByID, workerByID)
-		groups = append(groups, *group)
+		group.header = m.swarmBoardGroupHeader(*group, summaries, width)
+		if key == "" {
+			general = group
+			continue
+		}
+		bigGroups = append(bigGroups, *group)
 	}
-	// Keep timeline scrollback conventional: older groups above, the group with
-	// the latest activity at the bottom (so scroll=0 shows the newest post).
-	sort.SliceStable(groups, func(i, j int) bool {
-		li, lj := swarmBoardGroupLastSeq(groups[i]), swarmBoardGroupLastSeq(groups[j])
+	// Keep timeline scrollback conventional for big tasks: older activity above,
+	// newest activity at the bottom (so scroll=0 shows the latest work). General
+	// is detached from this ordering and rendered as its own fixed section.
+	sort.SliceStable(bigGroups, func(i, j int) bool {
+		li, lj := swarmBoardGroupLastSeq(bigGroups[i]), swarmBoardGroupLastSeq(bigGroups[j])
 		if li != lj {
 			return li < lj
 		}
-		return groups[i].key < groups[j].key
+		return bigGroups[i].key < bigGroups[j].key
 	})
-	return groups
+	switch m.swarmBoardFilterValue() {
+	case swarmBoardFilterGeneral:
+		if general != nil {
+			return []renderedBoardGroup{*general}
+		}
+		return nil
+	case swarmBoardFilterCurrent:
+		current := m.swarmBoardCurrentBigTaskID()
+		if current == "" {
+			return nil
+		}
+		for _, group := range bigGroups {
+			if group.key == current {
+				return []renderedBoardGroup{group}
+			}
+		}
+		return nil
+	default:
+		groups := make([]renderedBoardGroup, 0, len(bigGroups)+1)
+		if general != nil {
+			groups = append(groups, *general)
+		}
+		groups = append(groups, bigGroups...)
+		return groups
+	}
 }
 
 func swarmBoardGroupLastSeq(group renderedBoardGroup) uint64 {
@@ -1668,18 +1848,28 @@ func swarmBoardGroupLastSeq(group renderedBoardGroup) uint64 {
 	return last
 }
 
-func (m Model) swarmBoardGroupHeader(group renderedBoardGroup, tasks map[string]manager.Task, workers map[string]manager.WorkerView) string {
+func (m Model) swarmBoardGroupHeader(group renderedBoardGroup, summaries map[string]boardViewBigTask, width int) []string {
+	width = max(1, width)
 	if group.key == "" {
-		return m.theme.Accent.Render("▾ Swarm / General") + m.theme.System.Render(fmt.Sprintf(" · %d post(s)", len(group.posts)))
+		lines := []string{m.theme.Accent.Render("▾ Swarm / General")}
+		for _, chunk := range wrapPlainWords(fmt.Sprintf("%d post(s)", len(group.posts)), max(1, width-2)) {
+			lines = append(lines, m.theme.System.Render("  "+chunk))
+		}
+		return lines
 	}
-	title, statusText, workerName := "", "", ""
-	if task, ok := tasks[group.key]; ok {
-		title = strings.TrimSpace(task.Goal)
-		statusText = string(task.Status)
-		workerName = strings.TrimSpace(task.WorkerName)
-		if workerName == "" {
-			if worker, ok := workers[task.Assignee]; ok {
-				workerName = strings.TrimSpace(worker.Name)
+	title := ""
+	metaParts := []string{group.key}
+	if summary, ok := summaries[group.key]; ok && summary.tasks > 0 {
+		title = strings.TrimSpace(summary.goal)
+		metaParts = append(metaParts, fmt.Sprintf("%d task(s)", summary.tasks), fmt.Sprintf("%d done", summary.done))
+	} else {
+		metaParts = append(metaParts, fmt.Sprintf("%d post(s)", len(group.posts)))
+	}
+	if title == "" {
+		for _, post := range group.posts {
+			if snapshot := strings.TrimSpace(post.post.BigTaskGoalSnapshot); snapshot != "" {
+				title = snapshot
+				break
 			}
 		}
 	}
@@ -1687,20 +1877,30 @@ func (m Model) swarmBoardGroupHeader(group renderedBoardGroup, tasks map[string]
 		for _, post := range group.posts {
 			if snapshot := strings.TrimSpace(post.post.TaskGoalSnapshot); snapshot != "" {
 				title = snapshot
+				break
 			}
 		}
 	}
 	if title == "" {
-		title = "Task " + manager.Brief(group.key, 44)
+		title = "Big task " + manager.Brief(group.key, 44)
 	}
-	meta := []string{manager.Brief(group.key, 44)}
-	if statusText != "" {
-		meta = append(meta, statusText)
+	title = manager.Brief(title, len([]rune(title)))
+	titleChunks := wrapPlainWords(title, max(1, width-2))
+	if len(titleChunks) == 0 {
+		titleChunks = []string{"Big task"}
 	}
-	if workerName != "" {
-		meta = append(meta, workerName)
+	lines := make([]string, 0, len(titleChunks)+3)
+	for i, chunk := range titleChunks {
+		if i == 0 {
+			lines = append(lines, m.theme.Accent.Render("▾ ")+chunk)
+		} else {
+			lines = append(lines, "  "+chunk)
+		}
 	}
-	return m.theme.Accent.Render("▾ "+manager.Brief(title, 120)) + m.theme.System.Render(" · "+strings.Join(meta, " · "))
+	for _, chunk := range wrapPlainWords(strings.Join(metaParts, " · "), max(1, width-2)) {
+		lines = append(lines, m.theme.System.Render("  "+chunk))
+	}
+	return lines
 }
 
 func (m Model) swarmBoardRenderedPost(post manager.BoardPost, width int) renderedBoardPost {
@@ -1753,11 +1953,18 @@ func (m Model) swarmBoardRenderedPost(post manager.BoardPost, width int) rendere
 func (m Model) swarmBoardPostLines(width int) []string {
 	groups := m.swarmBoardRenderedGroups(width)
 	if len(groups) == 0 {
-		return []string{m.theme.System.Render("  No board posts yet. The coordinator can post with swarm board_post; press p to post as you.")}
+		message := "  No board posts yet. The coordinator can post with swarm board_post; press p to post as you."
+		switch m.swarmBoardFilterValue() {
+		case swarmBoardFilterCurrent:
+			message = "  No board posts for the current big task."
+		case swarmBoardFilterGeneral:
+			message = "  No posts in Swarm / General."
+		}
+		return []string{m.theme.System.Render(message)}
 	}
 	var boardLines []string
 	for _, group := range groups {
-		boardLines = append(boardLines, group.header)
+		boardLines = append(boardLines, group.header...)
 		for _, post := range group.posts {
 			boardLines = append(boardLines, post.lines...)
 		}
@@ -1776,7 +1983,7 @@ func (m Model) swarmBoardVisiblePosts(width int) []manager.BoardPost {
 	}
 	total := 0
 	for _, group := range rendered {
-		total++ // group header
+		total += len(group.header)
 		for _, post := range group.posts {
 			total += len(post.lines)
 		}
@@ -1790,7 +1997,7 @@ func (m Model) swarmBoardVisiblePosts(width int) []manager.BoardPost {
 	var visible []manager.BoardPost
 	pos := 0
 	for _, group := range rendered {
-		pos++ // group header
+		pos += len(group.header)
 		for _, post := range group.posts {
 			next := pos + len(post.lines)
 			if next > start && pos < end {
@@ -1885,11 +2092,30 @@ func (m Model) swarmBoardPostTargetLabel() string {
 	return label
 }
 
+func (m Model) swarmBoardFilterBar() string {
+	current := m.swarmBoardFilterValue()
+	options := []struct{ value, label string }{
+		{swarmBoardFilterAll, "All"},
+		{swarmBoardFilterCurrent, "Current big task"},
+		{swarmBoardFilterGeneral, "General"},
+	}
+	parts := make([]string, 0, len(options))
+	for _, option := range options {
+		if option.value == current {
+			parts = append(parts, m.theme.Accent.Bold(true).Render(option.label))
+		} else {
+			parts = append(parts, m.theme.System.Render(option.label))
+		}
+	}
+	return "  Filter · " + strings.Join(parts, m.theme.System.Render(" · ")) + m.theme.System.Render(" · f switch")
+}
+
 func (m Model) swarmBoardLayout(width int) ([]string, int, int, bool) {
 	width = max(1, width)
 	lines := []string{
 		m.swarmHeader("Board"),
-		m.swarmTabBar("p post as you · ↑/↓ scroll · ←/→ select · e expand · b earlier · Home/End · Esc/F7 close"),
+		m.swarmTabBar("p post as you · ↑/↓ scroll · ←/→ select · e expand · f filter · b earlier · Home/End · Esc/F7 close"),
+		m.swarmBoardFilterBar(),
 	}
 	if m.swarm.view.BoardNeedsYou > 0 {
 		lines = append(lines, m.theme.Warn.Render(fmt.Sprintf("  Needs you · %d unread @you mention(s)", m.swarm.view.BoardNeedsYou)))
@@ -1923,7 +2149,7 @@ func (m Model) swarmBoardLayout(width int) ([]string, int, int, bool) {
 			lines = append(lines, m.theme.Accent.Render(prefix+visibleDraft+"▏")+m.theme.System.Render("  Enter post · Esc cancel"))
 		}
 	} else {
-		lines = append(lines, m.theme.System.Render("  p post as you · @name mention · #seq reference · ↑/↓ history · e expand"))
+		lines = append(lines, m.theme.System.Render("  p post as you · @name mention · #seq reference · ↑/↓ history · e expand · f filter"))
 	}
 	if m.swarm.issue != "" {
 		lines = append(lines, m.theme.Warn.Render("  "+m.swarm.issue))

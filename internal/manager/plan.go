@@ -69,6 +69,11 @@ func currentPlanTask(tasks []Task) (Task, bool) {
 		if isOrphanQueuedTask(task) {
 			continue
 		}
+		// Cleanup may stamp an old orphan task with a fresh UpdatedAt when it
+		// transitions it to dismissed; dismissed work is history, never focus.
+		if task.Status == TaskDismissed {
+			continue
+		}
 		if !hasLatest || planTaskMoreRecent(task, latest) {
 			latest, hasLatest = task, true
 		}

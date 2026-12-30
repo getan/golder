@@ -94,6 +94,63 @@ func TestSwarmOverviewProgressIncludesQueuedCount(t *testing.T) {
 	}
 }
 
+func TestSwarmOverviewGoalWrapsWithoutEllipsis(t *testing.T) {
+	now := time.Now()
+	goal := "Verify that a long goal wraps across multiple Overview lines without being abbreviated " +
+		strings.Repeat("segment ", 30) + "goal-endmarker"
+	task := manager.Task{
+		ID: "long-goal-task", Goal: goal, Status: manager.TaskRunning,
+		Attempt: 1, Assignee: "w", CreatedAt: now, UpdatedAt: now,
+	}
+	m := NewModel(Options{})
+	m.width, m.height = 46, 160
+	m.swarm = swarmPanel{tab: "overview", view: manager.WorkspaceView{Tasks: []manager.Task{task}}}
+	got := ansi.Strip(m.swarmView())
+	lines := strings.Split(got, "\n")
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		if start < 0 && strings.HasPrefix(line, "  Goal · ") {
+			start = i
+			continue
+		}
+		if start >= 0 && strings.HasPrefix(line, "  Plan · ") {
+			end = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("Goal line not found:\n%s", got)
+	}
+	if end-start < 3 {
+		t.Fatalf("Goal was not wrapped into multiple lines:\n%s", got)
+	}
+	goalBlock := strings.Join(lines[start:end], "\n")
+	if !strings.Contains(goalBlock, "goal-endmarker") {
+		t.Fatalf("wrapped Goal omitted its tail:\n%s", goalBlock)
+	}
+	var parts []string
+	for i := start; i < end; i++ {
+		line := lines[i]
+		if i == start {
+			line = strings.TrimPrefix(line, "  Goal · ")
+		} else {
+			line = strings.TrimLeft(line, " ")
+		}
+		parts = append(parts, line)
+	}
+	if rebuilt := strings.Join(parts, " "); rebuilt != goal {
+		t.Fatalf("wrapped Goal changed its text:\n got: %q\nwant: %q", rebuilt, goal)
+	}
+	if strings.Contains(goalBlock, "…") {
+		t.Fatalf("wrapped Goal contains an ellipsis:\n%s", goalBlock)
+	}
+	for _, line := range lines[start:end] {
+		if width := ansi.StringWidth(line); width > 46 {
+			t.Fatalf("Goal line exceeds width 46 (%d): %q", width, line)
+		}
+	}
+}
+
 func TestSwarmOverviewFallsBackToCurrentTaskWhenNoPlan(t *testing.T) {
 	now := time.Now()
 	m := NewModel(Options{})

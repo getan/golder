@@ -46,6 +46,7 @@ import (
 	"github.com/getan/golder/internal/hooks"
 	"github.com/getan/golder/internal/hostcompat"
 	"github.com/getan/golder/internal/judge"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/memory"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
@@ -905,6 +906,7 @@ func (s *runSession) startRun(prompt string, skill *agentcore.SkillInvocation) (
 	// run: cancelling propagates through StartRun/DrainStream, which then emits a
 	// runEndMsg and the model returns to idle.
 	ctx, cancel := context.WithCancel(context.Background())
+	ctx = manager.WithCoordinatorRun(ctx, manager.CoordinatorRunToken(s.header.ID))
 	s.cancelRun = cancel
 	// The multiplexer sees the same turn boundary the transcript does: golder
 	// took a prompt and is working on it.
@@ -1037,6 +1039,7 @@ func (s *runSession) startBtwRun(question string) (chan tea.Msg, tea.Cmd) {
 	s.lastBtw = side
 	s.lastBtwBase = len(side.Messages) - 1
 	ctx, cancel := context.WithCancel(context.Background())
+	ctx = manager.WithCoordinatorRun(ctx, manager.CoordinatorRunToken(s.header.ID))
 	ctx = context.WithValue(ctx, computerSideThreadKey{}, true)
 	s.cancelRun = cancel
 	ch := s.newRunChannel()
@@ -1070,6 +1073,7 @@ func (s *runSession) startGoalRun(label string) (chan tea.Msg, tea.Cmd) {
 	// mid-run is delivered before the goal is nudged again.
 	cfg.GetFollowUpMessages = steeredFollowUp(goalpkg.FollowUp(s), s.steerPull(ch))
 	ctx, cancel := context.WithCancel(context.Background())
+	ctx = manager.WithCoordinatorRun(ctx, manager.CoordinatorRunToken(s.header.ID))
 	s.cancelRun = cancel
 	return ch, startRunOn(ch, ctx, s.agentCtx, cfg, s.onEvent)
 }

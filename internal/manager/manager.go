@@ -52,6 +52,7 @@ type Manager struct {
 	leases            *LeaseStore
 	paths             *PathPolicy
 	board             *BoardStore
+	bigTasks          map[string]bigTaskRef
 	reviewMu          sync.Mutex
 	boardDeliverMu    sync.Mutex
 	boardDeliverLocks map[string]*sync.Mutex
@@ -112,7 +113,7 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 	}
 	m := &Manager{
 		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(), paths: paths,
-		board:     board,
+		board: board, bigTasks: make(map[string]bigTaskRef),
 		auditPath: filepath.Join(root, "audit.jsonl"),
 		events:    make(chan Event, 256), wake: make(chan Event, 64), unlock: unlock, creating: make(map[string]bool),
 	}
@@ -797,8 +798,10 @@ func (m *Manager) CreateTask(ctx context.Context, req CreateTaskRequest) (Task, 
 		}
 	}
 	now := time.Now().UTC()
+	bigTaskID, bigTaskGoal := m.assignBigTaskLocked(ctx, req.Goal)
 	task := Task{
-		ID: m.nextID("task"), Goal: req.Goal, Assignee: req.Assignee,
+		ID: m.nextID("task"), BigTaskID: bigTaskID, BigTaskGoal: bigTaskGoal,
+		Goal: req.Goal, Assignee: req.Assignee,
 		Status: TaskQueued, CreatedAt: now, UpdatedAt: now,
 		WriteScope: WriteScope{Repo: req.Repo, Mode: mode},
 		Review:     Review{MaxRounds: 3},

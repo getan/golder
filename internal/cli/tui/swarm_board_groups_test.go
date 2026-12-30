@@ -48,36 +48,48 @@ func TestSwarmBoardGroupsTasksAndGeneral(t *testing.T) {
 	if len(groups) != 3 {
 		t.Fatalf("board groups = %d, want 3", len(groups))
 	}
-	if groups[0].key != root.ID || groups[1].key != other.ID || groups[2].key != "" {
+	if groups[0].key != "" || groups[1].key != root.ID || groups[2].key != other.ID {
 		t.Fatalf("group keys/order = %q, %q, %q", groups[0].key, groups[1].key, groups[2].key)
 	}
-	if len(groups[0].posts) != 3 || len(groups[1].posts) != 1 || len(groups[2].posts) != 3 {
+	if len(groups[0].posts) != 2 || len(groups[1].posts) != 4 || len(groups[2].posts) != 1 {
 		t.Fatalf("group post counts = %d, %d, %d", len(groups[0].posts), len(groups[1].posts), len(groups[2].posts))
 	}
-	if groups[2].posts[0].post.Seq != 1 {
-		t.Fatalf("system post should stay in General group, got seq %d", groups[2].posts[0].post.Seq)
-	}
-	headerRoot := ansi.Strip(groups[0].header)
-	for _, want := range []string{"Verify Swarm behavior", root.ID, "done", "focus-probe"} {
-		if !strings.Contains(headerRoot, want) {
-			t.Fatalf("task group header missing %q: %q", want, headerRoot)
+	for i, wantSeq := range []uint64{1, 2, 3, 4} {
+		if groups[1].posts[i].post.Seq != wantSeq {
+			t.Fatalf("big task block post %d seq = %d, want %d", i, groups[1].posts[i].post.Seq, wantSeq)
 		}
 	}
-	headerOther := ansi.Strip(groups[1].header)
-	if !strings.Contains(headerOther, "Clean manual Plan") || !strings.Contains(headerOther, "live-plan-probe") {
-		t.Fatalf("second task group header = %q", headerOther)
+	headerRoot := ansi.Strip(strings.Join(groups[1].header, "\n"))
+	for _, want := range []string{"Verify Swarm behavior", root.ID, "2 task(s)", "2 done"} {
+		if !strings.Contains(headerRoot, want) {
+			t.Fatalf("big task header missing %q: %q", want, headerRoot)
+		}
 	}
-	headerGeneral := ansi.Strip(groups[2].header)
-	if !strings.Contains(headerGeneral, "Swarm / General") || !strings.Contains(headerGeneral, "3 post(s)") {
-		t.Fatalf("general group header = %q", headerGeneral)
+	headerOther := ansi.Strip(strings.Join(groups[2].header, "\n"))
+	if !strings.Contains(headerOther, "Clean manual Plan") || !strings.Contains(headerOther, other.ID) ||
+		!strings.Contains(headerOther, "1 task(s)") {
+		t.Fatalf("second big task header = %q", headerOther)
+	}
+	headerGeneral := ansi.Strip(strings.Join(groups[0].header, "\n"))
+	if !strings.Contains(headerGeneral, "Swarm / General") || !strings.Contains(headerGeneral, "2 post(s)") {
+		t.Fatalf("general section header = %q", headerGeneral)
 	}
 
 	board := ansi.Strip(m.swarmBoardView(120))
+	iGeneral := strings.Index(board, "▾ Swarm / General")
 	iRoot := strings.Index(board, "▾ Verify Swarm behavior")
 	iOther := strings.Index(board, "▾ Clean manual Plan")
-	iGeneral := strings.Index(board, "▾ Swarm / General")
-	if iRoot < 0 || iOther <= iRoot || iGeneral <= iOther {
-		t.Fatalf("groups were not ordered by recent activity (older -> newer):\n%s", board)
+	if iGeneral < 0 || iRoot <= iGeneral || iOther <= iRoot {
+		t.Fatalf("General must be separate and big tasks ordered older -> newer:\n%s", board)
+	}
+	rootBlock := board[iRoot:iOther]
+	for _, want := range []string{"#1 system", "#2 focus-probe", "#3 coordinator", "#4 focus-probe"} {
+		if !strings.Contains(rootBlock, want) {
+			t.Fatalf("big task block missing contiguous lifecycle/note %q:\n%s", want, rootBlock)
+		}
+	}
+	if strings.Contains(rootBlock, "watchdog note") || strings.Contains(rootBlock, "general note") {
+		t.Fatalf("General content leaked into the big task block:\n%s", rootBlock)
 	}
 }
 
@@ -202,6 +214,9 @@ func TestSwarmBoardPostTargetsCurrentOrGeneral(t *testing.T) {
 	}
 	if msg.post.TaskID != assigned.ID || msg.post.GroupID != assigned.ID || msg.post.TaskGoalSnapshot != assigned.Goal {
 		t.Fatalf("current-task post attribution = %+v", msg.post)
+	}
+	if msg.post.BigTaskID != assigned.BigTaskID || msg.post.BigTaskGoalSnapshot != assigned.BigTaskGoal {
+		t.Fatalf("current-task post big task attribution = %+v, want %s", msg.post, assigned.BigTaskID)
 	}
 
 	empty := NewModel(Options{})

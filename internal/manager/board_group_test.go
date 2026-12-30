@@ -58,7 +58,8 @@ func TestBoardPostAutoTaskAttributionAndGroups(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if post.TaskID != "" || post.GroupID != "" || BoardPostGroupKey(post) != "" {
+		if post.TaskID != "" || post.GroupID != "" || post.BigTaskID != "" ||
+			BoardPostGroupKey(post) != "" || BoardPostBigTaskKey(post) != "" {
 			t.Fatalf("%s/%s should be General: %+v", req.Author, req.Kind, post)
 		}
 	}
@@ -69,8 +70,10 @@ func TestBoardPostAutoTaskAttributionAndGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if systemTask.TaskID != assigned.ID || BoardPostGroupKey(systemTask) != "" {
-		t.Fatalf("task-linked system post = %+v, want retained TaskID but General group", systemTask)
+	if systemTask.TaskID != assigned.ID || systemTask.GroupID != assigned.ID ||
+		systemTask.BigTaskID != assigned.BigTaskID || systemTask.BigTaskGoalSnapshot != assigned.BigTaskGoal ||
+		BoardPostGroupKey(systemTask) != assigned.ID || BoardPostBigTaskKey(systemTask) != assigned.BigTaskID {
+		t.Fatalf("task-linked system post = %+v, want task %s big task %s", systemTask, assigned.ID, assigned.BigTaskID)
 	}
 
 	raw, err := json.Marshal(BoardWorkerRequest{
@@ -85,6 +88,7 @@ func TestBoardPostAutoTaskAttributionAndGroups(t *testing.T) {
 	}
 	workerPost := boardPostByText(t, m.BoardTail(100), "worker note")
 	if workerPost.TaskID != assigned.ID || workerPost.GroupID != assigned.ID ||
+		workerPost.BigTaskID != assigned.BigTaskID || workerPost.BigTaskGoalSnapshot != assigned.BigTaskGoal ||
 		workerPost.TaskGoalSnapshot != assigned.Goal || workerPost.Attempt != assigned.Attempt {
 		t.Fatalf("worker board post = %+v", workerPost)
 	}
@@ -123,22 +127,23 @@ func TestBoardScheduledTaskChainGroupsUnderOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, post := range []BoardPost{rootPost, followPost} {
-		if post.GroupID != root.ID || post.TaskGoalSnapshot != root.Goal || BoardPostGroupKey(post) != root.ID {
-			t.Fatalf("scheduled chain post group = %+v, want root %s", post, root.ID)
+		if post.GroupID != root.ID || post.BigTaskID != root.BigTaskID ||
+			post.BigTaskGoalSnapshot != root.BigTaskGoal || BoardPostGroupKey(post) != root.ID {
+			t.Fatalf("scheduled chain post group = %+v, want task-chain root %s big task %s", post, root.ID, root.BigTaskID)
 		}
 	}
 	if rootPost.TaskID != root.ID || followPost.TaskID != follow.ID {
 		t.Fatalf("scheduled chain task IDs = %q, %q", rootPost.TaskID, followPost.TaskID)
 	}
 
-	posts, _, _, _, err := m.BoardReadFiltered("reader", 0, false, false, "", root.ID, 80, 0)
+	posts, _, _, _, err := m.BoardReadFiltered("reader", 0, false, false, BoardReadFilter{Group: root.ID}, 80, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	texts := map[string]bool{}
 	for _, post := range posts {
 		texts[post.Text] = true
-		if post.GroupID != root.ID || post.TaskGoalSnapshot != root.Goal {
+		if post.GroupID != root.ID || post.BigTaskID != root.BigTaskID || post.BigTaskGoalSnapshot != root.BigTaskGoal {
 			t.Fatalf("filtered group post lost context: %+v", post)
 		}
 	}
@@ -172,20 +177,22 @@ func TestBoardLegacyPostsMigrateAndFilteredPaginationKeepsContext(t *testing.T) 
 		}
 	}
 	tail := m.BoardTail(50)
-	if post := boardPostByText(t, tail, "legacy general"); post.GroupID != "" || BoardPostGroupKey(post) != "" {
+	if post := boardPostByText(t, tail, "legacy general"); post.GroupID != "" || post.BigTaskID != "" ||
+		BoardPostGroupKey(post) != "" || BoardPostBigTaskKey(post) != "" {
 		t.Fatalf("legacy general post = %+v", post)
 	}
 	for _, text := range []string{"legacy root", "legacy follow"} {
 		post := boardPostByText(t, tail, text)
-		if post.GroupID != root.ID || post.TaskGoalSnapshot != root.Goal {
+		if post.GroupID != root.ID || post.BigTaskID != root.BigTaskID ||
+			post.BigTaskGoalSnapshot != root.BigTaskGoal || BoardPostBigTaskKey(post) != root.BigTaskID {
 			t.Fatalf("%s did not migrate to root group: %+v", text, post)
 		}
 	}
-	if post := boardPostByText(t, tail, "legacy watchdog"); BoardPostGroupKey(post) != "" {
+	if post := boardPostByText(t, tail, "legacy watchdog"); BoardPostGroupKey(post) != "" || BoardPostBigTaskKey(post) != "" {
 		t.Fatalf("legacy watchdog post = %+v", post)
 	}
 
-	byTask, _, _, _, err := m.BoardReadFiltered("task-reader", 0, false, false, root.ID, "", 80, 0)
+	byTask, _, _, _, err := m.BoardReadFiltered("task-reader", 0, false, false, BoardReadFilter{TaskID: root.ID}, 80, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,14 +208,14 @@ func TestBoardLegacyPostsMigrateAndFilteredPaginationKeepsContext(t *testing.T) 
 	if !foundLegacyRoot {
 		t.Fatalf("taskId filter = %+v", byTask)
 	}
-	byGeneral, _, _, _, err := m.BoardReadFiltered("general-reader", 0, false, false, "general", "", 80, 0)
+	byGeneral, _, _, _, err := m.BoardReadFiltered("general-reader", 0, false, false, BoardReadFilter{TaskID: "general"}, 80, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	foundLegacyGeneral := false
 	for _, post := range byGeneral {
-		if BoardPostGroupKey(post) != "" {
-			t.Fatalf("taskId=general filter returned task-group post: %+v", post)
+		if BoardPostBigTaskKey(post) != "" {
+			t.Fatalf("taskId=general filter returned big-task post: %+v", post)
 		}
 		if post.Text == "legacy general" {
 			foundLegacyGeneral = true
@@ -217,33 +224,56 @@ func TestBoardLegacyPostsMigrateAndFilteredPaginationKeepsContext(t *testing.T) 
 	if !foundLegacyGeneral {
 		t.Fatalf("taskId=general filter = %+v", byGeneral)
 	}
-	byGroup, _, _, _, err := m.BoardReadFiltered("group-reader", 0, false, false, "", root.ID, 80, 0)
+	byGroup, _, _, _, err := m.BoardReadFiltered("group-reader", 0, false, false, BoardReadFilter{Group: root.ID}, 80, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(byGroup) != 2 {
+	foundLegacyRoot, foundLegacyFollow := false, false
+	for _, post := range byGroup {
+		if post.GroupID != root.ID || post.BigTaskID != root.BigTaskID {
+			t.Fatalf("group filter returned foreign post: %+v", post)
+		}
+		switch post.Text {
+		case "legacy root":
+			foundLegacyRoot = true
+		case "legacy follow":
+			foundLegacyFollow = true
+		}
+	}
+	if !foundLegacyRoot || !foundLegacyFollow {
 		t.Fatalf("group filter = %+v", byGroup)
 	}
 
-	page1, next1, more1, _, err := m.BoardReadFiltered("page-reader", 0, false, false, "", root.ID, 1, 0)
+	page1, next1, more1, _, err := m.BoardReadFiltered("page-reader", 0, false, false, BoardReadFilter{Group: root.ID}, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page1) != 1 || !more1 || page1[0].Text != "legacy root" {
+	if len(page1) != 1 || !more1 {
 		t.Fatalf("page1 = %+v more=%v", page1, more1)
 	}
-	page2, _, more2, _, err := m.BoardReadFiltered("page-reader", next1, true, false, "", root.ID, 1, 0)
+	page2, _, more2, _, err := m.BoardReadFiltered("page-reader", next1, true, false, BoardReadFilter{Group: root.ID}, 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page2) != 1 || more2 || page2[0].Text != "legacy follow" {
+	if len(page2) == 0 || more2 {
 		t.Fatalf("page2 = %+v more=%v", page2, more2)
 	}
+	foundRoot, foundFollow := false, false
 	for _, post := range append(page1, page2...) {
+		if post.Text == "legacy root" {
+			foundRoot = true
+		}
+		if post.Text == "legacy follow" {
+			foundFollow = true
+		}
 		line := BoardPostReadLine(post, 0)
-		if !strings.Contains(line, "group "+root.ID) || !strings.Contains(line, "goal "+root.Goal) {
+		if !strings.Contains(line, "bigTask "+root.BigTaskID) ||
+			!strings.Contains(line, "group "+root.ID) || !strings.Contains(line, "goal "+root.BigTaskGoal) {
 			t.Fatalf("paged read line lost group context: %q", line)
 		}
+	}
+	if !foundRoot || !foundFollow {
+		t.Fatalf("paged read lost legacy posts: root=%v follow=%v", foundRoot, foundFollow)
 	}
 
 	// Filtered reads are scoped queries; they must not consume the normal cursor.

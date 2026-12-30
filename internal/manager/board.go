@@ -30,17 +30,21 @@ const (
 
 // BoardPost is one shared coordination message or an auto-mirrored task event.
 type BoardPost struct {
-	Seq      uint64    `json:"seq"`
-	Time     time.Time `json:"time"`
-	Author   string    `json:"author"`
-	Text     string    `json:"text"`
-	Channel  string    `json:"channel,omitempty"`
-	Kind     string    `json:"kind,omitempty"`
-	Mentions []string  `json:"mentions,omitempty"`
-	Refs     []uint64  `json:"refs,omitempty"`
-	TaskID   string    `json:"taskId,omitempty"`
-	Attempt  int       `json:"attempt,omitempty"`
-	GroupID  string    `json:"groupId,omitempty"`
+	Seq       uint64    `json:"seq"`
+	Time      time.Time `json:"time"`
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	Channel   string    `json:"channel,omitempty"`
+	Kind      string    `json:"kind,omitempty"`
+	Mentions  []string  `json:"mentions,omitempty"`
+	Refs      []uint64  `json:"refs,omitempty"`
+	TaskID    string    `json:"taskId,omitempty"`
+	Attempt   int       `json:"attempt,omitempty"`
+	GroupID   string    `json:"groupId,omitempty"`
+	BigTaskID string    `json:"bigTaskId,omitempty"`
+	// BigTaskGoalSnapshot preserves the full big-task goal for historical
+	// groups after the owning tasks have been pruned.
+	BigTaskGoalSnapshot string `json:"bigTaskGoalSnapshot,omitempty"`
 	// TaskGoalSnapshot preserves the owning task's goal title even after the
 	// task record is pruned, so historical board groups keep their context.
 	TaskGoalSnapshot string `json:"taskGoalSnapshot,omitempty"`
@@ -49,13 +53,15 @@ type BoardPost struct {
 
 // BoardRequest is the validated input for a user-visible board post.
 type BoardRequest struct {
-	Author  string `json:"author"`
-	Text    string `json:"text"`
-	Channel string `json:"channel,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-	TaskID  string `json:"taskId,omitempty"`
-	Attempt int    `json:"attempt,omitempty"`
-	GroupID string `json:"groupId,omitempty"`
+	Author              string `json:"author"`
+	Text                string `json:"text"`
+	Channel             string `json:"channel,omitempty"`
+	Kind                string `json:"kind,omitempty"`
+	TaskID              string `json:"taskId,omitempty"`
+	Attempt             int    `json:"attempt,omitempty"`
+	GroupID             string `json:"groupId,omitempty"`
+	BigTaskID           string `json:"bigTaskId,omitempty"`
+	BigTaskGoalSnapshot string `json:"bigTaskGoalSnapshot,omitempty"`
 	// TaskGoalSnapshot is normally derived by the Manager from the task record.
 	TaskGoalSnapshot string `json:"taskGoalSnapshot,omitempty"`
 	EventID          string `json:"-"`
@@ -213,13 +219,12 @@ func BoardPostLine(post BoardPost, max int) string {
 	return fmt.Sprintf("#%d %s%s%s: %s", post.Seq, post.Author, to, channel, body)
 }
 
-// BoardPostGroupKey returns the automatic board group for a post. Watchdog and
-// system timeline posts stay in Swarm / General; ordinary posts group by the
-// task-chain root stored in GroupID (falling back to TaskID for legacy posts).
+// BoardPostGroupKey returns the automatic task-chain group for a post. Watchdog
+// and monitor posts go to Swarm / General; task system events keep their task
+// chain group like ordinary posts.
 func BoardPostGroupKey(post BoardPost) string {
 	if strings.EqualFold(strings.TrimSpace(post.Kind), "watchdog") ||
-		strings.EqualFold(strings.TrimSpace(post.Author), "monitor") ||
-		strings.EqualFold(strings.TrimSpace(post.Kind), "system") {
+		strings.EqualFold(strings.TrimSpace(post.Author), "monitor") {
 		return ""
 	}
 	if group := strings.TrimSpace(post.GroupID); group != "" {
@@ -228,21 +233,45 @@ func BoardPostGroupKey(post BoardPost) string {
 	return strings.TrimSpace(post.TaskID)
 }
 
+// BoardPostBigTaskKey returns the big-task block for a post. Watchdog/monitor
+// and legacy posts with no task attribution go to Swarm / General (""). Old
+// task/system posts without a BigTaskID fall back to their task-chain root or
+// TaskID, so historical logs join the same block as their task.
+func BoardPostBigTaskKey(post BoardPost) string {
+	if strings.EqualFold(strings.TrimSpace(post.Kind), "watchdog") ||
+		strings.EqualFold(strings.TrimSpace(post.Author), "monitor") {
+		return ""
+	}
+	if big := strings.TrimSpace(post.BigTaskID); big != "" {
+		return big
+	}
+	if group := BoardPostGroupKey(post); group != "" {
+		return group
+	}
+	return ""
+}
+
 // BoardPostReadLine formats a board_read line with task and big-task labels.
 // Ordinary prompt/UI lines still use BoardPostLine unchanged.
 func BoardPostReadLine(post BoardPost, max int) string {
-	tags := make([]string, 0, 3)
+	tags := make([]string, 0, 4)
+	if big := BoardPostBigTaskKey(post); big != "" {
+		tags = append(tags, "bigTask "+Brief(big, 40))
+	} else {
+		tags = append(tags, "group Swarm/General")
+	}
 	if taskID := strings.TrimSpace(post.TaskID); taskID != "" {
 		tags = append(tags, "task "+Brief(taskID, 40))
 	}
-	group := BoardPostGroupKey(post)
-	if group == "" {
-		tags = append(tags, "group Swarm/General")
-	} else {
+	if group := BoardPostGroupKey(post); group != "" {
 		tags = append(tags, "group "+Brief(group, 40))
 	}
-	if goal := strings.TrimSpace(post.TaskGoalSnapshot); goal != "" {
-		tags = append(tags, "goal "+Brief(goal, 80))
+	goal := strings.TrimSpace(post.BigTaskGoalSnapshot)
+	if goal == "" {
+		goal = strings.TrimSpace(post.TaskGoalSnapshot)
+	}
+	if goal != "" {
+		tags = append(tags, "goal "+Brief(goal, 120))
 	}
 	return "[" + strings.Join(tags, " · ") + "] " + BoardPostLine(post, max)
 }
@@ -391,6 +420,8 @@ func (b *BoardStore) appendEvent(req BoardRequest) (BoardPost, bool, error) {
 		kind = "post"
 	}
 	groupID := Brief(strings.TrimSpace(req.GroupID), 80)
+	bigTaskID := Brief(strings.TrimSpace(req.BigTaskID), 80)
+	bigTaskGoal := Brief(strings.TrimSpace(req.BigTaskGoalSnapshot), BoardTextMax)
 	goalSnapshot := Brief(strings.TrimSpace(req.TaskGoalSnapshot), 240)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -407,8 +438,9 @@ func (b *BoardStore) appendEvent(req BoardRequest) (BoardPost, bool, error) {
 	post := BoardPost{
 		Seq: b.seq, Time: time.Now().UTC(), Author: author, Text: text,
 		Channel: channel, Kind: kind, TaskID: req.TaskID, Attempt: req.Attempt,
-		GroupID: groupID, TaskGoalSnapshot: goalSnapshot,
-		Mentions: mentions, Refs: parseBoardRefs(text), EventID: req.EventID,
+		GroupID: groupID, BigTaskID: bigTaskID, BigTaskGoalSnapshot: bigTaskGoal,
+		TaskGoalSnapshot: goalSnapshot,
+		Mentions:         mentions, Refs: parseBoardRefs(text), EventID: req.EventID,
 	}
 	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
 		b.seq--

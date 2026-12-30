@@ -248,11 +248,11 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	var args struct {
-		Action, Name, Goal, Brief, Mode, WorkspaceMode, TaskID, WorkerID, Instance, QuestionID, Message, Text, Channel, Verdict, ScheduleID, Group string
-		Attempt                                                                                                                                    int
-		Since                                                                                                                                      uint64
-		MentionsOnly                                                                                                                               bool
-		Comments                                                                                                                                   []string
+		Action, Name, Goal, Brief, Mode, WorkspaceMode, TaskID, BigTaskID, WorkerID, Instance, QuestionID, Message, Text, Channel, Verdict, ScheduleID, Group string
+		Attempt                                                                                                                                               int
+		Since                                                                                                                                                 uint64
+		MentionsOnly                                                                                                                                          bool
+		Comments                                                                                                                                              []string
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid action")
@@ -306,14 +306,17 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 		}
 		out := map[string]any{
 			"post": post, "seq": post.Seq, "notified": notified,
-			"taskId": post.TaskID, "groupId": post.GroupID, "taskGoalSnapshot": post.TaskGoalSnapshot,
+			"taskId": post.TaskID, "groupId": post.GroupID, "bigTaskId": post.BigTaskID,
+			"bigTaskGoalSnapshot": post.BigTaskGoalSnapshot, "taskGoalSnapshot": post.TaskGoalSnapshot,
 		}
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
 		return out, nil
 	case "board_read":
-		posts, next, hasMore, last, err := c.core.BoardReadFiltered("coordinator", args.Since, args.Since > 0, args.MentionsOnly, args.TaskID, args.Group, 80, 50_000)
+		posts, next, hasMore, last, err := c.core.BoardReadFiltered("coordinator", args.Since, args.Since > 0, args.MentionsOnly, manager.BoardReadFilter{
+			BigTaskID: args.BigTaskID, TaskID: args.TaskID, Group: args.Group,
+		}, 80, 50_000)
 		if err != nil {
 			return nil, err
 		}
