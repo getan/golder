@@ -485,30 +485,36 @@ func (m Model) approvalView(width int) string {
 	}
 	for i, row := range m.approval.rows {
 		tag := "  (" + row.key + ")"
-		label := row.label
-		if m.approval.kind == "choice" && !m.approval.choiceMulti {
-			label = "○ " + label
-		}
 		checked := false
 		if m.approval.choiceMulti && i < len(m.approval.choiceLabels) {
-			mark := "[ ]"
 			if m.approval.choiceChecked[i] {
-				mark = "[x]"
 				checked = true
 			}
-			label = mark + " " + label
 		}
-		line := TruncateToWidth(label, max(0, width-2-len(tag)))
-		if i == m.approval.selected {
-			if m.approval.kind == "choice" {
-				// A choice is read as a list of rows, not as a sentence: fill the
-				// option itself with the selection background so the cursor is
-				// unmistakable, while the cursor and shortcut hint stay outside
-				// the highlight.
-				lines = append(lines, renderSelectedRow(m.theme, "› ", line, m.theme.System.Render(tag)))
-			} else {
-				lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
+		if m.approval.kind == "choice" {
+			segments := m.approval.rowSegments(i, row, width)
+			for j, segment := range segments {
+				prefix, suffix := "  ", ""
+				if j == 0 {
+					suffix = m.theme.System.Render(tag)
+				}
+				switch {
+				case i == m.approval.selected:
+					if j == 0 {
+						prefix = "› "
+					}
+					lines = append(lines, renderSelectedRow(m.theme, prefix, segment, suffix))
+				case checked:
+					lines = append(lines, renderSelectedRow(m.theme, "  ", segment, suffix))
+				default:
+					lines = append(lines, TruncateToWidth(m.theme.System.Render(prefix+segment)+suffix, width))
+				}
 			}
+			continue
+		}
+		line := m.approval.rowSegments(i, row, width)[0]
+		if i == m.approval.selected {
+			lines = append(lines, TruncateToWidth(m.theme.Accent.Render("› "+line)+m.theme.System.Render(tag), width))
 		} else if checked {
 			// A checked row keeps the same blue selection background when the
 			// cursor moves away, so the multi-select list reads like the
@@ -519,6 +525,44 @@ func (m Model) approvalView(width int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (d approvalDialog) decoratedRowLabel(index int, row approvalRow) string {
+	label := row.label
+	if d.kind == "choice" && !d.choiceMulti {
+		label = "○ " + label
+	}
+	if d.choiceMulti && index < len(d.choiceLabels) {
+		mark := "[ ]"
+		if d.choiceChecked[index] {
+			mark = "[x]"
+		}
+		label = mark + " " + label
+	}
+	return label
+}
+
+// rowSegments is shared by the renderer and height accounting. Choice rows
+// wrap instead of ending in an ellipsis; other dialog rows keep their compact
+// single-line shape.
+func (d approvalDialog) rowSegments(index int, row approvalRow, width int) []string {
+	label := d.decoratedRowLabel(index, row)
+	tagWidth := len("  (" + row.key + ")")
+	if d.kind != "choice" {
+		return []string{TruncateToWidth(label, max(0, width-2-tagWidth))}
+	}
+	if width <= 0 {
+		width = 80
+	}
+	rowWidth := width - 2
+	if rowWidth < 1 {
+		rowWidth = width
+	}
+	segments := wrapToWidth(label, max(1, rowWidth-tagWidth))
+	if len(segments) == 0 {
+		return []string{""}
+	}
+	return segments
 }
 
 // approvalTitle is the dialog's headline, phrased by why the call needs an
@@ -641,5 +685,9 @@ func (m Model) approvalRowsHeight() int {
 		// Title, the typing hint, and the draft line.
 		return 3
 	}
-	return 1 + len(m.approval.detail) + len(m.approval.rows)
+	height := 1 + len(m.approval.detail)
+	for i, row := range m.approval.rows {
+		height += len(m.approval.rowSegments(i, row, m.width))
+	}
+	return height
 }

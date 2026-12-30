@@ -222,7 +222,8 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		if status.Running {
 			watch := workspacehost.SwarmWatch{OwnerLease: ownerPath, SessionID: ownerID, Endpoint: socketPath, TokenFile: tokenFile, Project: req.Project}
 			if err := workspacehost.RegisterSwarmWatch(ctx, statusOpts, watch); err != nil {
-				return Worker{}, fmt.Errorf("swarm: cannot register owner cleanup: %w", err)
+				daemonVersion, _ := workspacehost.OwnerVersion(statusOpts)
+				return Worker{}, ownerCleanupRegistrationError(err, daemonVersion, b.Version)
 			}
 		} else {
 			agentArgs = append(agentArgs, "--owner-pipe", "1")
@@ -300,6 +301,18 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	b.mu.Unlock()
 	ok = true
 	return worker, nil
+}
+
+func ownerCleanupRegistrationError(err error, daemonVersion, cliVersion string) error {
+	if daemonVersion == "" {
+		return fmt.Errorf("swarm: cannot register owner cleanup: %w", err)
+	}
+	if cliVersion != "" && daemonVersion != cliVersion {
+		return fmt.Errorf("swarm: workspace daemon version %s is too old or incompatible with this CLI (%s) to register owner cleanup; restart the workspace and retry: %w",
+			daemonVersion, cliVersion, err)
+	}
+	return fmt.Errorf("swarm: workspace daemon version %s rejected owner cleanup registration; restart the workspace and retry: %w",
+		daemonVersion, err)
 }
 
 func (b *WorkspaceBackend) StartWorker(ctx context.Context, worker Worker) (Worker, error) {

@@ -202,6 +202,20 @@ func readOwner(opts workspacecmd.Options) (ownerRecord, error) {
 	return record, nil
 }
 
+// OwnerVersion returns the version recorded by the live workspace daemon.
+// Callers use it to explain compatibility failures such as an older daemon
+// rejecting newer lifecycle fields.
+func OwnerVersion(opts workspacecmd.Options) (string, error) {
+	record, err := readOwner(opts)
+	if err != nil {
+		return "", err
+	}
+	if record.Version == "" {
+		return "", errors.New("workspace: ownership record has no daemon version")
+	}
+	return record.Version, nil
+}
+
 func (s *ownerServer) serve() {
 	defer s.wg.Done()
 	for {
