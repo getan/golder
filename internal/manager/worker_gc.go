@@ -17,7 +17,7 @@ const (
 	DefaultIdleWorkerReapAfter = 30 * time.Minute
 	// DefaultTerminalWorkerRetention keeps stopped/failed worker records long
 	// enough for inspection while bounding durable registry growth.
-	DefaultTerminalWorkerRetention = 24 * time.Hour
+	DefaultTerminalWorkerRetention = 4 * time.Hour
 )
 
 // WorkerSweepOptions controls the automatic worker garbage collector.

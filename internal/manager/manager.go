@@ -570,6 +570,58 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	return worker, nil
 }
 
+// RenameWorkerInstance changes the display name of a reusable worker without
+// changing its stable ID, instance, workspace or task history. The rename is
+// fenced by the instance the operator saw, and the backend updates the pane
+// display name when it is live.
+func (m *Manager) RenameWorkerInstance(ctx context.Context, id, instance, name string) (Worker, error) {
+	name = strings.TrimSpace(name)
+	if id == "" || instance == "" || name == "" {
+		return Worker{}, errors.New("manager: worker id, instance and name are required")
+	}
+	if err := validateWorkerName(name); err != nil {
+		return Worker{}, err
+	}
+	if m.backend == nil {
+		return Worker{}, errors.New("manager: no backend")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	worker, ok := m.registry.Get(id)
+	if !ok {
+		return Worker{}, ErrWorkerNotFound
+	}
+	if worker.WorkerInstance != instance {
+		return Worker{}, errors.New("manager: worker instance changed; request fresh confirmation")
+	}
+	switch worker.Status {
+	case WorkerStopped, WorkerFailed, WorkerDestroyed:
+		return Worker{}, fmt.Errorf("manager: worker %q is %s; create a new worker", id, worker.Status)
+	}
+	for _, prior := range m.registry.List() {
+		if prior.ID != id && strings.EqualFold(prior.Name, name) {
+			return Worker{}, fmt.Errorf("manager: worker name %q is already used by %q", name, prior.ID)
+		}
+	}
+	if worker.Name == name {
+		return worker, nil
+	}
+	renamed := worker
+	renamed.Name = name
+	if renamer, ok := m.backend.(interface {
+		RenameWorker(context.Context, Worker, string) error
+	}); ok {
+		if err := renamer.RenameWorker(ctx, renamed, name); err != nil {
+			return Worker{}, err
+		}
+	}
+	if err := m.registry.Upsert(ctx, renamed); err != nil {
+		return Worker{}, err
+	}
+	m.audit("worker.rename", id, "", map[string]any{"name": name})
+	return renamed, nil
+}
+
 // StartWorker starts a previously stopped worker.
 func (m *Manager) StartWorker(ctx context.Context, id string) error {
 	if m.backend == nil {

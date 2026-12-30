@@ -141,6 +141,7 @@ func TestSwarmRoutingGuideCoversBoardPlanAndWatchdog(t *testing.T) {
 	for _, want := range []string{
 		"Brief contract", "Board and plan", "Watchdog and lifecycle",
 		"swarm board_post", "swarm board_read", "swarm plan_set", "workspaceMode=worktree",
+		"cleaned up automatically", "swarm rename", "4 hours by default",
 	} {
 		if !strings.Contains(swarmRoutingGuide, want) {
 			t.Fatalf("swarm routing guide missing %q", want)

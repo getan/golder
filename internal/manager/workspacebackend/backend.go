@@ -508,6 +508,53 @@ func (b *WorkspaceBackend) RefreshWorker(ctx context.Context, worker Worker) (Wo
 	return b.bindWorker(ctx, worker, status, nil)
 }
 
+// RenameWorker updates the display name of a verified live worker pane while
+// leaving the worker's stable identity and workspace untouched.
+func (b *WorkspaceBackend) RenameWorker(ctx context.Context, worker Worker, name string) error {
+	if worker.GWPSocket == "" || worker.PaneID == "" {
+		return errors.New("manager: discovered panes are read-only")
+	}
+	if !safeName.MatchString(name) {
+		return errors.New("swarm: invalid worker pane name")
+	}
+	opts, err := workspacecmd.Prepare([]string{"status", worker.Workspace}, workspacecmd.Deps{})
+	if err != nil {
+		return err
+	}
+	status, err := b.status(ctx, opts)
+	if err != nil {
+		return err
+	}
+	if !status.Running {
+		return errors.New("manager: target workspace is not running; cannot rename the worker pane")
+	}
+	if status.Instance+":"+worker.PaneID != worker.WorkerInstance {
+		return errors.New("manager: workspace instance changed; refusing to rename the pane")
+	}
+	var listed tuiosctl.WindowList
+	if err := json.Unmarshal(status.Panes, &listed); err != nil {
+		return err
+	}
+	if listed.Total > len(listed.Windows) {
+		return errors.New("manager: incomplete pane listing; worker rename refused")
+	}
+	present := false
+	for _, window := range listed.Windows {
+		present = present || window.WindowID == worker.PaneID
+	}
+	if !present {
+		return errors.New("manager: worker pane is no longer available; create a new worker")
+	}
+	client, err := tuiosctl.Dial(ctx, tuiosctl.Options{Socket: opts.Socket, Session: opts.Session, Version: "golder-swarm"})
+	if err != nil {
+		return fmt.Errorf("swarm: connect to rename worker pane: %w", err)
+	}
+	defer client.Close()
+	target := worker
+	target.Name = name
+	return renameWorkerPane(ctx, client, target)
+}
+
 // StopOwnedWorker refuses to interfere with a pane claimed by another agent.
 // Hold the shared claim lock through cancellation and close so a claim cannot
 // race the check. Explicit operator stops use StopWorker instead.
@@ -549,6 +596,11 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 	if status.Instance+":"+worker.PaneID != worker.WorkerInstance {
 		return errors.New("manager: workspace instance changed; refusing to close the pane")
 	}
+	b.mu.Lock()
+	_, createdHere := b.launches[worker.ID]
+	ownerPath := b.owner.Path()
+	ownerID := b.ownerID
+	b.mu.Unlock()
 	var listed tuiosctl.WindowList
 	if err := json.Unmarshal(status.Panes, &listed); err != nil {
 		return err
@@ -561,13 +613,9 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 		present = present || window.WindowID == worker.PaneID
 	}
 	if !present {
+		b.releaseStoppedWorker(worker)
 		return nil
 	}
-	b.mu.Lock()
-	_, createdHere := b.launches[worker.ID]
-	ownerPath := b.owner.Path()
-	ownerID := b.ownerID
-	b.mu.Unlock()
 	if createdHere && ownerPath != "" {
 		peer, err := b.ensurePeer(ctx, worker)
 		if err != nil {
@@ -601,10 +649,28 @@ func (b *WorkspaceBackend) StopWorker(ctx context.Context, worker Worker) error 
 		if err != nil {
 			return err
 		}
-		return workspacehost.ForgetSwarmWatch(ctx, opts, worker.GWPSocket, ownerPath)
+		if err := workspacehost.ForgetSwarmWatch(ctx, opts, worker.GWPSocket, ownerPath); err != nil {
+			return err
+		}
+		b.releaseStoppedWorker(worker)
+		return nil
 	}
 	b.closePeer(worker.ID)
-	return b.closePane(ctx, opts, worker.PaneID)
+	if err := b.closePane(ctx, opts, worker.PaneID); err != nil {
+		return err
+	}
+	b.releaseStoppedWorker(worker)
+	return nil
+}
+
+// releaseStoppedWorker drops backend-only launch state and endpoint files once
+// the worker process and pane are confirmed gone. The durable registry record
+// remains in the Manager for inspection until automatic cleanup or destroy.
+func (b *WorkspaceBackend) releaseStoppedWorker(worker Worker) {
+	b.mu.Lock()
+	delete(b.launches, worker.ID)
+	b.mu.Unlock()
+	removeEndpointFiles(worker.GWPSocket, worker.GWPTokenFile)
 }
 
 func (b *WorkspaceBackend) closePane(ctx context.Context, opts workspacecmd.Options, paneID string) error {

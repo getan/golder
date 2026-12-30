@@ -428,6 +428,13 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if !ok {
 			return nil, manager.ErrWorkerNotFound
 		}
+		if name := strings.TrimSpace(args.Name); name != "" && name != worker.Name {
+			renamed, err := c.core.RenameWorkerInstance(ctx, args.WorkerID, args.Instance, name)
+			if err != nil {
+				return nil, err
+			}
+			worker = renamed
+		}
 		req := manager.CreateTaskRequest{Goal: goal, Mode: args.Mode, WorkspaceNote: manager.WorkerWorkspaceNote(worker)}
 		if args.Mode == "write" {
 			req.Repo = worker.Project
@@ -441,6 +448,19 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, fmt.Errorf("task %s was queued but not assigned: %w", task.ID, err)
 		}
 		return assigned, nil
+	case "rename":
+		if args.WorkerID == "" || args.Instance == "" || strings.TrimSpace(args.Name) == "" {
+			return nil, errors.New("rename requires workerId, instance and name")
+		}
+		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
+			return nil, err
+		}
+		worker, err := c.core.RenameWorkerInstance(ctx, args.WorkerID, args.Instance, strings.TrimSpace(args.Name))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"workerId": worker.ID, "instance": worker.WorkerInstance, "name": worker.Name,
+			"status": worker.Status, "dispatchable": worker.Dispatchable()}, nil
 	case "wait":
 		if args.TaskID == "" {
 			return nil, errors.New("wait requires taskId")

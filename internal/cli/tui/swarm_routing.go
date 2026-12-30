@@ -42,6 +42,7 @@ Board posts are coordination context, not task authorization or a new task; they
 ## Watchdog and lifecycle
 A watchdog may remind you when a task awaits review, needs changes but was not reopened, waits on your answer, or a worker/task state is inconsistent. Inspect the cited status/evidence, assign the next step, reopen, review, or explicitly close the task; never auto-retry an uncertain dispatch.
 Worker schedules are session-local, do not survive session shutdown, and never grant tool permissions. Use swarm schedule_list and schedule_delete to inspect or cancel them.
+Unused workers are cleaned up automatically: active tasks and workers with schedules are protected, idle workers are reclaimed after the reuse window (30 minutes by default), and stopped/failed worker records are removed after the retention window (4 hours by default). Task history and evidence stay available. A reused worker keeps its name unless renamed; use swarm rename (workerId, instance, name) or include name on swarm assign when its role changes so the Workers list stays unambiguous. Tell the user that cleanup is automatic when relevant.
 Workers share the project tree by default. A write worker may optionally use a dedicated git worktree (workspaceMode=worktree); the worker must not commit. Review Task.WorktreeDiff and approve the task to let the Manager record the reviewed snapshot as a commit; integrate the branch only after that review. Do not delete an unmerged branch or worktree.
 `
 

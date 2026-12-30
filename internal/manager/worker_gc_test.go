@@ -45,7 +45,7 @@ func TestSweepWorkersKeepsReusableIdleThenReapsAfterWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := completedTaskForWorker(t, m, ctx, worker.ID)
-	opts := WorkerSweepOptions{IdleAfter: 30 * time.Minute, TerminalRetention: 24 * time.Hour}
+	opts := WorkerSweepOptions{IdleAfter: 30 * time.Minute, TerminalRetention: DefaultTerminalWorkerRetention}
 
 	if res := m.SweepWorkers(ctx, done.UpdatedAt.Add(10*time.Minute), opts); len(res.Reaped) != 0 {
 		t.Fatalf("idle worker reaped inside reuse window: %+v", res)
@@ -141,11 +141,15 @@ func TestSweepWorkersReapsTerminalAfterRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped, _ := m.WorkersByID(worker.ID)
-	opts := WorkerSweepOptions{IdleAfter: time.Minute, TerminalRetention: 24 * time.Hour}
-	if res := m.SweepWorkers(ctx, stopped.LastSeenAt.Add(23*time.Hour), opts); len(res.Reaped) != 0 {
+	retention := DefaultTerminalWorkerRetention
+	if retention != 4*time.Hour {
+		t.Fatalf("default terminal retention = %s, want 4h", retention)
+	}
+	opts := WorkerSweepOptions{IdleAfter: time.Minute, TerminalRetention: retention}
+	if res := m.SweepWorkers(ctx, stopped.LastSeenAt.Add(retention-time.Hour), opts); len(res.Reaped) != 0 {
 		t.Fatalf("terminal worker reaped before retention: %+v", res)
 	}
-	if res := m.SweepWorkers(ctx, stopped.LastSeenAt.Add(25*time.Hour), opts); len(res.Reaped) != 1 || res.Reaped[0] != worker.ID {
+	if res := m.SweepWorkers(ctx, stopped.LastSeenAt.Add(retention+time.Hour), opts); len(res.Reaped) != 1 || res.Reaped[0] != worker.ID {
 		t.Fatalf("expired terminal worker was not reaped: %+v", res)
 	}
 	if _, ok := m.WorkersByID(worker.ID); ok {

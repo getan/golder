@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +139,26 @@ func TestBootstrapPaneRenameUsesVerifiedWorkerIdentity(t *testing.T) {
 	worker.PaneID = ""
 	if err := renameWorkerPane(t.Context(), renamer, worker); err == nil || renamer.window != "" {
 		t.Fatal("attempted a rename without a verified pane")
+	}
+}
+
+func TestReleaseStoppedWorkerDropsLaunchStateAndEndpointFiles(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "worker.token")
+	if err := os.WriteFile(token, []byte("worker-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewWorkspaceBackend("test")
+	backend.launches["worker"] = &manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus"}
+	backend.releaseStoppedWorker(manager.Worker{ID: "worker", GWPSocket: filepath.Join(dir, "worker.sock"), GWPTokenFile: token})
+	backend.mu.Lock()
+	_, launchKept := backend.launches["worker"]
+	backend.mu.Unlock()
+	if launchKept {
+		t.Fatal("stopped worker launch state was retained")
+	}
+	if _, err := os.Stat(token); !os.IsNotExist(err) {
+		t.Fatalf("stopped worker endpoint token was retained: %v", err)
 	}
 }
 

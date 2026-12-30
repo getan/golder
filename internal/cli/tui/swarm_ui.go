@@ -990,6 +990,68 @@ func swarmWorkerState(worker manager.WorkerView) string {
 	return state
 }
 
+func cleanupWindowLabel(d time.Duration) string {
+	if d <= 0 {
+		return "disabled"
+	}
+	d = d.Round(time.Second)
+	if d >= time.Hour {
+		hours := int(d / time.Hour)
+		mins := int((d % time.Hour) / time.Minute)
+		if mins == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	if d >= time.Minute {
+		mins := int(d / time.Minute)
+		secs := int((d % time.Minute) / time.Second)
+		if secs == 0 {
+			return fmt.Sprintf("%dm", mins)
+		}
+		return fmt.Sprintf("%dm %ds", mins, secs)
+	}
+	return fmt.Sprintf("%ds", int(d/time.Second))
+}
+
+func swarmCleanupSummary() string {
+	opts := manager.DefaultWorkerSweepOptions()
+	parts := make([]string, 0, 4)
+	if opts.IdleAfter > 0 {
+		parts = append(parts, "idle workers after "+cleanupWindowLabel(opts.IdleAfter))
+	} else {
+		parts = append(parts, "idle cleanup off")
+	}
+	if opts.TerminalRetention > 0 {
+		parts = append(parts, "stopped/failed records after "+cleanupWindowLabel(opts.TerminalRetention))
+	} else {
+		parts = append(parts, "stopped/failed cleanup off")
+	}
+	parts = append(parts, "scheduled workers kept", "task history stays")
+	return strings.Join(parts, " · ")
+}
+
+func swarmWorkerCleanupHint(worker manager.WorkerView) string {
+	opts := manager.DefaultWorkerSweepOptions()
+	switch worker.Status {
+	case manager.WorkerStopped, manager.WorkerFailed, manager.WorkerDestroyed:
+		if opts.TerminalRetention <= 0 {
+			return "automatic cleanup is off; remove this worker when you no longer need it"
+		}
+		return "removed automatically after " + cleanupWindowLabel(opts.TerminalRetention) + "; task history stays"
+	case manager.WorkerReady, manager.WorkerIdle:
+		if len(worker.Schedules) > 0 {
+			return "protected while a worker schedule exists"
+		}
+		if opts.IdleAfter <= 0 {
+			return "automatic idle cleanup is off"
+		}
+		return "kept for a " + cleanupWindowLabel(opts.IdleAfter) + " reuse window, then removed automatically; schedules protect it"
+	default:
+		return ""
+	}
+}
+
 func (m Model) swarmView() string {
 	width := m.width
 	if width <= 0 {
@@ -1011,6 +1073,7 @@ func (m Model) swarmView() string {
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
 		m.swarmTabBar("Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
 		m.theme.System.Render("  Worker tokens · " + delegatedTokenUsage(m.swarm.view.TotalUsage) + " · provider reported, all recorded attempts"),
+		m.theme.System.Render("  Auto-cleanup · " + swarmCleanupSummary()),
 		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
 	if len(m.swarm.view.Workers) == 0 {
@@ -1073,6 +1136,7 @@ func (m Model) swarmView() string {
 		}
 		for _, item := range []struct{ label, value string }{
 			{"Task", worker.Goal}, {"Route", route}, {"Workspace", workspace}, {"Tokens", usage}, {"Context estimate", contextUsage}, {"Last activity", worker.Step}, {"Active tool", activeTool}, {"Last tool", worker.LastTool}, {"Stalled", worker.StallReason}, {"Last progress", lastProgress},
+			{"Cleanup", swarmWorkerCleanupHint(worker)},
 			{"Latest output", worker.OutputTail}, {"Blocked", worker.Reason},
 			{"Provider issue", worker.ProviderIssue}, {"Question", worker.Question},
 		} {
@@ -1319,6 +1383,9 @@ func (m Model) swarmOverviewView(width int) string {
 		lines = append(lines, m.theme.System.Render("  Workers · "+strings.Join(names, " · ")))
 	}
 	lines = append(lines, m.theme.System.Render("  Usage · "+delegatedTokenUsage(view.TotalUsage)))
+	if hint := swarmCleanupSummary(); hint != "" {
+		lines = append(lines, m.theme.System.Render("  Auto-cleanup · "+hint))
+	}
 	if m.swarm.watchdogNotice != "" {
 		lines = append(lines, m.theme.Warn.Render("  Watchdog · "+manager.Brief(m.swarm.watchdogNotice, 360)))
 	}
