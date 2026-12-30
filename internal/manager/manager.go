@@ -861,6 +861,7 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	task.Attempt++
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.Progress = TaskProgress{}
+	task.Progress.LastProgressAt = time.Now().UTC()
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.PathGrants = m.PathGrants(workerID)
@@ -924,6 +925,9 @@ func (m *Manager) Progress(ctx context.Context, req ProgressRequest) (Task, erro
 	// Merge instead of replace: a worker emits one aspect per event (step,
 	// last tool, context tokens), and replacing would erase the others on every
 	// context-usage tick.
+	if req.Progress.LastProgressAt.IsZero() {
+		req.Progress.LastProgressAt = time.Now().UTC()
+	}
 	task.accumulateUsage(req.Progress.Usage)
 	task.Progress.Merge(req.Progress)
 	if req.RunID != "" {
@@ -1339,6 +1343,7 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	}
 	task.Status, task.BlockedReason = TaskDispatching, ""
 	task.Progress = TaskProgress{}
+	task.Progress.LastProgressAt = time.Now().UTC()
 	notesSeq := m.applyBoardNotesToTask(&task, worker)
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {

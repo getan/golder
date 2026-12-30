@@ -69,7 +69,7 @@ func TestSwarmBoardPostingKeysAndCursor(t *testing.T) {
 	m.session = &runSession{swarm: c, swarmMode: true}
 	m.swarm = swarmPanel{open: true, tab: "overview", view: manager.WorkspaceView{BoardNeedsYou: 2}}
 
-	if handled, _ := m.swarmKey("2"); !handled || m.swarm.tab != "board" || m.swarm.view.BoardNeedsYou != 0 {
+	if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != "board" || m.swarm.view.BoardNeedsYou != 0 {
 		t.Fatalf("tab switch = handled=%v tab=%q needs=%d", handled, m.swarm.tab, m.swarm.view.BoardNeedsYou)
 	}
 	if handled, _ := m.swarmKey("p"); !handled || !m.swarm.boardPosting {

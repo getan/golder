@@ -278,9 +278,9 @@ func main() {
 		diagtrace.Event("main", "mode toolworker")
 		if err := toolworker.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "golder: tool worker:", err)
-			exit(1)
+			exitToolWorker(1)
 		}
-		exit(0)
+		exitToolWorker(0)
 		return
 	}
 	// Resource admission is disabled by default while session-local isolation is
@@ -538,6 +538,15 @@ func exit(code int) {
 	diagtrace.Event("main", "exit code=%d", code)
 	diagtrace.Close()
 	os.Exit(code)
+}
+
+// exitToolWorker is only for the one-shot --tool-worker child. On Darwin the
+// normal libc exit can block inside CoreAnalytics' atexit callback; this path
+// still closes the diagnostic trace, then uses toolworker's platform exit.
+func exitToolWorker(code int) {
+	diagtrace.Event("main", "exit code=%d", code)
+	diagtrace.Close()
+	toolworker.Exit(code)
 }
 
 // applyFileConfig overlays config.toml values onto opts, but only for flags the

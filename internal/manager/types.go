@@ -6,6 +6,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/url"
 	"strings"
@@ -274,14 +275,29 @@ type WriteScope struct {
 	LeaseExpiresAt time.Time `json:"leaseExpiresAt,omitempty"`
 }
 
+// ToolExecutionProgress tracks one in-flight tool call. Parallel tool calls
+// keep distinct entries so a stuck call is not masked by progress in another.
+type ToolExecutionProgress struct {
+	CallID         string    `json:"callId,omitempty"`
+	Name           string    `json:"name"`
+	StartedAt      time.Time `json:"startedAt"`
+	LastProgressAt time.Time `json:"lastProgressAt,omitempty"`
+}
+
 type TaskProgress struct {
-	Step         string                `json:"step"`
-	LastTool     string                `json:"lastTool,omitempty"`
-	OutputTail   string                `json:"outputTail,omitempty"`
-	FilesChanged []FileChange          `json:"filesChanged,omitempty"`
-	Tests        string                `json:"tests,omitempty"`
-	Tokens       int                   `json:"tokens,omitempty"`
-	Usage        agentcore.TokenTotals `json:"usage,omitempty"`
+	Step           string                           `json:"step"`
+	LastTool       string                           `json:"lastTool,omitempty"`
+	ActiveTool     string                           `json:"activeTool,omitempty"`
+	ActiveToolID   string                           `json:"activeToolId,omitempty"`
+	ToolStartedAt  time.Time                        `json:"toolStartedAt,omitempty"`
+	LastProgressAt time.Time                        `json:"lastProgressAt,omitempty"`
+	ActiveTools    map[string]ToolExecutionProgress `json:"activeTools,omitempty"`
+	ActiveToolsSet bool                             `json:"activeToolsSet,omitempty"`
+	OutputTail     string                           `json:"outputTail,omitempty"`
+	FilesChanged   []FileChange                     `json:"filesChanged,omitempty"`
+	Tests          string                           `json:"tests,omitempty"`
+	Tokens         int                              `json:"tokens,omitempty"`
+	Usage          agentcore.TokenTotals            `json:"usage,omitempty"`
 }
 
 func (p *TaskProgress) Merge(update TaskProgress) {
@@ -290,6 +306,25 @@ func (p *TaskProgress) Merge(update TaskProgress) {
 	}
 	if update.LastTool != "" {
 		p.LastTool = update.LastTool
+	}
+	if update.ActiveTool != "" {
+		p.ActiveTool = update.ActiveTool
+		p.ActiveToolID = update.ActiveToolID
+		p.ToolStartedAt = update.ToolStartedAt
+	}
+	if update.ActiveToolsSet {
+		p.ActiveToolsSet = true
+		if update.ActiveTools == nil {
+			p.ActiveTools = nil
+		} else {
+			p.ActiveTools = maps.Clone(update.ActiveTools)
+		}
+		if update.ActiveTool == "" {
+			p.ActiveTool, p.ActiveToolID, p.ToolStartedAt = "", "", time.Time{}
+		}
+	}
+	if !update.LastProgressAt.IsZero() && update.LastProgressAt.After(p.LastProgressAt) {
+		p.LastProgressAt = update.LastProgressAt
 	}
 	if update.OutputTail != "" {
 		p.OutputTail = update.OutputTail

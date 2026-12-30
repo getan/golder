@@ -116,7 +116,7 @@ func (c *swarmController) close(stopWorkers bool) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			stopErr := c.core.StopOwnedWorkerInstance(ctx, id, instance)
 			cancel()
-			if stopErr != nil {
+			if stopErr != nil && !errors.Is(stopErr, manager.ErrWorkerNotFound) {
 				err = errors.Join(err, fmt.Errorf("swarm worker %s: %w", id, stopErr))
 			}
 		}
@@ -127,6 +127,29 @@ func (c *swarmController) close(stopWorkers bool) error {
 	close(c.closeDone)
 	c.mu.Unlock()
 	return err
+}
+
+// sweepExpiredWorkers runs the same session-scoped cleanup as the background
+// refresh. Active tasks and workers with conversation-owned schedules are
+// protected; idle workers inside the reuse window stay reusable.
+func (c *swarmController) sweepExpiredWorkers(ctx context.Context) manager.WorkerSweepResult {
+	return c.sweepExpiredWorkersAt(ctx, time.Now())
+}
+
+func (c *swarmController) sweepExpiredWorkersAt(ctx context.Context, now time.Time) manager.WorkerSweepResult {
+	opts := manager.DefaultWorkerSweepOptions()
+	opts.Keep = func(worker manager.Worker) bool {
+		return c.schedules != nil && c.schedules.protects(worker.ID)
+	}
+	result := c.core.SweepWorkers(ctx, now, opts)
+	if len(result.Reaped) > 0 {
+		c.mu.Lock()
+		for _, id := range result.Reaped {
+			delete(c.created, id)
+		}
+		c.mu.Unlock()
+	}
+	return result
 }
 
 func (c *swarmController) updateLaunch(launch manager.WorkerLaunch, creds *provider.CredentialStore) {
@@ -278,6 +301,7 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if workspaceMode == manager.WorkspaceModeWorktree && args.Mode != "write" {
 			return nil, errors.New("workspaceMode=worktree is only available for write workers")
 		}
+		c.sweepExpiredWorkers(ctx)
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
@@ -425,7 +449,8 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		defer cancel()
 		task, err := c.core.Wait(wait, args.TaskID)
 		if errors.Is(err, context.DeadlineExceeded) {
-			return map[string]any{"taskId": task.ID, "status": task.Status, "waiting": true}, nil
+			worker, ok := c.core.WorkersByID(task.Assignee)
+			return swarmWaitSnapshot(task, worker, ok, time.Now()), nil
 		}
 		if err == nil {
 			c.markObserved(task)
@@ -464,6 +489,40 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 	default:
 		return nil, errors.New("unknown action")
 	}
+}
+
+func swarmWaitSnapshot(task manager.Task, worker manager.Worker, hasWorker bool, now time.Time) map[string]any {
+	out := map[string]any{"taskId": task.ID, "status": task.Status, "waiting": true}
+	if hasWorker {
+		out["workerStatus"] = worker.Status
+		if !worker.LastSeenAt.IsZero() {
+			out["heartbeatSecondsAgo"] = max(0, int(now.Sub(worker.LastSeenAt).Seconds()))
+		}
+	}
+	if task.Progress.LastTool != "" {
+		out["lastTool"] = task.Progress.LastTool
+	}
+	activeTool := task.Progress.ActiveTool
+	if name, elapsed := manager.TaskActiveToolElapsed(task, now); name != "" {
+		activeTool = name
+		out["toolElapsedSeconds"] = max(0, int(elapsed.Seconds()))
+	}
+	if activeTool != "" {
+		out["activeTool"] = activeTool
+	}
+	lastProgress := task.Progress.LastProgressAt
+	if lastProgress.IsZero() {
+		lastProgress = task.UpdatedAt
+	}
+	if !lastProgress.IsZero() {
+		out["lastProgressSecondsAgo"] = max(0, int(now.Sub(lastProgress).Seconds()))
+	}
+	if stalled, elapsed, warning := manager.TaskStallInfo(task, now); stalled {
+		out["stalled"] = true
+		out["stalledSeconds"] = max(0, int(elapsed.Seconds()))
+		out["warning"] = warning
+	}
+	return out
 }
 
 func (c *swarmController) checkWorkerBinding(workerID, instance string) error {

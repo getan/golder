@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -8,9 +9,13 @@ import (
 )
 
 const (
-	WatchdogQuiet  = 3 * time.Minute
-	WatchdogRepeat = 10 * time.Minute
-	WatchdogMax    = 3
+	WatchdogQuiet            = 3 * time.Minute
+	WatchdogRepeat           = 10 * time.Minute
+	WatchdogMax              = 3
+	WatchdogTaskNoProgress   = 5 * time.Minute
+	WatchdogReadStall        = time.Minute
+	WatchdogSearchStall      = 2 * time.Minute
+	WatchdogToolDefaultStall = 3 * time.Minute
 )
 
 // WatchdogIssueState tracks one coordination anomaly independently.
@@ -31,8 +36,153 @@ type WatchdogState struct {
 }
 
 type watchdogIssue struct {
-	key  string
-	text string
+	key   string
+	text  string
+	since time.Time
+	quiet time.Duration
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func primaryActiveToolName(progress TaskProgress) string {
+	var selected ToolExecutionProgress
+	found := false
+	for _, tool := range progress.ActiveTools {
+		if !found || tool.StartedAt.Before(selected.StartedAt) || tool.StartedAt.Equal(selected.StartedAt) && tool.CallID < selected.CallID {
+			selected, found = tool, true
+		}
+	}
+	if found {
+		return selected.Name
+	}
+	return progress.ActiveTool
+}
+
+func toolStallThreshold(name string) time.Duration {
+	switch name {
+	case "read", "ls":
+		return WatchdogReadStall
+	case "grep", "find":
+		return WatchdogSearchStall
+	default:
+		return WatchdogToolDefaultStall
+	}
+}
+
+func activeToolEntries(progress TaskProgress) map[string]ToolExecutionProgress {
+	if progress.ActiveToolsSet || len(progress.ActiveTools) > 0 {
+		out := make(map[string]ToolExecutionProgress, len(progress.ActiveTools))
+		for key, tool := range progress.ActiveTools {
+			out[key] = tool
+		}
+		return out
+	}
+	if progress.ActiveTool == "" {
+		return nil
+	}
+	callID := progress.ActiveToolID
+	if callID == "" {
+		callID = progress.ActiveTool
+	}
+	return map[string]ToolExecutionProgress{
+		callID: {
+			CallID:         progress.ActiveToolID,
+			Name:           progress.ActiveTool,
+			StartedAt:      progress.ToolStartedAt,
+			LastProgressAt: progress.LastProgressAt,
+		},
+	}
+}
+
+func activeToolBaseline(tool ToolExecutionProgress, progress TaskProgress) time.Time {
+	baseline := tool.StartedAt
+	if tool.LastProgressAt.After(baseline) {
+		baseline = tool.LastProgressAt
+	}
+	if baseline.IsZero() && !progress.LastProgressAt.IsZero() {
+		baseline = progress.LastProgressAt
+	}
+	if baseline.IsZero() {
+		baseline = progress.ToolStartedAt
+	}
+	return baseline
+}
+
+// TaskActiveToolElapsed reports the oldest active tool call and how long it
+// has been running. Progress heartbeats for a tool do not reset its elapsed
+// display time.
+func TaskActiveToolElapsed(task Task, now time.Time) (string, time.Duration) {
+	var selected ToolExecutionProgress
+	found := false
+	for _, tool := range activeToolEntries(task.Progress) {
+		if !found || tool.StartedAt.Before(selected.StartedAt) {
+			selected, found = tool, true
+		}
+	}
+	if !found || selected.StartedAt.IsZero() || now.Before(selected.StartedAt) {
+		return "", 0
+	}
+	return selected.Name, now.Sub(selected.StartedAt)
+}
+
+// TaskStallInfo detects a running task whose active tool or whole task has
+// stopped making observable progress. Heartbeat freshness is tracked
+// separately by Worker.LastSeenAt and deliberately does not refresh progress.
+func TaskStallInfo(task Task, now time.Time) (bool, time.Duration, string) {
+	if task.Status != TaskDispatching && task.Status != TaskRunning {
+		return false, 0, ""
+	}
+	active := activeToolEntries(task.Progress)
+	var bestAge time.Duration
+	var bestTool ToolExecutionProgress
+	foundTool := false
+	for _, tool := range active {
+		name := tool.Name
+		if name == "" {
+			name = task.Progress.ActiveTool
+		}
+		baseline := activeToolBaseline(tool, task.Progress)
+		if baseline.IsZero() {
+			continue
+		}
+		age := now.Sub(baseline)
+		if age < toolStallThreshold(name) {
+			continue
+		}
+		if !foundTool || age > bestAge {
+			bestAge, bestTool, foundTool = age, tool, true
+		}
+	}
+	if foundTool {
+		name := bestTool.Name
+		if name == "" {
+			name = task.Progress.ActiveTool
+		}
+		return true, bestAge, fmt.Sprintf("task %s is running but tool %s has not completed for %s; worker heartbeat is healthy",
+			Brief(task.ID, 80), Brief(name, 40), bestAge.Round(time.Second))
+	}
+	if len(active) > 0 {
+		return false, 0, ""
+	}
+	lastProgress := task.Progress.LastProgressAt
+	if lastProgress.IsZero() {
+		lastProgress = task.UpdatedAt
+	}
+	if lastProgress.IsZero() {
+		return false, 0, ""
+	}
+	if age := now.Sub(lastProgress); age >= WatchdogTaskNoProgress {
+		return true, age, fmt.Sprintf("task %s has made no observable progress for %s; worker is still reachable",
+			Brief(task.ID, 80), age.Round(time.Second))
+	}
+	return false, 0, ""
 }
 
 func watchdogIssues(view WorkspaceView) []watchdogIssue {
@@ -80,6 +230,52 @@ func watchdogIssues(view WorkspaceView) []watchdogIssue {
 				issues = append(issues, watchdogIssue{
 					key:  "worker:" + string(task.Status) + ":" + keyOf(task, state),
 					text: "task " + Brief(task.ID, 80) + " is " + string(task.Status) + " but worker " + Brief(task.Assignee, 80) + " is " + state,
+				})
+			}
+			if !ok || worker.Status == WorkerUnknown || worker.Status == WorkerFailed || worker.Status == WorkerStopped {
+				continue
+			}
+			active := activeToolEntries(task.Progress)
+			if len(active) > 0 {
+				keys := make([]string, 0, len(active))
+				for key := range active {
+					keys = append(keys, key)
+				}
+				sort.Strings(keys)
+				for _, toolKey := range keys {
+					tool := active[toolKey]
+					name := tool.Name
+					if name == "" {
+						name = task.Progress.ActiveTool
+					}
+					baseline := activeToolBaseline(tool, task.Progress)
+					if baseline.IsZero() {
+						continue
+					}
+					limit := toolStallThreshold(name)
+					callKey := tool.CallID
+					if callKey == "" {
+						callKey = toolKey
+					}
+					issues = append(issues, watchdogIssue{
+						key:   "tool_stalled:" + keyOf(task, callKey+"@"+strconv.FormatInt(baseline.UnixNano(), 10)),
+						text:  fmt.Sprintf("task %s is running but tool %s has not completed for over %s; worker heartbeat is healthy", Brief(task.ID, 80), Brief(name, 40), limit),
+						since: baseline,
+						quiet: limit,
+					})
+				}
+				continue
+			}
+			lastProgress := task.Progress.LastProgressAt
+			if lastProgress.IsZero() {
+				lastProgress = task.UpdatedAt
+			}
+			if !lastProgress.IsZero() {
+				issues = append(issues, watchdogIssue{
+					key:   "task_no_progress:" + keyOf(task, strconv.FormatInt(lastProgress.UnixNano(), 10)),
+					text:  fmt.Sprintf("task %s has made no observable progress for over %s; worker is still reachable", Brief(task.ID, 80), WatchdogTaskNoProgress),
+					since: lastProgress,
+					quiet: WatchdogTaskNoProgress,
 				})
 			}
 		}
@@ -134,7 +330,11 @@ func ObserveWatchdog(now time.Time, view WorkspaceView, state WatchdogState) Wat
 			item = state.Issues[issue.key]
 		}
 		if item.Since.IsZero() {
-			item.Since = now
+			if !issue.since.IsZero() {
+				item.Since = issue.since
+			} else {
+				item.Since = now
+			}
 		}
 		items[issue.key] = item
 	}
@@ -149,7 +349,11 @@ func watchdogDueIssues(now time.Time, view WorkspaceView, state WatchdogState) [
 		if !ok || item.Since.IsZero() {
 			continue
 		}
-		if item.Alerts < WatchdogMax && now.Sub(item.Since) >= WatchdogQuiet &&
+		quiet := issue.quiet
+		if quiet <= 0 {
+			quiet = WatchdogQuiet
+		}
+		if item.Alerts < WatchdogMax && now.Sub(item.Since) >= quiet &&
 			(item.LastAlert.IsZero() || now.Sub(item.LastAlert) >= WatchdogRepeat) {
 			due = append(due, issue)
 		}

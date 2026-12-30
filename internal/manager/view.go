@@ -29,6 +29,14 @@ type WorkerView struct {
 	ReadOnly                                                     bool
 	Dispatchable                                                 bool
 	LastSeenAt                                                   time.Time
+	LastProgressAt                                               time.Time
+	ActiveTool                                                   string
+	ActiveToolID                                                 string
+	ToolStartedAt                                                time.Time
+	ToolElapsed                                                  time.Duration
+	Stalled                                                      bool
+	StallFor                                                     time.Duration
+	StallReason                                                  string
 	TaskID, Goal                                                 string
 	TaskStatus                                                   TaskStatus
 	Step, LastTool, OutputTail, Tests, Reason, Verdict, Question string
@@ -125,6 +133,19 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 			row.OutputTail = BriefMultiline(task.Progress.OutputTail, 2000)
 			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
 			row.Usage = task.Progress.Usage
+			row.LastProgressAt = task.Progress.LastProgressAt
+			row.ActiveTool = Brief(firstNonEmpty(task.Progress.ActiveTool, primaryActiveToolName(task.Progress)), 48)
+			row.ActiveToolID = Brief(task.Progress.ActiveToolID, 48)
+			row.ToolStartedAt = task.Progress.ToolStartedAt
+			if name, elapsed := TaskActiveToolElapsed(task, now); name != "" {
+				if row.ActiveTool == "" {
+					row.ActiveTool = Brief(name, 48)
+				}
+				row.ToolElapsed = elapsed
+			}
+			if stalled, elapsed, reason := TaskStallInfo(task, now); stalled {
+				row.Stalled, row.StallFor, row.StallReason = true, elapsed, Brief(reason, 200)
+			}
 			row.Reason, row.Verdict = Brief(task.BlockedReason, 80), task.Review.Verdict
 			if task.RecommendedAttempt != 0 && task.RecommendedAttempt == task.Attempt && task.RecommendedState == TaskStateKey(task) {
 				row.Recommendation = Brief(task.Recommendation, 240)
@@ -139,9 +160,25 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		view.Workers = append(view.Workers, row)
 	}
 	slices.SortFunc(view.Workers, func(a, b WorkerView) int {
-		return cmp.Or(cmp.Compare(taskPriority(a.TaskStatus), taskPriority(b.TaskStatus)), cmp.Compare(a.Workspace, b.Workspace), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(
+			cmp.Compare(workerViewRank(a.Status), workerViewRank(b.Status)),
+			cmp.Compare(taskPriority(a.TaskStatus), taskPriority(b.TaskStatus)),
+			cmp.Compare(a.Workspace, b.Workspace),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 	return view
+}
+
+// Terminal workers cannot be reused, so keep them out of the way at the end
+// of the worker list. Their tasks still participate in attention separately.
+func workerViewRank(status WorkerStatus) int {
+	switch status {
+	case WorkerStopped, WorkerFailed, WorkerDestroyed:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func compactTaskForView(task Task) Task {
@@ -165,6 +202,26 @@ func compactTaskForView(task Task) Task {
 	task.Recommendation = Brief(task.Recommendation, 240)
 	task.Progress.Step = Brief(task.Progress.Step, 120)
 	task.Progress.LastTool = Brief(task.Progress.LastTool, 80)
+	task.Progress.ActiveTool = Brief(task.Progress.ActiveTool, 80)
+	task.Progress.ActiveToolID = Brief(task.Progress.ActiveToolID, 80)
+	if len(task.Progress.ActiveTools) > 16 {
+		trimmed := make(map[string]ToolExecutionProgress, 16)
+		for key, active := range task.Progress.ActiveTools {
+			if len(trimmed) >= 16 {
+				break
+			}
+			active.CallID, active.Name = Brief(active.CallID, 80), Brief(active.Name, 80)
+			trimmed[Brief(key, 160)] = active
+		}
+		task.Progress.ActiveTools = trimmed
+	} else if task.Progress.ActiveTools != nil {
+		trimmed := make(map[string]ToolExecutionProgress, len(task.Progress.ActiveTools))
+		for key, active := range task.Progress.ActiveTools {
+			active.CallID, active.Name = Brief(active.CallID, 80), Brief(active.Name, 80)
+			trimmed[Brief(key, 160)] = active
+		}
+		task.Progress.ActiveTools = trimmed
+	}
 	task.Progress.OutputTail = BriefMultiline(task.Progress.OutputTail, 300)
 	task.Progress.FilesChanged = nil
 	task.Progress.Tests = Brief(task.Progress.Tests, 160)

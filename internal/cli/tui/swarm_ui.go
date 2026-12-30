@@ -209,6 +209,9 @@ func refreshSwarm(c *swarmController, scan, delay bool) tea.Cmd {
 		if _, err := c.core.SyncPending(ctx); first == nil {
 			first = err
 		}
+		if scan {
+			c.sweepExpiredWorkers(ctx)
+		}
 		if c.ctx.Err() != nil {
 			return nil
 		}
@@ -458,15 +461,6 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		m.swarm.open = false
 		m.quitArmedAt, m.quitArmedKey = time.Time{}, ""
 		m.relayout()
-		return true, nil
-	case "1":
-		m.setSwarmTab("overview")
-		return true, nil
-	case "2":
-		m.setSwarmTab("board")
-		return true, nil
-	case "3":
-		m.setSwarmTab("workers")
 		return true, nil
 	case "tab":
 		switch m.swarm.tab {
@@ -956,6 +950,20 @@ func (m Model) swarmLines(width int) []string {
 // Both the main strip and the tree use this projection. An old progress step
 // is never described as current activity after an attempt has settled.
 func swarmWorkerState(worker manager.WorkerView) string {
+	if worker.Stalled {
+		state := "⚠ stalled"
+		tool := worker.ActiveTool
+		if tool == "" {
+			tool = worker.LastTool
+		}
+		if tool != "" {
+			state += " · " + manager.Brief(tool, 40)
+		}
+		if worker.StallFor > 0 {
+			state += " · " + formatElapsed(worker.StallFor)
+		}
+		return state
+	}
 	state := string(worker.Status)
 	if worker.TaskStatus != "" {
 		state = string(worker.TaskStatus)
@@ -967,8 +975,17 @@ func swarmWorkerState(worker manager.WorkerView) string {
 		state += " · provider not ready"
 	} else if worker.Reason != "" {
 		state += " · " + manager.Brief(worker.Reason, 80)
-	} else if (worker.TaskStatus == manager.TaskRunning || worker.TaskStatus == manager.TaskDispatching) && worker.Step != "" {
-		state += " · " + manager.Brief(worker.Step, 80)
+	} else if worker.TaskStatus == manager.TaskRunning || worker.TaskStatus == manager.TaskDispatching {
+		step := worker.Step
+		if step == "" && worker.ActiveTool != "" {
+			step = "Running " + worker.ActiveTool
+		}
+		if step != "" {
+			state += " · " + manager.Brief(step, 80)
+			if worker.ToolElapsed >= time.Second {
+				state += " · " + formatElapsed(worker.ToolElapsed)
+			}
+		}
 	}
 	return state
 }
@@ -992,7 +1009,7 @@ func (m Model) swarmView() string {
 	}
 	lines := []string{
 		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
-		m.theme.System.Render("  1 Overview · 2 Board · 3 Workers · Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
+		m.swarmTabBar("Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
 		m.theme.System.Render("  Worker tokens · " + delegatedTokenUsage(m.swarm.view.TotalUsage) + " · provider reported, all recorded attempts"),
 		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
@@ -1008,7 +1025,11 @@ func (m Model) swarmView() string {
 		if worker.TotalUsage.Responses > 0 {
 			label += " · " + delegatedTokenUsage(worker.TotalUsage)
 		}
-		lines = append(lines, m.theme.ManagerWorker.Render(label))
+		if worker.Stalled {
+			lines = append(lines, m.theme.Warn.Render(label))
+		} else {
+			lines = append(lines, m.theme.ManagerWorker.Render(label))
+		}
 	}
 	if idx := m.swarm.selectedIndex(); idx >= 0 {
 		worker := m.swarm.view.Workers[idx]
@@ -1039,8 +1060,19 @@ func (m Model) swarmView() string {
 		if worker.Usage.ContextWindow > 0 {
 			contextUsage = fmt.Sprintf("~%s / %s", compactTokenCount(worker.Usage.ContextTokens), compactTokenCount(worker.Usage.ContextWindow))
 		}
+		activeTool := ""
+		if worker.ActiveTool != "" {
+			activeTool = worker.ActiveTool
+			if worker.ToolElapsed >= time.Second {
+				activeTool += " · " + formatElapsed(worker.ToolElapsed)
+			}
+		}
+		lastProgress := ""
+		if !worker.LastProgressAt.IsZero() {
+			lastProgress = worker.LastProgressAt.Format(time.RFC3339)
+		}
 		for _, item := range []struct{ label, value string }{
-			{"Task", worker.Goal}, {"Route", route}, {"Workspace", workspace}, {"Tokens", usage}, {"Context estimate", contextUsage}, {"Last activity", worker.Step}, {"Last tool", worker.LastTool},
+			{"Task", worker.Goal}, {"Route", route}, {"Workspace", workspace}, {"Tokens", usage}, {"Context estimate", contextUsage}, {"Last activity", worker.Step}, {"Active tool", activeTool}, {"Last tool", worker.LastTool}, {"Stalled", worker.StallReason}, {"Last progress", lastProgress},
 			{"Latest output", worker.OutputTail}, {"Blocked", worker.Reason},
 			{"Provider issue", worker.ProviderIssue}, {"Question", worker.Question},
 		} {
@@ -1153,11 +1185,36 @@ func (m Model) swarmHeader(title string) string {
 	return m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  "+title)
 }
 
+func (m Model) swarmTabBar(hint string) string {
+	tabs := []struct{ id, label string }{
+		{"overview", "Overview"},
+		{"board", "Board"},
+		{"workers", "Workers"},
+	}
+	current := m.swarm.tab
+	if current == "" {
+		current = "workers"
+	}
+	parts := make([]string, 0, len(tabs))
+	for _, tab := range tabs {
+		if tab.id == current {
+			parts = append(parts, m.theme.Accent.Bold(true).Render(tab.label))
+		} else {
+			parts = append(parts, m.theme.System.Render(tab.label))
+		}
+	}
+	bar := "  " + strings.Join(parts, m.theme.System.Render(" · ")) + m.theme.System.Render(" · Tab switch")
+	if hint != "" {
+		bar += m.theme.System.Render(" · " + hint)
+	}
+	return bar
+}
+
 func (m Model) swarmOverviewView(width int) string {
 	view := m.swarm.view
 	lines := []string{
 		m.swarmHeader("Overview"),
-		m.theme.System.Render("  1 Overview · 2 Board · 3 Workers · Esc/F7 close"),
+		m.swarmTabBar("Esc/F7 close"),
 	}
 	title := strings.TrimSpace(view.Plan.Goal.Title)
 	if title == "" {
@@ -1168,6 +1225,7 @@ func (m Model) swarmOverviewView(width int) string {
 		lines = append(lines, m.theme.System.Render("    "+manager.Brief(line, 360)))
 	}
 	done, running, review, blocked, failed, changes := 0, 0, 0, 0, 0, 0
+	stalled := 0
 	for _, task := range view.Tasks {
 		switch task.Status {
 		case manager.TaskDone:
@@ -1184,9 +1242,14 @@ func (m Model) swarmOverviewView(width int) string {
 			changes++
 		}
 	}
+	for _, worker := range view.Workers {
+		if worker.Stalled {
+			stalled++
+		}
+	}
 	lines = append(lines, m.theme.System.Render(fmt.Sprintf(
-		"  Progress · %d done / %d tasks · %d running · %d review · %d blocked · %d failed · %d changes",
-		done, len(view.Tasks), running, review, blocked, failed, changes)))
+		"  Progress · %d done / %d tasks · %d running · %d stalled · %d review · %d blocked · %d failed · %d changes",
+		done, len(view.Tasks), running, stalled, review, blocked, failed, changes)))
 	needs := view.BoardNeedsYou
 	for _, task := range view.Tasks {
 		if task.Status == manager.TaskBlocked && task.BlockedReason == "operator_required" {
@@ -1410,7 +1473,7 @@ func (m Model) swarmBoardLayout(width int) ([]string, int, int, bool) {
 	width = max(1, width)
 	lines := []string{
 		m.swarmHeader("Board"),
-		m.theme.System.Render("  1 Overview · 2 Board · 3 Workers · p post as you · ↑/↓ scroll · b earlier · Home/End · Esc/F7 close"),
+		m.swarmTabBar("p post as you · ↑/↓ scroll · b earlier · Home/End · Esc/F7 close"),
 	}
 	if m.swarm.view.BoardNeedsYou > 0 {
 		lines = append(lines, m.theme.Warn.Render(fmt.Sprintf("  Needs you · %d unread @you mention(s)", m.swarm.view.BoardNeedsYou)))

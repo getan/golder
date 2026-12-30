@@ -191,6 +191,9 @@ func cloneTask(task Task) Task {
 	}
 	task.Advice = slices.Clone(task.Advice)
 	task.BoardNotes = slices.Clone(task.BoardNotes)
+	if task.Progress.ActiveTools != nil {
+		task.Progress.ActiveTools = maps.Clone(task.Progress.ActiveTools)
+	}
 	task.Questions = slices.Clone(task.Questions)
 	for i := range task.Questions {
 		task.Questions[i].Options = slices.Clone(task.Questions[i].Options)

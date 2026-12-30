@@ -36,6 +36,20 @@ type workerSchedules struct {
 	done   chan struct{}
 }
 
+func (s *workerSchedules) protects(workerID string) bool {
+	if s == nil || workerID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, entry := range s.items {
+		if entry != nil && entry.workerID == workerID {
+			return true
+		}
+	}
+	return false
+}
+
 func scheduleKey(worker, id string) string { return worker + "\x00" + id }
 
 func newWorkerSchedules(c *swarmController) *workerSchedules {

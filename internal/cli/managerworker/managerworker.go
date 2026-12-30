@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -249,6 +250,8 @@ type worker struct {
 	critical     []manager.WorkerEvent
 	settlement   *manager.WorkerEvent // published with the transition to idle
 	progress     manager.TaskProgress
+	activeTools  map[string]manager.ToolExecutionProgress
+	lastStreamAt time.Time
 	seq          uint64
 	steering     chan agentcore.AgentMessage
 	questionID   atomic.Uint64
@@ -412,6 +415,8 @@ func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, cha
 		w.settlement = nil
 		w.cleanupErr = nil
 		w.progress = manager.TaskProgress{}
+		w.activeTools = nil
+		w.lastStreamAt = time.Time{}
 		w.submitReview.Store(false)
 		w.drainSteering()
 		w.cancel = cancel
@@ -720,13 +725,58 @@ func (w *worker) finishTask(ctx context.Context, task manager.Task) {
 }
 
 func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID string, event agentcore.AgentEvent) {
+	now := time.Now().UTC()
 	progress := manager.TaskProgress{}
 	switch e := event.(type) {
 	case agentcore.TurnStartEvent:
 		progress.Step = "Thinking"
+		w.mu.Lock()
+		progress.ActiveToolsSet = true
+		progress.ActiveTools, progress.ActiveTool, progress.ActiveToolID, progress.ToolStartedAt = w.snapshotActiveToolsLocked()
+		w.mu.Unlock()
 	case agentcore.ToolExecutionStartEvent:
+		key := activeToolKey(e.ToolCallID, e.ToolName)
+		w.mu.Lock()
+		if w.activeTools == nil {
+			w.activeTools = make(map[string]manager.ToolExecutionProgress)
+		}
+		w.activeTools[key] = manager.ToolExecutionProgress{
+			CallID: e.ToolCallID, Name: e.ToolName, StartedAt: now, LastProgressAt: now,
+		}
+		progress.ActiveToolsSet = true
+		progress.ActiveTools, progress.ActiveTool, progress.ActiveToolID, progress.ToolStartedAt = w.snapshotActiveToolsLocked()
+		w.mu.Unlock()
 		progress.Step = "Running " + e.ToolName
 		progress.LastTool = e.ToolName
+	case agentcore.ToolExecutionUpdateEvent:
+		key := activeToolKey(e.ToolCallID, e.ToolName)
+		w.mu.Lock()
+		if w.activeTools == nil {
+			w.activeTools = make(map[string]manager.ToolExecutionProgress)
+		}
+		tool, ok := w.activeTools[key]
+		if !ok {
+			tool = manager.ToolExecutionProgress{CallID: e.ToolCallID, Name: e.ToolName, StartedAt: now}
+		}
+		if tool.Name == "" {
+			tool.Name = e.ToolName
+		}
+		tool.LastProgressAt = now
+		w.activeTools[key] = tool
+		progress.ActiveToolsSet = true
+		progress.ActiveTools, progress.ActiveTool, progress.ActiveToolID, progress.ToolStartedAt = w.snapshotActiveToolsLocked()
+		w.mu.Unlock()
+		progress.Step = "Running " + e.ToolName
+		progress.LastTool = e.ToolName
+	case agentcore.MessageUpdateEvent:
+		w.mu.Lock()
+		if !w.lastStreamAt.IsZero() && now.Sub(w.lastStreamAt) < 2*time.Second {
+			w.mu.Unlock()
+			return
+		}
+		w.lastStreamAt = now
+		w.mu.Unlock()
+		progress.Step = "Streaming"
 	case agentcore.MessageEndEvent:
 		// Publish completed answer text only: scanning incomplete deltas can
 		// expose a credential prefix before the full secret can be recognized.
@@ -758,30 +808,39 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 			return
 		}
 	case agentcore.ToolExecutionEndEvent:
-		if e.ToolName != "apply_patch" || e.IsError || redact.Default() == nil {
-			return
-		}
-		data, err := json.Marshal(e.Result.Details)
-		var detail struct {
-			Files []string `json:"files"`
-		}
-		if err != nil || json.Unmarshal(data, &detail) != nil {
-			return
-		}
+		key := activeToolKey(e.ToolCallID, e.ToolName)
 		w.mu.Lock()
-		progress.FilesChanged = append([]manager.FileChange(nil), w.progress.FilesChanged...)
+		delete(w.activeTools, key)
+		progress.ActiveToolsSet = true
+		progress.ActiveTools, progress.ActiveTool, progress.ActiveToolID, progress.ToolStartedAt = w.snapshotActiveToolsLocked()
+		previousFiles := append([]manager.FileChange(nil), w.progress.FilesChanged...)
 		w.mu.Unlock()
-		for _, name := range detail.Files {
-			name = workerText(name, 160)
-			if len(progress.FilesChanged) >= 32 {
-				break
+		progress.LastTool = e.ToolName
+		if progress.ActiveTool != "" {
+			progress.Step = "Running " + progress.ActiveTool
+		} else {
+			progress.Step = "Thinking"
+		}
+		if e.ToolName == "apply_patch" && !e.IsError && redact.Default() != nil {
+			data, err := json.Marshal(e.Result.Details)
+			var detail struct {
+				Files []string `json:"files"`
 			}
-			found := false
-			for _, file := range progress.FilesChanged {
-				found = found || file.Path == name
-			}
-			if !found {
-				progress.FilesChanged = append(progress.FilesChanged, manager.FileChange{Path: name, Source: "apply_patch", Confidence: 1})
+			if err == nil && json.Unmarshal(data, &detail) == nil {
+				progress.FilesChanged = previousFiles
+				for _, name := range detail.Files {
+					name = workerText(name, 160)
+					if len(progress.FilesChanged) >= 32 {
+						break
+					}
+					found := false
+					for _, file := range progress.FilesChanged {
+						found = found || file.Path == name
+					}
+					if !found {
+						progress.FilesChanged = append(progress.FilesChanged, manager.FileChange{Path: name, Source: "apply_patch", Confidence: 1})
+					}
+				}
 			}
 		}
 	case agentcore.ContextUsageEvent:
@@ -791,8 +850,32 @@ func (w *worker) reportEvent(ctx context.Context, task manager.Task, runID strin
 	default:
 		return
 	}
+	progress.LastProgressAt = now
 	payload, _ := json.Marshal(manager.ProgressRequest{TaskID: task.ID, Attempt: task.Attempt, WorkerInstance: task.WorkerInstance, RunID: runID, Progress: progress})
 	_ = w.notify(ctx, workerproto.ChannelEvents, "task.progress", payload)
+}
+
+func activeToolKey(callID, name string) string {
+	if callID != "" {
+		return callID
+	}
+	return name
+}
+
+func (w *worker) snapshotActiveToolsLocked() (map[string]manager.ToolExecutionProgress, string, string, time.Time) {
+	if len(w.activeTools) == 0 {
+		return nil, "", "", time.Time{}
+	}
+	out := maps.Clone(w.activeTools)
+	var primary manager.ToolExecutionProgress
+	found := false
+	for _, tool := range out {
+		if !found || tool.StartedAt.Before(primary.StartedAt) ||
+			tool.StartedAt.Equal(primary.StartedAt) && tool.CallID < primary.CallID {
+			primary, found = tool, true
+		}
+	}
+	return out, primary.Name, primary.CallID, primary.StartedAt
 }
 
 func (w *worker) failTask(ctx context.Context, task manager.Task, reason string) {

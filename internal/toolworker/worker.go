@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
+	"github.com/getan/golder/internal/diagtrace"
 	"github.com/getan/golder/internal/grants"
 	"github.com/getan/golder/internal/judge"
 	"github.com/getan/golder/internal/patch"
@@ -103,6 +105,130 @@ type Tool struct {
 	RequireIsolation bool
 	// Binary overrides the current executable (integration tests only).
 	Binary string
+	// timeout and exitGrace are test hooks. Production leaves them zero and
+	// uses the per-tool defaults below.
+	timeout   time.Duration
+	exitGrace time.Duration
+}
+
+const (
+	defaultReadTimeout     = 30 * time.Second
+	defaultSearchTimeout   = 120 * time.Second
+	defaultImageTimeout    = 60 * time.Second
+	defaultPatchTimeout    = 120 * time.Second
+	defaultWorkerExitGrace = 2 * time.Second
+	workerReapTimeout      = 2 * time.Second
+)
+
+func workerTimeoutFor(name string) time.Duration {
+	switch name {
+	case "read", "ls":
+		return defaultReadTimeout
+	case "grep", "find":
+		return defaultSearchTimeout
+	case "view_image":
+		return defaultImageTimeout
+	case "apply_patch", "write":
+		return defaultPatchTimeout
+	default:
+		return defaultSearchTimeout
+	}
+}
+
+func (t *Tool) workerTimeout() time.Duration {
+	if t.timeout > 0 {
+		return t.timeout
+	}
+	return workerTimeoutFor(t.Name())
+}
+
+func (t *Tool) workerExitGrace() time.Duration {
+	if t.exitGrace > 0 {
+		return t.exitGrace
+	}
+	return defaultWorkerExitGrace
+}
+
+func traceToolWorker(tool, callID, phase string, started time.Time, pid int, result bool, cancelReason string, exitCode int) {
+	if !diagtrace.Enabled() {
+		return
+	}
+	diagtrace.Event("toolworker",
+		"tool_worker_%s tool=%s call_id=%s pid=%d elapsed_ms=%d result_received=%t exit_code=%d cancel_reason=%s",
+		phase, briefTrace(tool, 60), briefTrace(callID, 80), pid,
+		time.Since(started).Milliseconds(), result, exitCode, briefTrace(cancelReason, 40))
+}
+
+func briefTrace(s string, limit int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= limit {
+			break
+		}
+	}
+	return b.String()
+}
+
+type workerWaitResult struct {
+	err          error
+	canceled     bool
+	exitTimedOut bool
+	cancelReason string
+}
+
+func waitWorkerProcess(ctx context.Context, cmd *exec.Cmd, grace time.Duration) workerWaitResult {
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case err := <-waitCh:
+		return workerWaitResult{err: err}
+	case <-ctx.Done():
+		killWorkerProcess(cmd)
+		err, reaped := awaitReaped(waitCh)
+		reason := "cancelled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "timeout"
+		}
+		if !reaped {
+			return workerWaitResult{err: errors.New("worker process did not exit after kill"), canceled: true, cancelReason: reason + "_kill_failed"}
+		}
+		return workerWaitResult{err: err, canceled: true, cancelReason: reason}
+	case <-timer.C:
+		killWorkerProcess(cmd)
+		err, reaped := awaitReaped(waitCh)
+		if !reaped {
+			return workerWaitResult{err: errors.New("worker process did not exit after exit-grace kill"), exitTimedOut: true, cancelReason: "exit_grace_kill_failed"}
+		}
+		return workerWaitResult{err: err, exitTimedOut: true, cancelReason: "exit_grace"}
+	}
+}
+
+func awaitReaped(waitCh <-chan error) (error, bool) {
+	timer := time.NewTimer(workerReapTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-waitCh:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func workerExitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	if err != nil {
+		return -1
+	}
+	return 0
 }
 
 func (t *Tool) Name() string                               { return t.Original.Name() }
@@ -166,8 +292,14 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 		policy.ReadOnlyFilesystem = true
 	}
 	seatbelt.RefusedPaths(&policy)
+	workerStart := time.Now()
+	workerCtx, cancelWorker := context.WithTimeout(ctx, t.workerTimeout())
+	defer cancelWorker()
+	toolName, callID := t.Name(), briefTrace(id, 80)
+	traceToolWorker(toolName, callID, "started", workerStart, 0, false, "", 0)
 	argv, cleanup, err := t.Runner.SandboxCall([]string{bin, Flag}, t.Root, policy)
 	if err != nil {
+		traceToolWorker(toolName, callID, "failed", workerStart, 0, false, "sandbox", -1)
 		return failed("cannot create tool sandbox: " + err.Error())
 	}
 	if cleanup != nil {
@@ -176,15 +308,21 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 	// apply_patch/view_image also take a class lane (single write / single image);
 	// every worker consumes the same global pool. bash and sub-agents never enter
 	// this path.
-	release, err := acquireWorkerSlot(ctx, t.Name())
+	release, err := acquireWorkerSlot(workerCtx, t.Name())
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(workerCtx.Err(), context.DeadlineExceeded) {
+			traceToolWorker(toolName, callID, "timeout", workerStart, 0, false, "slot", -1)
+			return failed(fmt.Sprintf("tool worker timed out after %s waiting for a worker slot (%s)", t.workerTimeout(), toolName))
+		}
+		traceToolWorker(toolName, callID, "timeout", workerStart, 0, false, "cancelled", -1)
 		return failed(err.Error())
 	}
 	defer release()
-	cmd := proc.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.CommandContext(workerCtx, argv[0], argv[1:]...)
+	configureWorkerProcess(cmd)
 	cmd.Dir = t.Root
 	cmd.Env = workerEnv()
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = t.workerExitGrace()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return failed("tool worker stdin: " + err.Error())
@@ -198,13 +336,22 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 	if err = cmd.Start(); err != nil {
 		return failed("cannot start tool worker: " + err.Error())
 	}
+	// exec.CommandContext only calls Cancel after Wait starts consuming the
+	// context result. Decode may be blocked before Wait, so terminate the
+	// process group immediately when the worker deadline or caller cancels.
+	stopContextKill := context.AfterFunc(workerCtx, func() { killWorkerProcess(cmd) })
+	defer stopContextKill()
+	pid := cmd.Process.Pid
+	traceToolWorker(toolName, callID, "started", workerStart, pid, false, "", 0)
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(bufio.NewReader(stdout))
 	if err = enc.Encode(req); err != nil {
 		_ = stdin.Close()
-		_ = cmd.Wait()
+		wait := waitWorkerProcess(workerCtx, cmd, t.workerExitGrace())
+		traceToolWorker(toolName, callID, "exited", workerStart, pid, false, wait.cancelReason, workerExitCode(wait.err))
 		return failed("cannot send tool call: " + err.Error())
 	}
+	traceToolWorker(toolName, callID, "request_sent", workerStart, pid, false, "", 0)
 	var outcome agentcore.AgentToolResult
 	var haveResult bool
 	for {
@@ -214,6 +361,7 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 		}
 		switch f.Kind {
 		case "baseline":
+			traceToolWorker(toolName, callID, "baseline_received", workerStart, pid, haveResult, "", 0)
 			// ACK *before* the worker writes anything. If it dies during the
 			// write, /rewind still knows the previous content.
 			t.Snap.ImportWorkerBaseline(f.Snapshots)
@@ -222,20 +370,49 @@ func (t *Tool) Execute(ctx context.Context, id string, args json.RawMessage, _ a
 			}
 		case "result":
 			outcome, haveResult = f.Result, true
+			traceToolWorker(toolName, callID, "result_received", workerStart, pid, true, "", 0)
 		case "error":
 			err = errors.New(f.Error)
+			traceToolWorker(toolName, callID, "result_received", workerStart, pid, true, "worker_error", 0)
 		}
 		if err != nil || haveResult {
 			break
 		}
 	}
 	_ = stdin.Close()
-	waitErr := cmd.Wait()
-	if haveResult && waitErr == nil {
+	traceToolWorker(toolName, callID, "wait_started", workerStart, pid, haveResult, "", 0)
+	wait := waitWorkerProcess(workerCtx, cmd, t.workerExitGrace())
+	if wait.exitTimedOut {
+		traceToolWorker(toolName, callID, "exit_timeout", workerStart, pid, haveResult, wait.cancelReason, workerExitCode(wait.err))
+	}
+	phase := "exited"
+	traceToolWorker(toolName, callID, phase, workerStart, pid, haveResult, wait.cancelReason, workerExitCode(wait.err))
+	if wait.canceled {
+		if ctx.Err() != nil {
+			return failed("tool worker cancelled: " + ctx.Err().Error())
+		}
+		traceToolWorker(toolName, callID, "timeout", workerStart, pid, haveResult, wait.cancelReason, workerExitCode(wait.err))
+		if haveResult {
+			return failed(fmt.Sprintf("tool worker timed out after %s while exiting (%s); result discarded", t.workerTimeout(), toolName))
+		}
+		if t.Name() == "apply_patch" {
+			return failed(fmt.Sprintf("tool worker timed out after %s (%s); the patch may be partially applied — inspect files before retrying", t.workerTimeout(), toolName))
+		}
+		return failed(fmt.Sprintf("tool worker timed out after %s (%s)", t.workerTimeout(), toolName))
+	}
+	if wait.exitTimedOut && haveResult && err == nil {
+		if t.Name() == "apply_patch" {
+			return failed(fmt.Sprintf("tool worker returned a result but did not exit (%s); patch outcome is uncertain — inspect files before retrying", toolName))
+		}
+		// The complete read-only result crossed the IPC boundary; recover the
+		// call without waiting forever for a child stuck in libc exit.
+		return withEnvelope(outcome, true), nil
+	}
+	if haveResult && wait.err == nil && err == nil {
 		return withEnvelope(outcome, true), nil
 	}
 	if err == nil || errors.Is(err, io.EOF) {
-		err = waitErr
+		err = wait.err
 	}
 	if err == nil {
 		err = errors.New("worker returned no result")

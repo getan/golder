@@ -149,6 +149,9 @@ func (m *Manager) SyncTask(ctx context.Context, taskID string) error {
 		previousUsage := latest.Progress.Usage
 		latest.Progress = batch.Progress
 		latest.Progress.Merge(TaskProgress{Usage: previousUsage})
+		if latest.Progress.LastProgressAt.IsZero() {
+			latest.Progress.LastProgressAt = time.Now().UTC()
+		}
 		latest.ReplayGap = true
 		if batch.Running && (latest.Status == TaskDispatching || latest.BlockedReason == "dispatch_unknown" || latest.BlockedReason == "worker_unreachable") {
 			latest.Status, latest.BlockedReason = TaskRunning, ""

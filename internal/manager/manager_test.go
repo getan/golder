@@ -84,6 +84,10 @@ func (b *fakeBackend) StopWorker(_ context.Context, worker Worker) error {
 	return nil
 }
 
+func (b *fakeBackend) StopOwnedWorker(ctx context.Context, worker Worker) error {
+	return b.StopWorker(ctx, worker)
+}
+
 func (b *fakeBackend) DestroyWorker(_ context.Context, worker Worker, force bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
