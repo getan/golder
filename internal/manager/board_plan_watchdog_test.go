@@ -124,34 +124,6 @@ func containsBoardText(posts []BoardPost, want string) bool {
 	return false
 }
 
-func TestPlanStoreSetGetAndValidation(t *testing.T) {
-	m := newTestManager(t)
-	plan := SwarmPlan{
-		Goal:  SwarmPlanGoal{Title: "Ship swarm board", Line: "coordinate independently"},
-		Tasks: map[string]string{"task-1": "wire board", "writer": "review UI"},
-		Threads: []SwarmPlanThread{{
-			ID: "ui", Title: "Board UI", Goal: "overview and posts", Tasks: []string{"task-1"},
-		}},
-	}
-	if err := m.SetPlan(plan); err != nil {
-		t.Fatal(err)
-	}
-	got := m.Plan()
-	if got.Goal.Title != plan.Goal.Title || got.Tasks["task-1"] != "wire board" || len(got.Threads) != 1 {
-		t.Fatalf("plan roundtrip = %+v", got)
-	}
-	tooMany := SwarmPlan{}
-	for i := 0; i < 13; i++ {
-		tooMany.Threads = append(tooMany.Threads, SwarmPlanThread{Title: "t"})
-	}
-	if err := m.SetPlan(tooMany); err == nil {
-		t.Fatal("invalid plan was accepted")
-	}
-	if got := m.Plan(); got.Goal.Title != plan.Goal.Title {
-		t.Fatalf("invalid plan changed stored plan: %+v", got)
-	}
-}
-
 func TestEvaluateWatchdogWaitsAndRateLimits(t *testing.T) {
 	now := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
 	view := WorkspaceView{Tasks: []Task{{

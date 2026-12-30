@@ -363,34 +363,6 @@ func TestEvaluateWatchdogTracksTasksIndependentlyAndSkipsManagerQuestion(t *test
 	}
 }
 
-func TestPlanStoreCorruptFileAndThreadCopies(t *testing.T) {
-	corrupt := filepath.Join(t.TempDir(), "plan.json")
-	if err := os.WriteFile(corrupt, []byte("{not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OpenPlanStore(corrupt); err == nil {
-		t.Fatal("corrupt plan loaded without error")
-	}
-	m := newTestManager(t)
-	plan := SwarmPlan{Tasks: map[string]string{"task-1": "description"}}
-	for i := 0; i < 12; i++ {
-		plan.Threads = append(plan.Threads, SwarmPlanThread{Title: fmt.Sprintf("thread %d", i), Tasks: []string{"task-1"}})
-	}
-	if err := m.SetPlan(plan); err != nil {
-		t.Fatal(err)
-	}
-	got := m.Plan()
-	if got.Threads[10].ID != "t11" || got.Threads[11].ID != "t12" {
-		t.Fatalf("generated thread IDs = %q, %q", got.Threads[10].ID, got.Threads[11].ID)
-	}
-	got.Tasks["task-1"] = "changed"
-	got.Threads[0].Tasks[0] = "changed"
-	fresh := m.Plan()
-	if fresh.Tasks["task-1"] != "description" || fresh.Threads[0].Tasks[0] != "task-1" {
-		t.Fatalf("plan getter leaked internal slices: %+v", fresh)
-	}
-}
-
 func TestProjectViewCompactsTaskHistory(t *testing.T) {
 	task := Task{
 		ID: "t", Goal: strings.Repeat("g", 1000), Status: TaskReview, Attempt: 1,

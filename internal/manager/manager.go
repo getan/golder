@@ -52,7 +52,6 @@ type Manager struct {
 	leases            *LeaseStore
 	paths             *PathPolicy
 	board             *BoardStore
-	plan              *PlanStore
 	reviewMu          sync.Mutex
 	boardDeliverMu    sync.Mutex
 	boardDeliverLocks map[string]*sync.Mutex
@@ -106,14 +105,14 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 		unlock()
 		return nil, err
 	}
-	plan, err := OpenPlanStore(filepath.Join(root, "plan.json"))
-	if err != nil {
-		unlock()
-		return nil, err
+	// Manual plans were removed from the product. Ignore and clean up any
+	// legacy plan.json from older builds so it can never affect live state.
+	if err := os.Remove(filepath.Join(root, "plan.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Best-effort cleanup: an unreadable legacy file is simply ignored.
 	}
 	m := &Manager{
 		root: root, backend: backend, registry: registry, tasks: tasks, leases: NewLeaseStore(), paths: paths,
-		board: board, plan: plan,
+		board:     board,
 		auditPath: filepath.Join(root, "audit.jsonl"),
 		events:    make(chan Event, 256), wake: make(chan Event, 64), unlock: unlock, creating: make(map[string]bool),
 	}
@@ -143,17 +142,17 @@ func NewManager(root string, backend Backend) (*Manager, error) {
 	// record per destroyed worker. The age bound keeps this from racing a worker
 	// that is being torn down right now, and reviews are never swept: those are
 	// deliverables, and only an operator may close one.
-	if _, err := m.DismissOrphans(context.Background(), DismissOrphansRequest{MinAge: orphanDismissMinAge}); err != nil {
+	if _, err := m.DismissOrphans(context.Background(), DismissOrphansRequest{MinAge: OrphanDismissMinAge}); err != nil {
 		m.audit("tasks.dismiss_orphans_failed", "", "", map[string]any{"error": err.Error()})
 	}
 	return m, nil
 }
 
-// orphanDismissMinAge is how long a dead task must have been idle before the
+// OrphanDismissMinAge is how long a dead task must have been idle before the
 // automatic sweep takes it. Long enough that a worker shutting down normally has
 // finished writing, short enough that the record does not linger across a
 // session.
-const orphanDismissMinAge = time.Hour
+const OrphanDismissMinAge = time.Hour
 
 // HandleWorkerEvent applies a structured worker notification received over GWP.
 func (m *Manager) HandleWorkerEvent(ctx context.Context, workerID, method string, params json.RawMessage) error {
@@ -1244,13 +1243,14 @@ func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
 // being asked would discard work the operator never saw. A single dismissal
 // passes true — it names one task, which is the operator asking.
 func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string) {
-	_, alive := m.registry.Get(task.Assignee)
+	worker, alive := m.registry.Get(task.Assignee)
+	workerDead := !alive || workerIsTerminal(worker.Status) || worker.Status == WorkerDestroyed
 	switch task.Status {
 	case TaskFailed:
 		// Always dismissible: no transition accepts a failed task.
 		return true, ""
 	case TaskBlocked:
-		if alive {
+		if !workerDead {
 			return false, fmt.Sprintf("blocked and worker %s still exists; review, reopen or destroy it first", task.Assignee)
 		}
 		return true, ""
@@ -1258,7 +1258,7 @@ func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string
 		if !includeReview {
 			return false, "review awaits an operator verdict"
 		}
-		if alive {
+		if !workerDead {
 			return false, fmt.Sprintf("review and worker %s still exists; review, reopen or destroy it first", task.Assignee)
 		}
 		return true, ""

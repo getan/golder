@@ -25,7 +25,7 @@ const (
 	boardLogMaxBytes    = 8 << 20
 	boardLogTargetBytes = 4 << 20
 	boardCompactMinKeep = 256
-	boardStateVersion   = 2
+	boardStateVersion   = 3
 )
 
 // BoardPost is one shared coordination message or an auto-mirrored task event.
@@ -40,7 +40,11 @@ type BoardPost struct {
 	Refs     []uint64  `json:"refs,omitempty"`
 	TaskID   string    `json:"taskId,omitempty"`
 	Attempt  int       `json:"attempt,omitempty"`
-	EventID  string    `json:"eventId,omitempty"`
+	GroupID  string    `json:"groupId,omitempty"`
+	// TaskGoalSnapshot preserves the owning task's goal title even after the
+	// task record is pruned, so historical board groups keep their context.
+	TaskGoalSnapshot string `json:"taskGoalSnapshot,omitempty"`
+	EventID          string `json:"eventId,omitempty"`
 }
 
 // BoardRequest is the validated input for a user-visible board post.
@@ -51,7 +55,10 @@ type BoardRequest struct {
 	Kind    string `json:"kind,omitempty"`
 	TaskID  string `json:"taskId,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
-	EventID string `json:"-"`
+	GroupID string `json:"groupId,omitempty"`
+	// TaskGoalSnapshot is normally derived by the Manager from the task record.
+	TaskGoalSnapshot string `json:"taskGoalSnapshot,omitempty"`
+	EventID          string `json:"-"`
 }
 
 type boardState struct {
@@ -206,6 +213,40 @@ func BoardPostLine(post BoardPost, max int) string {
 	return fmt.Sprintf("#%d %s%s%s: %s", post.Seq, post.Author, to, channel, body)
 }
 
+// BoardPostGroupKey returns the automatic board group for a post. Watchdog and
+// system timeline posts stay in Swarm / General; ordinary posts group by the
+// task-chain root stored in GroupID (falling back to TaskID for legacy posts).
+func BoardPostGroupKey(post BoardPost) string {
+	if strings.EqualFold(strings.TrimSpace(post.Kind), "watchdog") ||
+		strings.EqualFold(strings.TrimSpace(post.Author), "monitor") ||
+		strings.EqualFold(strings.TrimSpace(post.Kind), "system") {
+		return ""
+	}
+	if group := strings.TrimSpace(post.GroupID); group != "" {
+		return group
+	}
+	return strings.TrimSpace(post.TaskID)
+}
+
+// BoardPostReadLine formats a board_read line with task and big-task labels.
+// Ordinary prompt/UI lines still use BoardPostLine unchanged.
+func BoardPostReadLine(post BoardPost, max int) string {
+	tags := make([]string, 0, 3)
+	if taskID := strings.TrimSpace(post.TaskID); taskID != "" {
+		tags = append(tags, "task "+Brief(taskID, 40))
+	}
+	group := BoardPostGroupKey(post)
+	if group == "" {
+		tags = append(tags, "group Swarm/General")
+	} else {
+		tags = append(tags, "group "+Brief(group, 40))
+	}
+	if goal := strings.TrimSpace(post.TaskGoalSnapshot); goal != "" {
+		tags = append(tags, "goal "+Brief(goal, 80))
+	}
+	return "[" + strings.Join(tags, " · ") + "] " + BoardPostLine(post, max)
+}
+
 func prefixNames(names []string) []string {
 	out := make([]string, len(names))
 	for i, name := range names {
@@ -349,6 +390,8 @@ func (b *BoardStore) appendEvent(req BoardRequest) (BoardPost, bool, error) {
 	if kind == "" {
 		kind = "post"
 	}
+	groupID := Brief(strings.TrimSpace(req.GroupID), 80)
+	goalSnapshot := Brief(strings.TrimSpace(req.TaskGoalSnapshot), 240)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if req.EventID != "" {
@@ -364,6 +407,7 @@ func (b *BoardStore) appendEvent(req BoardRequest) (BoardPost, bool, error) {
 	post := BoardPost{
 		Seq: b.seq, Time: time.Now().UTC(), Author: author, Text: text,
 		Channel: channel, Kind: kind, TaskID: req.TaskID, Attempt: req.Attempt,
+		GroupID: groupID, TaskGoalSnapshot: goalSnapshot,
 		Mentions: mentions, Refs: parseBoardRefs(text), EventID: req.EventID,
 	}
 	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
@@ -506,6 +550,13 @@ func (b *BoardStore) unread(name string) []BoardPost {
 }
 
 func (b *BoardStore) readPage(viewer string, since uint64, hasSince, mentionsOnly bool, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
+	return b.readPageFiltered(viewer, since, hasSince, mentionsOnly, limit, maxBytes, nil)
+}
+
+// readPageFiltered reads a page with an optional manager-supplied attribution
+// filter. Filtered reads are scoped queries and never consume the normal
+// reading cursor, so one task's posts cannot silently swallow another task's.
+func (b *BoardStore) readPageFiltered(viewer string, since uint64, hasSince, mentionsOnly bool, limit, maxBytes int, filter func(BoardPost) bool) ([]BoardPost, uint64, bool, uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if hasSince && since > b.seq {
@@ -523,6 +574,9 @@ func (b *BoardStore) readPage(viewer string, since uint64, hasSince, mentionsOnl
 	used := 0
 	for _, post := range b.posts {
 		if post.Seq <= start {
+			continue
+		}
+		if filter != nil && !filter(post) {
 			continue
 		}
 		if mentionsOnly && !slices.Contains(post.Mentions, viewer) && !slices.Contains(post.Mentions, "all") {
@@ -555,7 +609,7 @@ func (b *BoardStore) readPage(viewer string, since uint64, hasSince, mentionsOnl
 	} else if !hasMore && b.seq > next {
 		next = b.seq
 	}
-	if !mentionsOnly && next > b.reads[viewer] {
+	if !mentionsOnly && filter == nil && next > b.reads[viewer] {
 		reads := cloneUint64Map(b.reads)
 		reads[viewer] = next
 		if err := b.persistCandidateLocked(reads, b.mentionReads); err != nil {

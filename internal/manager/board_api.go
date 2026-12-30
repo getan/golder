@@ -43,11 +43,145 @@ func (m *Manager) findBoardWorker(name string) (Worker, bool) {
 	return Worker{}, false
 }
 
+type boardTaskContext struct {
+	tasks   map[string]Task
+	origins map[string]string
+}
+
+func newBoardTaskContext(tasks []Task) boardTaskContext {
+	ctx := boardTaskContext{tasks: make(map[string]Task, len(tasks)), origins: make(map[string]string)}
+	for _, task := range tasks {
+		ctx.tasks[task.ID] = task
+		if origin := scheduledOriginTaskID(task.Goal); origin != "" {
+			ctx.origins[task.ID] = origin
+		}
+	}
+	return ctx
+}
+
+func (c boardTaskContext) groupFor(taskID string) (string, string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", "", false
+	}
+	task, ok := c.tasks[taskID]
+	if !ok {
+		return taskID, "", false
+	}
+	root := taskThreadRoot(taskID, c.origins)
+	goal := ""
+	if rootTask, ok := c.tasks[root]; ok {
+		goal = strings.TrimSpace(rootTask.Goal)
+	}
+	if goal == "" {
+		goal = strings.TrimSpace(task.Goal)
+	}
+	return root, goal, true
+}
+
+func (c boardTaskContext) enrich(post BoardPost) BoardPost {
+	post = cloneBoardPost(post)
+	kind := strings.ToLower(strings.TrimSpace(post.Kind))
+	author := strings.ToLower(strings.TrimSpace(post.Author))
+	if kind == "watchdog" || author == "monitor" {
+		post.GroupID = ""
+		return post
+	}
+	taskID := strings.TrimSpace(post.TaskID)
+	if taskID == "" {
+		post.GroupID = ""
+		post.TaskGoalSnapshot = ""
+		return post
+	}
+	root, goal, ok := c.groupFor(taskID)
+	if ok {
+		if post.GroupID == "" {
+			post.GroupID = root
+		}
+		if post.TaskGoalSnapshot == "" {
+			post.TaskGoalSnapshot = Brief(goal, 240)
+		}
+	}
+	if post.GroupID == "" {
+		post.GroupID = taskID
+	}
+	return post
+}
+
+func (m *Manager) enrichBoardPosts(posts []BoardPost) []BoardPost {
+	if len(posts) == 0 {
+		return posts
+	}
+	ctx := newBoardTaskContext(m.tasks.List())
+	out := make([]BoardPost, len(posts))
+	for i, post := range posts {
+		out[i] = ctx.enrich(post)
+	}
+	return out
+}
+
+// normalizeBoardRequest assigns every post to a real task group where one
+// applies. Worker posts already carry validated task identity; coordinator and
+// user posts default to the current task unless they explicitly request the
+// Swarm / General group via taskId="general" (or "swarm").
+func (m *Manager) normalizeBoardRequest(req BoardRequest) (BoardRequest, error) {
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind == "" {
+		kind = "post"
+	}
+	req.Kind = kind
+	author := strings.ToLower(strings.TrimSpace(req.Author))
+	taskID := strings.TrimSpace(req.TaskID)
+	if kind == "watchdog" || author == "monitor" ||
+		strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "swarm") {
+		req.TaskID, req.Attempt = "", 0
+		req.GroupID, req.TaskGoalSnapshot = "", ""
+		return req, nil
+	}
+	if taskID == "" {
+		if kind != "post" || (author != "you" && author != "coordinator") {
+			req.TaskID, req.Attempt = "", 0
+			req.GroupID, req.TaskGoalSnapshot = "", ""
+			return req, nil
+		}
+		tasks := m.tasks.List()
+		task, ok := currentPlanTask(tasks)
+		if !ok {
+			req.Attempt = 0
+			req.GroupID, req.TaskGoalSnapshot = "", ""
+			return req, nil
+		}
+		taskID = task.ID
+	}
+	tasks := m.tasks.List()
+	ctx := newBoardTaskContext(tasks)
+	task, ok := ctx.tasks[taskID]
+	if !ok {
+		return req, fmt.Errorf("manager: board post task %q not found", Brief(taskID, 80))
+	}
+	root, goal, ok := ctx.groupFor(taskID)
+	if !ok {
+		root, goal = taskID, task.Goal
+	}
+	req.TaskID = task.ID
+	if req.Attempt == 0 {
+		req.Attempt = task.Attempt
+	}
+	req.GroupID = Brief(root, 80)
+	req.TaskGoalSnapshot = Brief(goal, 240)
+	return req, nil
+}
+
 // BoardPost appends a coordination post and delivers named mentions to workers
 // that are currently in a running or blocked attempt. Idle workers keep the
 // post unread and receive it as context on their next assignment; a mention
 // never silently starts a new task.
 func (m *Manager) BoardPost(ctx context.Context, req BoardRequest) (BoardPost, []string, []string, error) {
+	normalized, err := m.normalizeBoardRequest(req)
+	if err != nil {
+		return BoardPost{}, nil, nil, err
+	}
+	req = normalized
 	// An unread post can also be delivered on a later assignment. Reject it
 	// before persisting, but allow replay to advance past the denied event.
 	if author, ok := m.findBoardWorker(strings.TrimSpace(req.Author)); ok &&
@@ -221,12 +355,12 @@ func (m *Manager) BoardTail(limit int) []BoardPost {
 	if limit <= 0 {
 		limit = BoardSnapshotMax
 	}
-	return m.board.tail(limit)
+	return m.enrichBoardPosts(m.board.tail(limit))
 }
 
 // BoardUnread returns mention posts the named viewer has not consumed.
 func (m *Manager) BoardUnread(name string) []BoardPost {
-	return m.board.unread(strings.ToLower(name))
+	return m.enrichBoardPosts(m.board.unread(strings.ToLower(name)))
 }
 
 // takeUnreadBoardNotes snapshots the oldest unread mentions for a worker
@@ -286,24 +420,71 @@ func (m *Manager) BoardRead(viewer string, since uint64, hasSince, mentionsOnly 
 // BoardReadPage returns one bounded page and never advances past posts the
 // caller has not received.
 func (m *Manager) BoardReadPage(viewer string, since uint64, hasSince, mentionsOnly bool, limit int) ([]BoardPost, uint64, bool, uint64, error) {
-	if limit <= 0 {
-		limit = 80
-	}
-	return m.board.readPage(strings.ToLower(viewer), since, hasSince, mentionsOnly, limit, 0)
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, "", "", limit, 0)
 }
 
 // BoardReadBudget bounds a page by serialized post bytes as well as count.
 // Cursor advancement happens only for the returned page.
 func (m *Manager) BoardReadBudget(viewer string, since uint64, hasSince, mentionsOnly bool, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, "", "", limit, maxBytes)
+}
+
+// BoardReadFiltered bounds a page by taskId/group attribution as well as count
+// and bytes. Filtered reads are scoped queries and do not consume the normal
+// reading cursor. group="general" or "swarm" selects Swarm / General.
+func (m *Manager) BoardReadFiltered(viewer string, since uint64, hasSince, mentionsOnly bool, taskID, group string, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
+	return m.readBoardPage(viewer, since, hasSince, mentionsOnly, taskID, group, limit, maxBytes)
+}
+
+func (m *Manager) readBoardPage(viewer string, since uint64, hasSince, mentionsOnly bool, taskID, group string, limit, maxBytes int) ([]BoardPost, uint64, bool, uint64, error) {
 	if limit <= 0 {
 		limit = 80
 	}
-	return m.board.readPage(strings.ToLower(viewer), since, hasSince, mentionsOnly, limit, maxBytes)
+	taskID = strings.TrimSpace(taskID)
+	group = strings.TrimSpace(group)
+	ctx := newBoardTaskContext(m.tasks.List())
+	var filter func(BoardPost) bool
+	if taskID != "" || group != "" {
+		filter = func(post BoardPost) bool {
+			enriched := ctx.enrich(post)
+			key := BoardPostGroupKey(enriched)
+			if taskID != "" {
+				if strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "swarm") {
+					if key != "" {
+						return false
+					}
+				} else if enriched.TaskID != taskID {
+					return false
+				}
+			}
+			if group != "" {
+				switch strings.ToLower(group) {
+				case "general", "swarm":
+					if key != "" {
+						return false
+					}
+				default:
+					if key != group {
+						return false
+					}
+				}
+			}
+			return true
+		}
+	}
+	posts, next, hasMore, last, err := m.board.readPageFiltered(strings.ToLower(viewer), since, hasSince, mentionsOnly, limit, maxBytes, filter)
+	if err != nil {
+		return nil, 0, false, 0, err
+	}
+	for i := range posts {
+		posts[i] = ctx.enrich(posts[i])
+	}
+	return posts, next, hasMore, last, nil
 }
 
 // TakeBoardUnread returns unread mentions and advances the cursor to upTo.
 func (m *Manager) TakeBoardUnread(name string, upTo uint64) []BoardPost {
-	posts := m.board.unread(strings.ToLower(name))
+	posts := m.enrichBoardPosts(m.board.unread(strings.ToLower(name)))
 	if upTo == 0 {
 		if len(posts) > 0 {
 			upTo = posts[len(posts)-1].Seq
@@ -329,28 +510,12 @@ func (m *Manager) BoardMarkMentionsRead(name string, seq uint64) error {
 	return m.board.setMentionRead(strings.ToLower(name), seq)
 }
 
-// Plan returns the latest coordinator-authored overview structure.
-func (m *Manager) Plan() SwarmPlan { return m.plan.get() }
-
-// SetPlan validates and persists the overview structure.
-func (m *Manager) SetPlan(plan SwarmPlan) error { return m.plan.set(plan) }
-
-// ClearPlan removes the persisted manual plan so Overview falls back to live
-// task state instead of silently carrying an old goal into a new phase.
-func (m *Manager) ClearPlan() error { return m.plan.clear() }
-
-// PlanStatus derives plan freshness and current focus from live task state.
-func (m *Manager) PlanStatus() PlanStatus {
-	return PlanStatusFor(m.plan.get(), m.plan.wasRestored(), m.tasks.List())
-}
-
-// PlanOverview returns the manual plan, its live status projection, and the
-// automatic live plan derived from authoritative task/worker state.
-func (m *Manager) PlanOverview() (SwarmPlan, PlanStatus, SwarmPlan) {
-	plan := m.plan.get()
+// LivePlanOverview returns the current task focus and the live plan derived
+// from authoritative task and worker state.
+func (m *Manager) LivePlanOverview() (PlanStatus, SwarmPlan) {
 	tasks := m.tasks.List()
-	status := PlanStatusFor(plan, m.plan.wasRestored(), tasks)
-	return plan, status, DeriveLivePlan(status, tasks, m.registry.List())
+	status := PlanStatusFor(tasks)
+	return status, DeriveLivePlan(status, tasks, m.registry.List())
 }
 
 // BoardWorkerRequest is the bounded payload a worker posts to the board.
@@ -491,8 +656,12 @@ func (m *Manager) mirrorTaskEvent(kind EventKind, task Task) {
 	if text == "" {
 		return
 	}
-	_, _ = m.board.append(BoardRequest{
+	req := BoardRequest{
 		Author: author, Text: text, Kind: "system", Channel: "main",
 		TaskID: task.ID, Attempt: task.Attempt,
-	})
+	}
+	if normalized, err := m.normalizeBoardRequest(req); err == nil {
+		req = normalized
+	}
+	_, _ = m.board.append(req)
 }

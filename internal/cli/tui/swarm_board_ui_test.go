@@ -3,31 +3,26 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/getan/golder/internal/manager"
 )
 
-func TestSwarmOverviewAndBoardViewsShowPlanAndWorktree(t *testing.T) {
+func TestSwarmOverviewAndBoardViewsShowLivePlanAndWorktree(t *testing.T) {
+	now := time.Now()
 	m := NewModel(Options{})
 	m.width, m.height = 110, 32
 	m.swarm = swarmPanel{open: true, tab: "overview", selected: "w1", view: manager.WorkspaceView{
 		Tasks: []manager.Task{
-			{ID: "t1", Goal: "build board", Status: manager.TaskReview, Attempt: 1},
-			{ID: "t2", Goal: "needs approval", Status: manager.TaskBlocked, BlockedReason: "operator_required"},
+			{ID: "t1", Goal: "Ship the board", Status: manager.TaskReview, Attempt: 1, CreatedAt: now, UpdatedAt: now},
+			{ID: "t2", Goal: "needs approval", Status: manager.TaskBlocked, BlockedReason: "operator_required", CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute)},
 		},
 		Workers: []manager.WorkerView{{
 			ID: "w1", Name: "writer", TaskStatus: manager.TaskDone,
 			WorkspaceMode: manager.WorkspaceModeWorktree, Worktree: "/tmp/wt", WorktreeBranch: "swarm/writer",
 		}},
-		Plan: manager.SwarmPlan{
-			Goal:  manager.SwarmPlanGoal{Title: "Ship the board", Line: "coordinate independently"},
-			Tasks: map[string]string{"t1": "build board", "t2": "approval"},
-			Threads: []manager.SwarmPlanThread{{
-				ID: "th1", Title: "Board UI", Tasks: []string{"t1"},
-			}},
-		},
 		BoardNeedsYou: 1,
 		Board: []manager.BoardPost{
 			{Seq: 1, Author: "you", Text: "hello board"},
@@ -37,8 +32,8 @@ func TestSwarmOverviewAndBoardViewsShowPlanAndWorktree(t *testing.T) {
 
 	overview := ansi.Strip(m.swarmView())
 	for _, want := range []string{
-		"Overview", "Ship the board", "coordinate independently", "0 done / 2 tasks",
-		"1 review", "1 blocked", "Needs you", "build board", "writer",
+		"Overview", "Goal · Ship the board", "Plan · live from tasks · current task t1 (review)",
+		"0 done / 2 tasks", "1 review", "1 blocked", "Needs you", "Ship the board", "needs approval", "writer",
 		"worktree", "swarm/writer", "/tmp/wt",
 	} {
 		if !strings.Contains(overview, want) {
@@ -189,12 +184,17 @@ func TestSwarmBoardHighlightsAuthorAndKeepsBodyReadable(t *testing.T) {
 func TestSwarmRoutingGuideCoversBoardPlanAndWatchdog(t *testing.T) {
 	for _, want := range []string{
 		"Brief contract", "Board and plan", "Watchdog and lifecycle",
-		"swarm board_post", "swarm board_read", "swarm plan_set", "workspaceMode=worktree",
+		"swarm board_post", "swarm board_read", "workspaceMode=worktree",
 		"cleaned up automatically", "swarm rename", "4 hours by default",
-		"swarm plan_clear", "live Plan", "marked restored", "new task goal",
+		"no manual plan", "live from authoritative task records", "most recently updated task",
 	} {
 		if !strings.Contains(swarmRoutingGuide, want) {
 			t.Fatalf("swarm routing guide missing %q", want)
+		}
+	}
+	for _, banned := range []string{"plan_set", "plan_clear", "marked restored", "manual plan stale"} {
+		if strings.Contains(swarmRoutingGuide, banned) {
+			t.Fatalf("swarm routing guide still contains removed manual plan text %q", banned)
 		}
 	}
 }

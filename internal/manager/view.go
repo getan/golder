@@ -58,7 +58,6 @@ type WorkspaceView struct {
 	Attention     []string
 	Tasks         []Task
 	Board         []BoardPost
-	Plan          SwarmPlan
 	PlanStatus    PlanStatus
 	LivePlan      SwarmPlan
 	BoardLastSeq  uint64
@@ -120,10 +119,21 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		row.WorkerReason, row.LastError = worker.Reason, Brief(worker.LastError, 160)
 		row.TotalUsage = usageByWorker[worker.ID]
 		row.ProviderState, row.ProviderIssue = worker.ProviderState, Brief(worker.ProviderIssue, 160)
-		if row.Status != WorkerStopped && !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
-			row.Status = WorkerUnknown
-			if row.WorkerReason == "" {
-				row.WorkerReason = WorkerReasonStaleHeartbeat
+		if !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
+			switch row.Status {
+			case WorkerStopped, WorkerFailed, WorkerDestroyed:
+				// Terminal status is authoritative; stale heartbeat must not rewrite it.
+			case WorkerIdle, WorkerReady:
+				// Idle/reusable workers can outlive a heartbeat update without being
+				// lost. Keep their status and expose the stale heartbeat as a reason.
+				if row.WorkerReason == "" {
+					row.WorkerReason = WorkerReasonStaleHeartbeat
+				}
+			default:
+				row.Status = WorkerUnknown
+				if row.WorkerReason == "" {
+					row.WorkerReason = WorkerReasonStaleHeartbeat
+				}
 			}
 		}
 		worker.Status = row.Status

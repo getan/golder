@@ -44,6 +44,7 @@ type swarmController struct {
 	pending    int
 	closed     bool
 	closeDone  chan struct{}
+	refresh    chan struct{}
 	closeErr   error
 	schedules  *workerSchedules
 	watchdog   manager.WatchdogState
@@ -79,7 +80,7 @@ func newSwarmController(sessionID, project string, backend manager.Backend) (*sw
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{}), boardLimit: 120}
+	c := &swarmController{core: core, project: project, sessionID: sessionID, ctx: ctx, cancel: cancel, closeDone: make(chan struct{}), refresh: make(chan struct{}, 1), boardLimit: 120}
 	c.schedules = newWorkerSchedules(c)
 	return c, nil
 }
@@ -134,6 +135,30 @@ func (c *swarmController) close(stopWorkers bool) error {
 // protected; idle workers inside the reuse window stay reusable.
 func (c *swarmController) sweepExpiredWorkers(ctx context.Context) manager.WorkerSweepResult {
 	return c.sweepExpiredWorkersAt(ctx, time.Now())
+}
+
+// sweepExpiredTasks closes old blocked/failed tasks whose worker can no longer
+// advance them. Reviews stay deliverable until an operator decides, and live
+// workers protect their blocked/review tasks.
+func (c *swarmController) sweepExpiredTasks(ctx context.Context) int {
+	if c == nil || c.core == nil {
+		return 0
+	}
+	tasks, err := c.core.DismissOrphans(ctx, manager.DismissOrphansRequest{MinAge: manager.OrphanDismissMinAge})
+	if err != nil {
+		return 0
+	}
+	return len(tasks)
+}
+
+func (c *swarmController) notifyRefresh() {
+	if c == nil {
+		return
+	}
+	select {
+	case c.refresh <- struct{}{}:
+	default:
+	}
 }
 
 func (c *swarmController) sweepExpiredWorkersAt(ctx context.Context, now time.Time) manager.WorkerSweepResult {
@@ -210,7 +235,7 @@ func (s *runSession) updateSwarmLaunch() {
 	s.swarm.updateLaunch(launch, s.creds)
 }
 
-func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (any, error) {
+func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (value any, err error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -223,25 +248,21 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	var args struct {
-		Action, Name, Goal, Brief, Mode, WorkspaceMode, TaskID, WorkerID, Instance, QuestionID, Message, Text, Channel, Verdict, ScheduleID, Plan string
-		Attempt                                                                                                                                   int
-		Since                                                                                                                                     uint64
-		MentionsOnly                                                                                                                              bool
-		Comments                                                                                                                                  []string
+		Action, Name, Goal, Brief, Mode, WorkspaceMode, TaskID, WorkerID, Instance, QuestionID, Message, Text, Channel, Verdict, ScheduleID, Group string
+		Attempt                                                                                                                                    int
+		Since                                                                                                                                      uint64
+		MentionsOnly                                                                                                                               bool
+		Comments                                                                                                                                   []string
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid action")
 	}
-	var planUpdate *manager.SwarmPlan
-	if (args.Action == "spawn" || args.Action == "assign") && strings.TrimSpace(args.Plan) != "" {
-		if len(args.Plan) > 16000 {
-			return nil, errors.New("plan is too large")
-		}
-		plan, err := manager.ParseSwarmPlan([]byte(args.Plan))
-		if err != nil {
-			return nil, fmt.Errorf("plan: %w", err)
-		}
-		planUpdate = &plan
+	if swarmActionMutates(args.Action) {
+		defer func() {
+			if err == nil {
+				c.notifyRefresh()
+			}
+		}()
 	}
 	switch args.Action {
 	case "status":
@@ -278,49 +299,35 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, errors.New("board_post requires bounded text")
 		}
 		post, notified, warnings, err := c.core.BoardPost(ctx, manager.BoardRequest{
-			Author: "coordinator", Text: args.Text, Channel: args.Channel, Kind: "post",
+			Author: "coordinator", Text: args.Text, Channel: args.Channel, Kind: "post", TaskID: args.TaskID,
 		})
 		if err != nil {
 			return nil, err
 		}
-		out := map[string]any{"post": post, "seq": post.Seq, "notified": notified}
+		out := map[string]any{
+			"post": post, "seq": post.Seq, "notified": notified,
+			"taskId": post.TaskID, "groupId": post.GroupID, "taskGoalSnapshot": post.TaskGoalSnapshot,
+		}
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
 		return out, nil
 	case "board_read":
-		posts, next, hasMore, last, err := c.core.BoardReadBudget("coordinator", args.Since, args.Since > 0, args.MentionsOnly, 80, 50_000)
+		posts, next, hasMore, last, err := c.core.BoardReadFiltered("coordinator", args.Since, args.Since > 0, args.MentionsOnly, args.TaskID, args.Group, 80, 50_000)
 		if err != nil {
 			return nil, err
 		}
 		lines := make([]string, len(posts))
 		for i, post := range posts {
-			lines[i] = manager.BoardPostLine(post, 0)
+			lines[i] = manager.BoardPostReadLine(post, 0)
 		}
 		text := strings.Join(lines, "\n")
 		if text == "" {
 			text = "(nothing new)"
 		}
-		return map[string]any{"text": text, "last": last, "nextCursor": next, "hasMore": hasMore, "count": len(posts)}, nil
-	case "plan_set":
-		if strings.TrimSpace(args.Plan) == "" || len(args.Plan) > 16000 {
-			return nil, errors.New("plan_set requires a bounded JSON plan")
-		}
-		plan, err := manager.ParseSwarmPlan([]byte(args.Plan))
-		if err != nil {
-			return nil, fmt.Errorf("plan_set: %w", err)
-		}
-		if err := c.core.SetPlan(plan); err != nil {
-			return nil, err
-		}
-		planView, planStatus, livePlan := c.core.PlanOverview()
-		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus, "livePlan": livePlan}, nil
-	case "plan_clear":
-		if err := c.core.ClearPlan(); err != nil {
-			return nil, err
-		}
-		planView, planStatus, livePlan := c.core.PlanOverview()
-		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus, "livePlan": livePlan}, nil
+		return map[string]any{
+			"text": text, "last": last, "nextCursor": next, "hasMore": hasMore, "count": len(posts), "posts": posts,
+		}, nil
 	case "spawn":
 		goal := strings.TrimSpace(args.Goal)
 		if goal == "" {
@@ -346,6 +353,7 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, errors.New("workspaceMode=worktree is only available for write workers")
 		}
 		c.sweepExpiredWorkers(ctx)
+		c.sweepExpiredTasks(ctx)
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
@@ -454,15 +462,6 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, fmt.Errorf("worker %s and task %s created, but assignment failed: %w", worker.ID, task.ID, err)
 		}
 		out["taskId"], out["attempt"], out["taskStatus"] = assigned.ID, assigned.Attempt, assigned.Status
-		if planUpdate != nil {
-			if err := c.core.SetPlan(*planUpdate); err != nil {
-				return nil, fmt.Errorf("worker %s and task %s assigned, but plan update failed: %w", worker.ID, assigned.ID, err)
-			}
-			planView, planStatus, livePlan := c.core.PlanOverview()
-			out["plan"] = planView
-			out["planStatus"] = planStatus
-			out["livePlan"] = livePlan
-		}
 		return out, nil
 	case "assign":
 		goal := strings.TrimSpace(args.Goal)
@@ -507,11 +506,6 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 				return nil, fmt.Errorf("task %s was queued but not assigned: %w (queued task cleanup failed: %v)", task.ID, err, cleanupErr)
 			}
 			return nil, fmt.Errorf("task %s was queued but not assigned: %w", task.ID, err)
-		}
-		if planUpdate != nil {
-			if err := c.core.SetPlan(*planUpdate); err != nil {
-				return nil, fmt.Errorf("task %s was queued and assigned, but plan update failed: %w", assigned.ID, err)
-			}
 		}
 		return assigned, nil
 	case "rename":
@@ -722,8 +716,20 @@ func (s *runSession) closeSwarm() {
 var _ agenttool.SwarmHandler = (*swarmController)(nil)
 var _ agentcore.AgentTool = (*agenttool.SwarmTool)(nil)
 
-func (c *swarmController) postBoardAsUser(ctx context.Context, text, channel string) (manager.BoardPost, []string, []string, error) {
-	return c.core.BoardPost(ctx, manager.BoardRequest{Author: "you", Text: text, Channel: channel, Kind: "post"})
+func (c *swarmController) postBoardAsUser(ctx context.Context, text, channel string, general bool) (manager.BoardPost, []string, []string, error) {
+	taskID := ""
+	if general {
+		taskID = "general"
+	}
+	return c.core.BoardPost(ctx, manager.BoardRequest{Author: "you", Text: text, Channel: channel, Kind: "post", TaskID: taskID})
+}
+
+func swarmActionMutates(action string) bool {
+	switch action {
+	case "spawn", "assign", "rename", "send", "answer", "review", "reopen", "stop", "discard_queued", "schedule_delete", "board_post":
+		return true
+	}
+	return false
 }
 
 // watchdogProbe reports whether an alert is due without consuming it. When no
