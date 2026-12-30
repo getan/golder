@@ -105,7 +105,7 @@ func TestPlanStatusForStalenessAndCurrentFocus(t *testing.T) {
 	if !status.Set || !status.Restored || !status.Stale || status.NewerTasks != 3 {
 		t.Fatalf("stale status = %+v", status)
 	}
-	if status.CurrentTaskID != "review" || status.CurrentTaskStatus != TaskReview || status.CurrentGoal != "awaiting review" {
+	if status.CurrentTaskID != "newer-done" || status.CurrentTaskStatus != TaskDone || status.CurrentGoal != "later done" {
 		t.Fatalf("current focus = %+v", status)
 	}
 	fresh := PlanStatusFor(SwarmPlan{Goal: plan.Goal, UpdatedAt: base.Add(5 * time.Hour)}, false, tasks)
@@ -113,12 +113,36 @@ func TestPlanStatusForStalenessAndCurrentFocus(t *testing.T) {
 		t.Fatalf("fresh status = %+v", fresh)
 	}
 	noPlan := PlanStatusFor(SwarmPlan{}, false, tasks)
-	if noPlan.Set || noPlan.Stale || noPlan.CurrentTaskID != "review" {
+	if noPlan.Set || noPlan.Stale || noPlan.CurrentTaskID != "newer-done" {
 		t.Fatalf("no-plan status = %+v", noPlan)
 	}
 	onlyDone := PlanStatusFor(SwarmPlan{}, false, []Task{tasks[0], tasks[3]})
 	if onlyDone.CurrentTaskID != "newer-done" {
 		t.Fatalf("latest task fallback = %+v", onlyDone)
+	}
+}
+
+func TestPlanStatusFocusStaysOnNewTaskAfterOldBlocked(t *testing.T) {
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	oldBlocked := Task{
+		ID: "old-blocked", Goal: "Old manual goal", Status: TaskBlocked, Attempt: 1, Assignee: "w",
+		CreatedAt: base, UpdatedAt: base.Add(time.Minute),
+	}
+	newTask := Task{
+		ID: "new-task", Goal: "Verify live plan derivation", Status: TaskRunning, Attempt: 1, Assignee: "w",
+		CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(2 * time.Minute),
+	}
+	status := PlanStatusFor(SwarmPlan{}, false, []Task{oldBlocked, newTask})
+	if status.CurrentTaskID != "new-task" || status.CurrentTaskStatus != TaskRunning || status.CurrentGoal != "Verify live plan derivation" {
+		t.Fatalf("running focus = %+v", status)
+	}
+
+	done := newTask
+	done.Status = TaskDone
+	done.UpdatedAt = base.Add(3 * time.Minute)
+	status = PlanStatusFor(SwarmPlan{}, false, []Task{oldBlocked, done})
+	if status.CurrentTaskID != "new-task" || status.CurrentTaskStatus != TaskDone || status.CurrentGoal != "Verify live plan derivation" {
+		t.Fatalf("finished focus reverted to old blocked task: %+v", status)
 	}
 }
 

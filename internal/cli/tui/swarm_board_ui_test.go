@@ -39,17 +39,10 @@ func TestSwarmOverviewAndBoardViewsShowPlanAndWorktree(t *testing.T) {
 	for _, want := range []string{
 		"Overview", "Ship the board", "coordinate independently", "0 done / 2 tasks",
 		"1 review", "1 blocked", "Needs you", "build board", "writer",
+		"worktree", "swarm/writer", "/tmp/wt",
 	} {
 		if !strings.Contains(overview, want) {
 			t.Fatalf("overview missing %q:\n%s", want, overview)
-		}
-	}
-
-	m.swarm.tab = "workers"
-	workers := ansi.Strip(m.swarmView())
-	for _, want := range []string{"worktree", "swarm/writer", "/tmp/wt"} {
-		if !strings.Contains(workers, want) {
-			t.Fatalf("workers view missing worktree field %q:\n%s", want, workers)
 		}
 	}
 
@@ -69,9 +62,6 @@ func TestSwarmBoardPostingKeysAndCursor(t *testing.T) {
 	m.session = &runSession{swarm: c, swarmMode: true}
 	m.swarm = swarmPanel{open: true, tab: "overview", view: manager.WorkspaceView{BoardNeedsYou: 2}}
 
-	if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != "workers" {
-		t.Fatalf("first tab switch = handled=%v tab=%q, want workers", handled, m.swarm.tab)
-	}
 	if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != "board" || m.swarm.view.BoardNeedsYou != 0 {
 		t.Fatalf("tab switch = handled=%v tab=%q needs=%d", handled, m.swarm.tab, m.swarm.view.BoardNeedsYou)
 	}

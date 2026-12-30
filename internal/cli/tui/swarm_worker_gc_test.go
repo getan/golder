@@ -58,7 +58,7 @@ func TestSwarmCleanupHintsAndSummaryAreFriendly(t *testing.T) {
 	t.Setenv("GOLDER_SWARM_TERMINAL_WORKER_RETENTION_SECS", "14400")
 	m := NewModel(Options{})
 	m.width, m.height = 140, 60
-	m.swarm = swarmPanel{tab: "workers", selected: "stopped", view: manager.WorkspaceView{Workers: []manager.WorkerView{
+	m.swarm = swarmPanel{tab: "overview", selected: "stopped", view: manager.WorkspaceView{Workers: []manager.WorkerView{
 		{ID: "idle", Name: "idle", Status: manager.WorkerIdle},
 		{ID: "stopped", Name: "stopped", Status: manager.WorkerStopped},
 	}}}
@@ -66,7 +66,7 @@ func TestSwarmCleanupHintsAndSummaryAreFriendly(t *testing.T) {
 	for _, want := range []string{"Auto-cleanup", "idle workers after 30m", "stopped/failed records after 4h",
 		"scheduled workers kept", "task history stays", "removed automatically after 4h"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("workers view missing cleanup copy %q:\n%s", want, got)
+			t.Fatalf("overview missing cleanup copy %q:\n%s", want, got)
 		}
 	}
 	m.swarm.selected = "idle"

@@ -86,16 +86,22 @@ func TestSwarmBoardPostFailureKeepsDraftAndKeysAreScoped(t *testing.T) {
 	if !m.swarm.boardPosting || m.swarm.boardDraft != "keep this draft" || !strings.Contains(m.swarm.issue, "Board post failed") {
 		t.Fatalf("failed post = posting=%v draft=%q issue=%q", m.swarm.boardPosting, m.swarm.boardDraft, m.swarm.issue)
 	}
-	m.swarm = swarmPanel{open: true, tab: "overview", selected: "w",
-		view: manager.WorkspaceView{Workers: []manager.WorkerView{{ID: "w", Name: "writer", TaskStatus: manager.TaskReview}}}}
+	reviewC, task := reviewableSwarm(t)
+	m.session = &runSession{swarm: reviewC, swarmMode: true}
+	m.swarm = swarmPanel{open: true, tab: "overview", selected: task.Assignee, view: reviewC.scheduleView()}
 	m.swarmKey("a")
-	if m.swarm.confirmation != nil {
-		t.Fatal("review accelerator fired on Overview")
+	if m.swarm.confirmation == nil {
+		t.Fatal("review accelerator did not fire on Overview")
 	}
+	m.swarm.confirmation = nil
 	m.swarm.tab = "board"
 	m.swarmKey("d")
 	if m.swarm.cancelSchedule != nil {
 		t.Fatal("schedule cancel accelerator fired on Board")
+	}
+	m.swarmKey("a")
+	if m.swarm.confirmation != nil {
+		t.Fatal("review accelerator fired on Board")
 	}
 }
 
@@ -113,7 +119,7 @@ func TestSwarmBoardTabPreservesUnseenMentionsAndStatusIsLight(t *testing.T) {
 		m := NewModel(Options{})
 		m.width, m.height = 100, 30
 		m.session = &runSession{swarm: c, swarmMode: true}
-		m.swarm = swarmPanel{open: true, tab: "workers", view: c.scheduleView()}
+		m.swarm = swarmPanel{open: true, tab: "overview", view: c.scheduleView()}
 		if m.swarm.view.BoardNeedsYou != 1 {
 			t.Fatalf("initial needs you = %d, want 1", m.swarm.view.BoardNeedsYou)
 		}
@@ -133,7 +139,7 @@ func TestSwarmBoardTabPreservesUnseenMentionsAndStatusIsLight(t *testing.T) {
 		m := NewModel(Options{})
 		m.width, m.height = 100, 30
 		m.session = &runSession{swarm: c, swarmMode: true}
-		m.swarm = swarmPanel{open: true, tab: "workers", view: c.scheduleView()}
+		m.swarm = swarmPanel{open: true, tab: "overview", view: c.scheduleView()}
 		m.setSwarmTab("board")
 		if unread := c.core.BoardUnread("you"); len(unread) != 0 {
 			t.Fatalf("visible mention not consumed: %+v", unread)

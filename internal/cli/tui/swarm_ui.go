@@ -373,6 +373,19 @@ func (p swarmPanel) selectedIndex() int {
 	return -1
 }
 
+// swarmTabID folds legacy tabs (including "workers" and the old empty
+// default) into the unified Overview. Workers are no longer a separate board.
+func (m Model) swarmTabID() string {
+	if m.swarm.tab == "board" {
+		return "board"
+	}
+	return "overview"
+}
+
+func (m Model) swarmWorkersFocused() bool {
+	return m.swarmTabID() == "overview"
+}
+
 func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	if m.session == nil || m.session.swarm == nil {
 		return false, nil
@@ -463,14 +476,9 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		m.relayout()
 		return true, nil
 	case "tab":
-		switch m.swarm.tab {
-		case "", "workers":
+		if m.swarmTabID() == "overview" {
 			m.setSwarmTab("board")
-		case "board":
-			m.setSwarmTab("overview")
-		case "overview":
-			m.setSwarmTab("workers")
-		default:
+		} else {
 			m.setSwarmTab("overview")
 		}
 		return true, nil
@@ -514,7 +522,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 			m.markVisibleBoardMentionsRead()
 			return true, nil
 		}
-		if m.swarm.tab != "" && m.swarm.tab != "workers" {
+		if !m.swarmWorkersFocused() {
 			return true, nil
 		}
 		if n := len(m.swarm.view.Workers); n > 0 {
@@ -529,7 +537,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case "[", "]":
-		if m.swarm.tab != "" && m.swarm.tab != "workers" {
+		if !m.swarmWorkersFocused() {
 			return true, nil
 		}
 		if idx := m.swarm.selectedIndex(); idx >= 0 {
@@ -546,7 +554,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case "d":
-		if m.swarm.tab != "" && m.swarm.tab != "workers" {
+		if !m.swarmWorkersFocused() {
 			return true, nil
 		}
 		if idx := m.swarm.selectedIndex(); idx >= 0 {
@@ -560,7 +568,7 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 		m.swarm.issue = "No worker schedule selected."
 		return true, nil
 	case "a", "x":
-		if m.swarm.tab != "" && m.swarm.tab != "workers" {
+		if !m.swarmWorkersFocused() {
 			return true, nil
 		}
 		idx := m.swarm.selectedIndex()
@@ -581,6 +589,9 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 }
 
 func (m *Model) setSwarmTab(tab string) {
+	if tab != "board" {
+		tab = "overview"
+	}
 	m.swarm.tab = tab
 	m.swarm.boardPosting = false
 	m.swarm.boardDraft = ""
@@ -1125,7 +1136,7 @@ func (m Model) planStatusLines(status manager.PlanStatus, planTitle string, show
 			restored = " · restored from previous session"
 		}
 		if status.Stale {
-			text := fmt.Sprintf("  Plan may be stale · %s%s · %d newer task(s) since update", age, restored, status.NewerTasks)
+			text := fmt.Sprintf("  Manual plan stale · %s%s · %d newer task(s) since update", age, restored, status.NewerTasks)
 			lines := []string{m.theme.Warn.Render(text)}
 			if showingCurrent && status.CurrentTaskID != "" {
 				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    Showing live plan from current task %s (%s); old manual plan is set aside.",
@@ -1168,21 +1179,23 @@ func (m Model) swarmView() string {
 	if target := m.swarm.cancelSchedule; target != nil {
 		return m.theme.Warn.Render(ansi.Truncate("  Cancel schedule "+manager.Brief(target.scheduleID, 32)+" for "+manager.Brief(target.workerID, 80)+"? [y/n]", width, "…"))
 	}
-	if m.swarm.tab == "overview" {
-		return m.swarmOverviewView(width)
-	}
-	if m.swarm.tab == "board" {
+	if m.swarmTabID() == "board" {
 		return m.swarmBoardView(width)
 	}
+	return m.swarmOverviewView(width)
+}
+
+// swarmWorkersSectionLines renders the Coordinator tree, worker rows and the
+// selected worker's details inside Overview. Workers used to be a separate
+// board; folding them in keeps the important live state above the task ledger
+// and removes the duplicate global usage/cleanup lines.
+func (m Model) swarmWorkersSectionLines(width int) []string {
 	lines := []string{
-		m.theme.ManagerWorker.Render("  ◈ Swarm") + m.theme.System.Render("  ·  this conversation"),
-		m.swarmTabBar("Esc/F7 close · drag select · Ctrl+C copy · ↑/↓ worker · a/x review"),
-		m.theme.System.Render("  Worker tokens · " + delegatedTokenUsage(m.swarm.view.TotalUsage) + " · provider reported, all recorded attempts"),
-		m.theme.System.Render("  Auto-cleanup · " + swarmCleanupSummary()),
-		m.theme.Accent.Render("  ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
+		m.theme.Accent.Render(fmt.Sprintf("  Workers · %d", len(m.swarm.view.Workers))),
+		m.theme.Accent.Render("    ◉ Coordinator") + m.theme.System.Render("  ·  current session"),
 	}
 	if len(m.swarm.view.Workers) == 0 {
-		lines = append(lines, m.theme.System.Render("  └─ No workers yet. Ask the coordinator to delegate independent work."))
+		lines = append(lines, m.theme.System.Render("    └─ No workers yet. Ask the coordinator to delegate independent work."))
 	}
 	for _, worker := range m.swarm.view.Workers {
 		marker := "  ├─"
@@ -1258,16 +1271,7 @@ func (m Model) swarmView() string {
 			}
 		}
 	}
-	if m.swarm.issue != "" {
-		lines = append(lines, "", m.theme.Warn.Render("  "+m.swarm.issue))
-	}
-	for i := range lines {
-		lines[i] = ansi.Truncate(lines[i], width, "…")
-	}
-	if m.height > 0 && len(lines) > m.height {
-		lines = lines[:m.height]
-	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // swarmTaskLines keeps the complete bounded task goal available for display,
@@ -1357,13 +1361,9 @@ func (m Model) swarmHeader(title string) string {
 func (m Model) swarmTabBar(hint string) string {
 	tabs := []struct{ id, label string }{
 		{"overview", "Overview"},
-		{"workers", "Workers"},
 		{"board", "Board"},
 	}
-	current := m.swarm.tab
-	if current == "" {
-		current = "workers"
-	}
+	current := m.swarmTabID()
 	parts := make([]string, 0, len(tabs))
 	for _, tab := range tabs {
 		if tab.id == current {
@@ -1379,30 +1379,7 @@ func (m Model) swarmTabBar(hint string) string {
 	return bar
 }
 
-func (m Model) swarmOverviewView(width int) string {
-	view := m.swarm.view
-	lines := []string{
-		m.swarmHeader("Overview"),
-		m.swarmTabBar("Esc/F7 close"),
-	}
-	status := effectivePlanStatus(view)
-	planGoalTitle := strings.TrimSpace(view.Plan.Goal.Title)
-	planGoalLine := strings.TrimSpace(view.Plan.Goal.Line)
-	currentGoal := strings.TrimSpace(status.CurrentGoal)
-	title, showingCurrent := planOverviewGoal(status, planGoalTitle, currentGoal)
-	manualFresh := status.Set && !status.Stale
-	livePlan := effectiveLivePlan(view, status)
-	displayPlan := view.Plan
-	liveMode := false
-	if !manualFresh {
-		displayPlan = livePlan
-		liveMode = livePlan.Configured()
-	}
-	lines = append(lines, m.theme.Accent.Render("  Goal · ")+manager.Brief(title, 180))
-	if status.Set && !status.Stale && planGoalTitle != "" && planGoalLine != "" {
-		lines = append(lines, m.theme.System.Render("    "+manager.Brief(planGoalLine, 360)))
-	}
-	lines = append(lines, m.planStatusLines(status, planGoalTitle, showingCurrent)...)
+func swarmProgressLine(view manager.WorkspaceView) string {
 	done, queued, running, review, blocked, failed, changes, dismissed := 0, 0, 0, 0, 0, 0, 0, 0
 	stalled := 0
 	for _, task := range view.Tasks {
@@ -1430,13 +1407,41 @@ func (m Model) swarmOverviewView(width int) string {
 			stalled++
 		}
 	}
-	progress := fmt.Sprintf(
-		"  Progress · %d done / %d tasks · %d queued · %d running · %d stalled · %d review · %d blocked · %d failed · %d changes",
-		done, len(view.Tasks), queued, running, stalled, review, blocked, failed, changes)
-	if dismissed > 0 {
-		progress += fmt.Sprintf(" · %d dismissed", dismissed)
+	parts := []string{fmt.Sprintf("%d done / %d tasks", done, len(view.Tasks))}
+	for _, item := range []struct {
+		n    int
+		word string
+	}{
+		{queued, "queued"}, {running, "running"}, {stalled, "stalled"},
+		{review, "review"}, {blocked, "blocked"}, {failed, "failed"},
+		{changes, "changes"}, {dismissed, "dismissed"},
+	} {
+		if item.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", item.n, item.word))
+		}
 	}
-	lines = append(lines, m.theme.System.Render(progress))
+	return "  Progress · " + strings.Join(parts, " · ")
+}
+
+func (m Model) swarmOverviewView(width int) string {
+	view := m.swarm.view
+	lines := []string{
+		m.swarmHeader("Overview"),
+		m.swarmTabBar("Esc/F7 close · ↑/↓ worker · a/x review"),
+	}
+	status := effectivePlanStatus(view)
+	planGoalTitle := strings.TrimSpace(view.Plan.Goal.Title)
+	planGoalLine := strings.TrimSpace(view.Plan.Goal.Line)
+	currentGoal := strings.TrimSpace(status.CurrentGoal)
+	title, showingCurrent := planOverviewGoal(status, planGoalTitle, currentGoal)
+	manualFresh := status.Set && !status.Stale
+	livePlan := effectiveLivePlan(view, status)
+	lines = append(lines, m.theme.Accent.Render("  Goal · ")+manager.Brief(title, 180))
+	if status.Set && !status.Stale && planGoalTitle != "" && planGoalLine != "" {
+		lines = append(lines, m.theme.System.Render("    "+manager.Brief(planGoalLine, 360)))
+	}
+	lines = append(lines, m.planStatusLines(status, planGoalTitle, showingCurrent)...)
+	lines = append(lines, m.theme.System.Render(swarmProgressLine(view)))
 	needs := view.BoardNeedsYou
 	for _, task := range view.Tasks {
 		if task.Status == manager.TaskBlocked && task.BlockedReason == "operator_required" {
@@ -1446,72 +1451,69 @@ func (m Model) swarmOverviewView(width int) string {
 	if needs > 0 {
 		lines = append(lines, m.theme.Warn.Render(fmt.Sprintf("  Needs you · %d item(s) · operator decision or @you board mention", needs)))
 	}
-	if len(displayPlan.Tasks) > 0 {
-		keys := make([]string, 0, len(displayPlan.Tasks))
-		for key := range displayPlan.Tasks {
-			keys = append(keys, key)
+	lines = append(lines, m.swarmWorkersSectionLines(width)...)
+	appendThreads := func(threads []manager.SwarmPlanThread, label string) {
+		if len(threads) == 0 {
+			return
 		}
-		sort.Strings(keys)
-		planLabel := "  Plan"
-		if liveMode {
-			planLabel = "  Plan · live from tasks"
-		}
-		lines = append(lines, m.theme.Accent.Render(planLabel))
-		for _, key := range keys {
-			if m.height > 0 && len(lines) >= m.height-4 {
-				lines = append(lines, m.theme.System.Render("    … more plan items in the coordinator's plan"))
-				break
-			}
-			glyph := "·"
-			for _, task := range view.Tasks {
-				if task.ID == key {
-					glyph = swarmStatusGlyph(task.Status)
-					break
-				}
-			}
-			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    %s %s · %s", glyph, manager.Brief(key, 40), manager.Brief(displayPlan.Tasks[key], 200))))
-		}
-	}
-	if len(displayPlan.Threads) > 0 {
-		threadLabel := "  Threads"
-		if liveMode {
-			threadLabel = "  Threads · live from tasks"
-		}
-		lines = append(lines, m.theme.Accent.Render(threadLabel))
-		for _, thread := range displayPlan.Threads {
+		lines = append(lines, m.theme.Accent.Render(label))
+		for _, thread := range threads {
 			if m.height > 0 && len(lines) >= m.height-3 {
 				break
 			}
-			label := thread.ID + " · " + thread.Title
+			text := thread.ID + " · " + thread.Title
 			if thread.Goal != "" {
-				label += " · " + thread.Goal
+				text += " · " + thread.Goal
 			}
 			if len(thread.Tasks) > 0 {
-				label += " [" + strings.Join(thread.Tasks, ", ") + "]"
+				text += " [" + strings.Join(thread.Tasks, ", ") + "]"
 			}
-			lines = append(lines, m.theme.System.Render("    "+manager.Brief(label, 300)))
+			lines = append(lines, m.theme.System.Render("    "+manager.Brief(text, 300)))
 		}
 	}
+	if manualFresh {
+		if len(view.Plan.Tasks) > 0 {
+			keys := make([]string, 0, len(view.Plan.Tasks))
+			for key := range view.Plan.Tasks {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			lines = append(lines, m.theme.Accent.Render("  Plan"))
+			for _, key := range keys {
+				if m.height > 0 && len(lines) >= m.height-4 {
+					lines = append(lines, m.theme.System.Render("    … more plan items in the coordinator's plan"))
+					break
+				}
+				glyph := "·"
+				for _, task := range view.Tasks {
+					if task.ID == key {
+						glyph = swarmStatusGlyph(task.Status)
+						break
+					}
+				}
+				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    %s %s · %s", glyph, manager.Brief(key, 40), manager.Brief(view.Plan.Tasks[key], 200))))
+			}
+		}
+		appendThreads(view.Plan.Threads, "  Threads")
+	} else {
+		// When no fresh manual plan is set, Tasks below is the canonical list;
+		// showing the live projection here duplicated the same task rows.
+		appendThreads(livePlan.Threads, "  Threads · live from tasks")
+	}
 	if len(view.Tasks) > 0 {
-		lines = append(lines, m.theme.Accent.Render("  Tasks"))
+		lines = append(lines, m.theme.Accent.Render(fmt.Sprintf("  Tasks · %d", len(view.Tasks))))
+		shown := 0
 		for i, task := range view.Tasks {
 			if i >= 12 || (m.height > 0 && len(lines) >= m.height-2) {
-				lines = append(lines, m.theme.System.Render("    … open Workers for the full task list"))
 				break
 			}
 			line := fmt.Sprintf("    %s %s · %s · %s", swarmStatusGlyph(task.Status), manager.Brief(task.ID, 36), manager.Brief(task.Goal, 150), task.Status)
 			lines = append(lines, m.theme.System.Render(line))
+			shown++
 		}
-	}
-	if len(view.Workers) > 0 {
-		names := make([]string, 0, min(4, len(view.Workers)))
-		for _, worker := range view.Workers[:min(4, len(view.Workers))] {
-			names = append(names, manager.Brief(worker.Name, 32)+" ("+swarmWorkerState(worker)+")")
+		if shown < len(view.Tasks) {
+			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    … %d more task(s)", len(view.Tasks)-shown)))
 		}
-		if len(view.Workers) > 4 {
-			names = append(names, fmt.Sprintf("+%d", len(view.Workers)-4))
-		}
-		lines = append(lines, m.theme.System.Render("  Workers · "+strings.Join(names, " · ")))
 	}
 	lines = append(lines, m.theme.System.Render("  Usage · "+delegatedTokenUsage(view.TotalUsage)))
 	if hint := swarmCleanupSummary(); hint != "" {

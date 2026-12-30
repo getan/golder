@@ -29,13 +29,13 @@ func TestSwarmOverviewShowsStalePlanAndCurrentTaskInstead(t *testing.T) {
 	got := ansi.Strip(m.swarmView())
 	for _, want := range []string{
 		"Goal · verify worker reuse",
-		"Plan may be stale",
+		"Manual plan stale",
 		"updated 2h ago",
 		"1 newer task(s) since update",
 		"Showing live plan from current task task-new (running); old manual plan is set aside.",
 		"Old manual goal · Old plan goal",
-		"Plan · live from tasks",
-		"task-new · verify worker reuse",
+		"Tasks · 1",
+		"task-new · verify worker reuse · running",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("stale overview missing %q:\n%s", want, got)
@@ -46,6 +46,9 @@ func TestSwarmOverviewShowsStalePlanAndCurrentTaskInstead(t *testing.T) {
 	}
 	if strings.Contains(got, "old work") || strings.Contains(got, "old-task") {
 		t.Fatalf("stale manual plan tasks were still shown as current plan:\n%s", got)
+	}
+	if strings.Contains(got, "Plan · live from tasks") {
+		t.Fatalf("live plan duplicated the task ledger:\n%s", got)
 	}
 }
 
@@ -71,17 +74,20 @@ func TestSwarmOverviewLivePlanAndThreadsUpdateFromTasks(t *testing.T) {
 	got := ansi.Strip(m.swarmView())
 	for _, want := range []string{
 		"Goal · [Swarm scheduled task s1; originating task task-root]",
-		"Plan · live from tasks",
 		"Threads · live from tasks",
-		"verify-parser · verify parser rename",
-		"check-again ·",
+		"verify parser rename",
 		"2 task(s) · 1 done",
 		"task-root",
 		"task-follow",
+		"Tasks · 2",
+		"check-again",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("live plan/threads overview missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "Plan · live from tasks") {
+		t.Fatalf("live plan duplicated the task ledger:\n%s", got)
 	}
 }
 
@@ -153,6 +159,59 @@ func TestSwarmOverviewFallsBackToCurrentTaskWhenNoPlan(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("empty overview missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestSwarmOverviewFocusStaysOnNewTaskAfterOldBlocked(t *testing.T) {
+	now := time.Now()
+	oldBlocked := manager.Task{
+		ID: "old-blocked", Goal: "Old manual goal", Status: manager.TaskBlocked, Attempt: 1, Assignee: "w",
+		CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute),
+	}
+	newTask := manager.Task{
+		ID: "new-task", Goal: "Verify live plan derivation", Status: manager.TaskRunning, Attempt: 1, Assignee: "w",
+		CreatedAt: now.Add(-time.Minute), UpdatedAt: now,
+	}
+	view := manager.WorkspaceView{
+		Tasks:      []manager.Task{oldBlocked, newTask},
+		Workers:    []manager.WorkerView{{ID: "w", Name: "worker", TaskID: newTask.ID, Goal: newTask.Goal, TaskStatus: manager.TaskRunning}},
+		PlanStatus: manager.PlanStatusFor(manager.SwarmPlan{}, false, []manager.Task{oldBlocked, newTask}),
+	}
+	m := NewModel(Options{})
+	m.width, m.height = 140, 50
+	m.swarm = swarmPanel{tab: "overview", selected: "w", view: view}
+	got := ansi.Strip(m.swarmView())
+	for _, want := range []string{
+		"Goal · Verify live plan derivation",
+		"Tasks · 2",
+		"new-task · Verify live plan derivation · running",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("running overview missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Goal · Old manual goal") {
+		t.Fatalf("old blocked task reclaimed the running goal:\n%s", got)
+	}
+
+	done := newTask
+	done.Status = manager.TaskDone
+	done.UpdatedAt = now.Add(time.Minute)
+	view.Tasks = []manager.Task{oldBlocked, done}
+	view.Workers[0].TaskStatus = manager.TaskDone
+	view.PlanStatus = manager.PlanStatusFor(manager.SwarmPlan{}, false, view.Tasks)
+	m.swarm.view = view
+	got = ansi.Strip(m.swarmView())
+	for _, want := range []string{
+		"Goal · Verify live plan derivation",
+		"new-task · Verify live plan derivation · done",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("finished overview missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Goal · Old manual goal") {
+		t.Fatalf("old blocked task reclaimed the goal after completion:\n%s", got)
 	}
 }
 

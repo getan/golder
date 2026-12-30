@@ -139,23 +139,19 @@ func hasLivePlanTasks(tasks []Task) bool {
 }
 
 func currentPlanTask(tasks []Task) (Task, bool) {
-	var active, latest Task
-	var hasActive, hasLatest bool
+	// Focus follows the most recently updated task, not the newest still-open
+	// one. An older blocked task must not reclaim the overview after a newer
+	// task finishes; once work starts, its goal stays current through done
+	// until another task is newer.
+	var latest Task
+	var hasLatest bool
 	for _, task := range tasks {
 		if isOrphanQueuedTask(task) {
 			continue
 		}
-		if isOpenPlanTask(task.Status) {
-			if !hasActive || planTaskMoreRecent(task, active) {
-				active, hasActive = task, true
-			}
-		}
 		if !hasLatest || planTaskMoreRecent(task, latest) {
 			latest, hasLatest = task, true
 		}
-	}
-	if hasActive {
-		return active, true
 	}
 	return latest, hasLatest
 }
@@ -311,14 +307,6 @@ func DeriveLivePlan(status PlanStatus, tasks []Task, workers []Worker) SwarmPlan
 		})
 	}
 	return plan
-}
-
-func isOpenPlanTask(status TaskStatus) bool {
-	switch status {
-	case TaskQueued, TaskDispatching, TaskRunning, TaskBlocked, TaskReview, TaskChangesRequested:
-		return true
-	}
-	return false
 }
 
 func planTaskMoreRecent(a, b Task) bool {

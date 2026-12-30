@@ -20,7 +20,7 @@ func TestSwarmTabsUseTabKeyAndHighlightCurrentTab(t *testing.T) {
 			t.Fatalf("number key %q switched F7 tab to %q", key, m.swarm.tab)
 		}
 	}
-	for _, want := range []string{"workers", "board", "overview"} {
+	for _, want := range []string{"board", "overview"} {
 		if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != want {
 			t.Fatalf("Tab switch = handled=%v tab=%q, want %q", handled, m.swarm.tab, want)
 		}
@@ -32,11 +32,15 @@ func TestSwarmTabsUseTabKeyAndHighlightCurrentTab(t *testing.T) {
 			t.Fatalf("overview tab bar missing %q:\n%s", want, overview)
 		}
 	}
-	if strings.Index(overview, "Workers") > strings.Index(overview, "Board") {
-		t.Fatalf("Workers tab should precede Board:\n%s", overview)
+	bar := ansi.Strip(m.swarmTabBar(""))
+	if strings.Contains(bar, "Workers") {
+		t.Fatalf("Workers is still a separate tab:\n%s", bar)
+	}
+	if strings.Index(bar, "Overview") > strings.Index(bar, "Board") {
+		t.Fatalf("Overview tab should precede Board:\n%s", bar)
 	}
 	m.swarm.tab = "board"
-	bar := m.swarmTabBar("")
+	bar = m.swarmTabBar("")
 	if !strings.Contains(bar, m.theme.Accent.Bold(true).Render("Board")) {
 		t.Fatalf("selected Board tab is not Accent-colored: %q", bar)
 	}
@@ -44,7 +48,7 @@ func TestSwarmTabsUseTabKeyAndHighlightCurrentTab(t *testing.T) {
 		t.Fatalf("unselected Overview tab was highlighted: %q", bar)
 	}
 	board := ansi.Strip(m.swarmBoardView(100))
-	for _, want := range []string{"Overview", "Workers", "Board", "Tab switch", "p post as you"} {
+	for _, want := range []string{"Overview", "Board", "Tab switch", "p post as you"} {
 		if !strings.Contains(board, want) {
 			t.Fatalf("board tab bar missing %q:\n%s", want, board)
 		}
