@@ -17,6 +17,11 @@ import (
 // evidence, which is where a reviewer reads it in its entirety.
 const paneMessageLimit = 2000
 
+const (
+	paneTaskHeaderColor = "\x1b[1;36m"
+	paneTaskHeaderReset = "\x1b[0m"
+)
+
 // paneFeed writes assistant message text to the worker's own pane so an
 // operator can watch the work without attaching to the runtime.
 //
@@ -61,6 +66,25 @@ func (p *paneFeed) event(event agentcore.AgentEvent) {
 		return
 	}
 	p.message(agentcore.ContentToText(assistant.Content))
+}
+
+// taskStart marks the beginning of a new task in a reused worker pane. Only
+// the worker display name is highlighted; the rest of the pane output stays
+// unchanged.
+func (p *paneFeed) taskStart(name string) {
+	if p == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	name = truncateRunes(name, 64)
+	if os.Getenv("NO_COLOR") != "" {
+		fmt.Fprintf(p.out, "\n── %s ──\n", name)
+		return
+	}
+	fmt.Fprintf(p.out, "\n%s── %s ──%s\n", paneTaskHeaderColor, name, paneTaskHeaderReset)
 }
 
 // message prints one assistant message body. A turn that only called tools

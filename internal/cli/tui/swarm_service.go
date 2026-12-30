@@ -152,6 +152,15 @@ func (c *swarmController) sweepExpiredWorkersAt(ctx context.Context, now time.Ti
 	return result
 }
 
+func (c *swarmController) discardQueuedIfUnassigned(ctx context.Context, taskID string) error {
+	task, ok := c.core.Task(taskID)
+	if !ok || task.Status != manager.TaskQueued || task.Attempt != 0 || task.WriteScope.LeaseID != "" {
+		return nil
+	}
+	_, err := c.core.DiscardQueuedTask(ctx, taskID)
+	return err
+}
+
 func (c *swarmController) updateLaunch(launch manager.WorkerLaunch, creds *provider.CredentialStore) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -247,6 +256,23 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			return nil, errors.New("schedule not found or dispatch is already in progress")
 		}
 		return map[string]string{"workerId": args.WorkerID, "scheduleId": args.ScheduleID, "status": "deleted"}, nil
+	case "discard_queued":
+		if args.TaskID != "" {
+			task, err := c.core.DiscardQueuedTask(ctx, args.TaskID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"discarded": []string{task.ID}, "count": 1}, nil
+		}
+		tasks, err := c.core.DiscardOrphanQueuedTasks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(tasks))
+		for _, task := range tasks {
+			ids = append(ids, task.ID)
+		}
+		return map[string]any{"discarded": ids, "count": len(ids)}, nil
 	case "board_post":
 		if strings.TrimSpace(args.Text) == "" || len(args.Text) > manager.BoardTextMax {
 			return nil, errors.New("board_post requires bounded text")
@@ -287,14 +313,14 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		if err := c.core.SetPlan(plan); err != nil {
 			return nil, err
 		}
-		planView, planStatus := c.core.PlanOverview()
-		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus}, nil
+		planView, planStatus, livePlan := c.core.PlanOverview()
+		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus, "livePlan": livePlan}, nil
 	case "plan_clear":
 		if err := c.core.ClearPlan(); err != nil {
 			return nil, err
 		}
-		planView, planStatus := c.core.PlanOverview()
-		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus}, nil
+		planView, planStatus, livePlan := c.core.PlanOverview()
+		return map[string]any{"ok": true, "plan": planView, "planStatus": planStatus, "livePlan": livePlan}, nil
 	case "spawn":
 		goal := strings.TrimSpace(args.Goal)
 		if goal == "" {
@@ -421,6 +447,10 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		}
 		assigned, err := c.core.AssignTaskInstance(ctx, task.ID, worker.ID, worker.WorkerInstance)
 		if err != nil {
+			cleanupErr := c.discardQueuedIfUnassigned(ctx, task.ID)
+			if cleanupErr != nil {
+				return nil, fmt.Errorf("worker %s and task %s created, but assignment failed: %w (queued task cleanup failed: %v)", worker.ID, task.ID, err, cleanupErr)
+			}
 			return nil, fmt.Errorf("worker %s and task %s created, but assignment failed: %w", worker.ID, task.ID, err)
 		}
 		out["taskId"], out["attempt"], out["taskStatus"] = assigned.ID, assigned.Attempt, assigned.Status
@@ -428,9 +458,10 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 			if err := c.core.SetPlan(*planUpdate); err != nil {
 				return nil, fmt.Errorf("worker %s and task %s assigned, but plan update failed: %w", worker.ID, assigned.ID, err)
 			}
-			planView, planStatus := c.core.PlanOverview()
+			planView, planStatus, livePlan := c.core.PlanOverview()
 			out["plan"] = planView
 			out["planStatus"] = planStatus
+			out["livePlan"] = livePlan
 		}
 		return out, nil
 	case "assign":
@@ -471,6 +502,10 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (a
 		}
 		assigned, err := c.core.AssignTaskInstance(ctx, task.ID, args.WorkerID, args.Instance)
 		if err != nil {
+			cleanupErr := c.discardQueuedIfUnassigned(ctx, task.ID)
+			if cleanupErr != nil {
+				return nil, fmt.Errorf("task %s was queued but not assigned: %w (queued task cleanup failed: %v)", task.ID, err, cleanupErr)
+			}
 			return nil, fmt.Errorf("task %s was queued but not assigned: %w", task.ID, err)
 		}
 		if planUpdate != nil {

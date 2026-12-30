@@ -465,11 +465,13 @@ func (m *Model) swarmKey(key string) (bool, tea.Cmd) {
 	case "tab":
 		switch m.swarm.tab {
 		case "", "workers":
+			m.setSwarmTab("board")
+		case "board":
 			m.setSwarmTab("overview")
 		case "overview":
-			m.setSwarmTab("board")
-		default:
 			m.setSwarmTab("workers")
+		default:
+			m.setSwarmTab("overview")
 		}
 		return true, nil
 	case "p":
@@ -1063,6 +1065,20 @@ func effectivePlanStatus(view manager.WorkspaceView) manager.PlanStatus {
 	return status
 }
 
+func effectiveLivePlan(view manager.WorkspaceView, status manager.PlanStatus) manager.SwarmPlan {
+	if view.LivePlan.Configured() {
+		return view.LivePlan
+	}
+	if len(view.Tasks) == 0 {
+		return view.LivePlan
+	}
+	workers := make([]manager.Worker, 0, len(view.Workers))
+	for _, worker := range view.Workers {
+		workers = append(workers, manager.Worker{ID: worker.ID, Name: worker.Name})
+	}
+	return manager.DeriveLivePlan(status, view.Tasks, workers)
+}
+
 func planOverviewGoal(status manager.PlanStatus, planTitle, currentGoal string) (string, bool) {
 	switch {
 	case status.Set && !status.Stale && planTitle != "":
@@ -1112,11 +1128,13 @@ func (m Model) planStatusLines(status manager.PlanStatus, planTitle string, show
 			text := fmt.Sprintf("  Plan may be stale · %s%s · %d newer task(s) since update", age, restored, status.NewerTasks)
 			lines := []string{m.theme.Warn.Render(text)}
 			if showingCurrent && status.CurrentTaskID != "" {
-				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    Showing current task %s (%s) instead; old plan kept below.",
+				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    Showing live plan from current task %s (%s); old manual plan is set aside.",
 					manager.Brief(status.CurrentTaskID, 40), status.CurrentTaskStatus)))
+			} else {
+				lines = append(lines, m.theme.System.Render("    Showing live plan from current tasks; old manual plan is set aside."))
 			}
 			if strings.TrimSpace(planTitle) != "" {
-				lines = append(lines, m.theme.System.Render("    Stale plan goal · "+manager.Brief(planTitle, 180)))
+				lines = append(lines, m.theme.System.Render("    Old manual goal · "+manager.Brief(planTitle, 180)))
 			}
 			return lines
 		}
@@ -1339,8 +1357,8 @@ func (m Model) swarmHeader(title string) string {
 func (m Model) swarmTabBar(hint string) string {
 	tabs := []struct{ id, label string }{
 		{"overview", "Overview"},
-		{"board", "Board"},
 		{"workers", "Workers"},
+		{"board", "Board"},
 	}
 	current := m.swarm.tab
 	if current == "" {
@@ -1372,17 +1390,27 @@ func (m Model) swarmOverviewView(width int) string {
 	planGoalLine := strings.TrimSpace(view.Plan.Goal.Line)
 	currentGoal := strings.TrimSpace(status.CurrentGoal)
 	title, showingCurrent := planOverviewGoal(status, planGoalTitle, currentGoal)
+	manualFresh := status.Set && !status.Stale
+	livePlan := effectiveLivePlan(view, status)
+	displayPlan := view.Plan
+	liveMode := false
+	if !manualFresh {
+		displayPlan = livePlan
+		liveMode = livePlan.Configured()
+	}
 	lines = append(lines, m.theme.Accent.Render("  Goal · ")+manager.Brief(title, 180))
 	if status.Set && !status.Stale && planGoalTitle != "" && planGoalLine != "" {
 		lines = append(lines, m.theme.System.Render("    "+manager.Brief(planGoalLine, 360)))
 	}
 	lines = append(lines, m.planStatusLines(status, planGoalTitle, showingCurrent)...)
-	done, running, review, blocked, failed, changes := 0, 0, 0, 0, 0, 0
+	done, queued, running, review, blocked, failed, changes, dismissed := 0, 0, 0, 0, 0, 0, 0, 0
 	stalled := 0
 	for _, task := range view.Tasks {
 		switch task.Status {
 		case manager.TaskDone:
 			done++
+		case manager.TaskQueued:
+			queued++
 		case manager.TaskRunning, manager.TaskDispatching:
 			running++
 		case manager.TaskReview:
@@ -1393,6 +1421,8 @@ func (m Model) swarmOverviewView(width int) string {
 			failed++
 		case manager.TaskChangesRequested:
 			changes++
+		case manager.TaskDismissed:
+			dismissed++
 		}
 	}
 	for _, worker := range view.Workers {
@@ -1400,9 +1430,13 @@ func (m Model) swarmOverviewView(width int) string {
 			stalled++
 		}
 	}
-	lines = append(lines, m.theme.System.Render(fmt.Sprintf(
-		"  Progress · %d done / %d tasks · %d running · %d stalled · %d review · %d blocked · %d failed · %d changes",
-		done, len(view.Tasks), running, stalled, review, blocked, failed, changes)))
+	progress := fmt.Sprintf(
+		"  Progress · %d done / %d tasks · %d queued · %d running · %d stalled · %d review · %d blocked · %d failed · %d changes",
+		done, len(view.Tasks), queued, running, stalled, review, blocked, failed, changes)
+	if dismissed > 0 {
+		progress += fmt.Sprintf(" · %d dismissed", dismissed)
+	}
+	lines = append(lines, m.theme.System.Render(progress))
 	needs := view.BoardNeedsYou
 	for _, task := range view.Tasks {
 		if task.Status == manager.TaskBlocked && task.BlockedReason == "operator_required" {
@@ -1412,17 +1446,17 @@ func (m Model) swarmOverviewView(width int) string {
 	if needs > 0 {
 		lines = append(lines, m.theme.Warn.Render(fmt.Sprintf("  Needs you · %d item(s) · operator decision or @you board mention", needs)))
 	}
-	if len(view.Plan.Tasks) > 0 {
-		keys := make([]string, 0, len(view.Plan.Tasks))
-		for key := range view.Plan.Tasks {
+	if len(displayPlan.Tasks) > 0 {
+		keys := make([]string, 0, len(displayPlan.Tasks))
+		for key := range displayPlan.Tasks {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
-		planLabel, planStyle := "  Plan", m.theme.Accent
-		if status.Set && status.Stale {
-			planLabel, planStyle = "  Plan · stale manual plan", m.theme.Warn
+		planLabel := "  Plan"
+		if liveMode {
+			planLabel = "  Plan · live from tasks"
 		}
-		lines = append(lines, planStyle.Render(planLabel))
+		lines = append(lines, m.theme.Accent.Render(planLabel))
 		for _, key := range keys {
 			if m.height > 0 && len(lines) >= m.height-4 {
 				lines = append(lines, m.theme.System.Render("    … more plan items in the coordinator's plan"))
@@ -1435,16 +1469,16 @@ func (m Model) swarmOverviewView(width int) string {
 					break
 				}
 			}
-			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    %s %s · %s", glyph, manager.Brief(key, 40), manager.Brief(view.Plan.Tasks[key], 200))))
+			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    %s %s · %s", glyph, manager.Brief(key, 40), manager.Brief(displayPlan.Tasks[key], 200))))
 		}
 	}
-	if len(view.Plan.Threads) > 0 {
-		threadLabel, threadStyle := "  Threads", m.theme.Accent
-		if status.Set && status.Stale {
-			threadLabel, threadStyle = "  Threads · stale manual plan", m.theme.Warn
+	if len(displayPlan.Threads) > 0 {
+		threadLabel := "  Threads"
+		if liveMode {
+			threadLabel = "  Threads · live from tasks"
 		}
-		lines = append(lines, threadStyle.Render(threadLabel))
-		for _, thread := range view.Plan.Threads {
+		lines = append(lines, m.theme.Accent.Render(threadLabel))
+		for _, thread := range displayPlan.Threads {
 			if m.height > 0 && len(lines) >= m.height-3 {
 				break
 			}

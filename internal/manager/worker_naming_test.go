@@ -54,6 +54,9 @@ func TestAssignReusedWorkerAutoRenamesAndPreservesIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if secondAssigned.WorkerName != "second-role" {
+		t.Fatalf("task worker name snapshot = %q", secondAssigned.WorkerName)
+	}
 	reused, ok := m.WorkersByID(worker.ID)
 	if !ok || reused.Name != "second-role" || reused.NameForTask != second.ID ||
 		reused.ID != worker.ID || reused.WorkerInstance != worker.WorkerInstance {

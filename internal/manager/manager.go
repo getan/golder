@@ -923,6 +923,7 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	recipientLock.Lock()
 	defer recipientLock.Unlock()
 	task.Assignee = workerID
+	task.WorkerName = worker.Name
 	task.Attempt++
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
 	task.Progress = TaskProgress{}
@@ -1279,6 +1280,55 @@ func (m *Manager) CanDismissTask(taskID string) bool {
 	return ok
 }
 
+// DiscardQueuedTask removes an unattempted queued task record. This is for
+// failed/abandoned assignments that never reached a worker; it never discards
+// running, blocked, reviewed or terminal work.
+func (m *Manager) DiscardQueuedTask(ctx context.Context, taskID string) (Task, error) {
+	if taskID == "" {
+		return Task{}, ErrTaskNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, ok := m.tasks.Get(taskID)
+	if !ok {
+		return Task{}, ErrTaskNotFound
+	}
+	if task.Status != TaskQueued || task.Attempt != 0 || task.WriteScope.LeaseID != "" {
+		return Task{}, fmt.Errorf("manager: task %s is not an unattempted queued task", taskID)
+	}
+	removed, found, err := m.tasks.Remove(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	if !found {
+		return Task{}, ErrTaskNotFound
+	}
+	m.audit("task.discard", task.Assignee, task.ID, nil)
+	return removed, nil
+}
+
+// DiscardOrphanQueuedTasks removes every queued task that was never assigned
+// or attempted. It is the cleanup entry for tasks left by a failed assign.
+func (m *Manager) DiscardOrphanQueuedTasks(ctx context.Context) ([]Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := make([]Task, 0)
+	for _, task := range m.tasks.List() {
+		if task.Status != TaskQueued || task.Attempt != 0 || task.Assignee != "" || task.WriteScope.LeaseID != "" {
+			continue
+		}
+		taskRemoved, ok, err := m.tasks.Remove(task.ID)
+		if err != nil {
+			return removed, err
+		}
+		if ok {
+			removed = append(removed, taskRemoved)
+			m.audit("task.discard", "", task.ID, map[string]any{"reason": "orphan_queued"})
+		}
+	}
+	return removed, nil
+}
+
 // DismissOrphansRequest bounds a bulk sweep.
 type DismissOrphansRequest struct {
 	// IncludeReview also closes reviewed work whose worker is gone. Off by
@@ -1406,6 +1456,7 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	// worker's old events are rejected and the worker adopts the new values.
 	task.Attempt++
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
+	task.WorkerName = worker.Name
 	task.WorkerInstance = worker.WorkerInstance
 	task.SessionID = worker.SessionID
 	task.PathGrants = m.PathGrants(task.Assignee)

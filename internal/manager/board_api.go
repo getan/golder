@@ -344,11 +344,13 @@ func (m *Manager) PlanStatus() PlanStatus {
 	return PlanStatusFor(m.plan.get(), m.plan.wasRestored(), m.tasks.List())
 }
 
-// PlanOverview returns a coherent pair for projections: the manual plan and its
-// live status projection.
-func (m *Manager) PlanOverview() (SwarmPlan, PlanStatus) {
+// PlanOverview returns the manual plan, its live status projection, and the
+// automatic live plan derived from authoritative task/worker state.
+func (m *Manager) PlanOverview() (SwarmPlan, PlanStatus, SwarmPlan) {
 	plan := m.plan.get()
-	return plan, PlanStatusFor(plan, m.plan.wasRestored(), m.tasks.List())
+	tasks := m.tasks.List()
+	status := PlanStatusFor(plan, m.plan.wasRestored(), tasks)
+	return plan, status, DeriveLivePlan(status, tasks, m.registry.List())
 }
 
 // BoardWorkerRequest is the bounded payload a worker posts to the board.

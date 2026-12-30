@@ -60,6 +60,7 @@ type WorkspaceView struct {
 	Board         []BoardPost
 	Plan          SwarmPlan
 	PlanStatus    PlanStatus
+	LivePlan      SwarmPlan
 	BoardLastSeq  uint64
 	BoardNeedsYou int
 	TotalUsage    agentcore.TokenTotals
@@ -185,6 +186,7 @@ func workerViewRank(status WorkerStatus) int {
 func compactTaskForView(task Task) Task {
 	task = cloneTask(task)
 	task.Goal = Brief(task.Goal, 800)
+	task.WorkerName = Brief(task.WorkerName, 48)
 	task.BlockedReason = Brief(task.BlockedReason, 160)
 	task.PathGrants = nil
 	task.WorktreeGrants = nil

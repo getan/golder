@@ -1,8 +1,10 @@
 package managerworker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +91,27 @@ func TestAssignRunsTaskAndRejectsBusy(t *testing.T) {
 	}
 	if _, err := w.handle(context.Background(), 0, "task.assign", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("assign without a task id was accepted")
+	}
+}
+
+func TestAssignWritesTaskHeaderToWorkerPane(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	w := newTestWorker()
+	var buf bytes.Buffer
+	w.pane = &paneFeed{out: &buf}
+	started := make(chan struct{})
+	w.runTask = func(context.Context, manager.Task, bool) { close(started) }
+	assign, _ := json.Marshal(manager.Task{ID: "task-1", Attempt: 1, WorkerInstance: "inst", WorkerName: "fresh-worker"})
+	if _, err := w.handle(context.Background(), 0, "task.assign", assign); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("task did not start")
+	}
+	if got := buf.String(); !strings.Contains(got, paneTaskHeaderColor) || !strings.Contains(got, "fresh-worker") {
+		t.Fatalf("worker pane did not print highlighted task header: %q", got)
 	}
 }
 

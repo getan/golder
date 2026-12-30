@@ -158,3 +158,29 @@ func TestPaneFeedNilIsNoOp(t *testing.T) {
 	var feed *paneFeed
 	feed.event(assistantEnd(agentcore.NewTextContent("ignored")))
 }
+
+func TestPaneFeedTaskStartHighlightsWorkerName(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	var buf bytes.Buffer
+	feed := &paneFeed{out: &buf}
+	feed.taskStart("fix-worker-reuse")
+	got := buf.String()
+	if !strings.Contains(got, paneTaskHeaderColor) || !strings.Contains(got, "fix-worker-reuse") || !strings.Contains(got, paneTaskHeaderReset) {
+		t.Fatalf("task header = %q, want highlighted worker name", got)
+	}
+	if strings.Count(got, "\n") != 2 {
+		t.Fatalf("task header should be one blank line plus one header line: %q", got)
+	}
+}
+
+func TestPaneFeedTaskStartNoColorAndNil(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	var buf bytes.Buffer
+	feed := &paneFeed{out: &buf}
+	feed.taskStart("plain-worker")
+	if got := buf.String(); strings.Contains(got, paneTaskHeaderColor) || !strings.Contains(got, "plain-worker") {
+		t.Fatalf("NO_COLOR task header = %q", got)
+	}
+	var nilFeed *paneFeed
+	nilFeed.taskStart("ignored")
+}

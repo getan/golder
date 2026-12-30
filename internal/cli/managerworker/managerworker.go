@@ -443,6 +443,11 @@ func (w *worker) handleFromPeer(ctx context.Context, peer *workerproto.Peer, cha
 				w.mu.Unlock()
 			}()
 			defer cancel()
+			headerName := strings.TrimSpace(task.WorkerName)
+			if headerName == "" {
+				headerName = task.Assignee
+			}
+			w.pane.taskStart(headerName)
 			w.runTask(runCtx, task, method == "task.reopen")
 		}()
 		return json.RawMessage(`{"accepted":true}`), nil

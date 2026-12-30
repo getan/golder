@@ -214,6 +214,27 @@ func (s *TaskStore) Snapshot() error {
 	return s.snapshotLocked()
 }
 
+// Remove forgets one task by rewriting the snapshot. The append-only log is
+// left intact; replay skips records at or below the snapshot sequence, so a
+// discarded task never reappears after restart.
+func (s *TaskStore) Remove(id string) (Task, bool, error) {
+	if id == "" {
+		return Task{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, ok := s.tasks[id]
+	if !ok {
+		return Task{}, false, nil
+	}
+	delete(s.tasks, id)
+	if err := s.snapshotLocked(); err != nil {
+		s.tasks[id] = task
+		return Task{}, false, err
+	}
+	return task, true, nil
+}
+
 // PrunePolicy bounds the task history. A manager that never forgets grows
 // without limit: every progress event appends a record, and the snapshot keeps
 // every task it ever saw.

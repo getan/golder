@@ -69,6 +69,9 @@ func TestSwarmBoardPostingKeysAndCursor(t *testing.T) {
 	m.session = &runSession{swarm: c, swarmMode: true}
 	m.swarm = swarmPanel{open: true, tab: "overview", view: manager.WorkspaceView{BoardNeedsYou: 2}}
 
+	if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != "workers" {
+		t.Fatalf("first tab switch = handled=%v tab=%q, want workers", handled, m.swarm.tab)
+	}
 	if handled, _ := m.swarmKey("tab"); !handled || m.swarm.tab != "board" || m.swarm.view.BoardNeedsYou != 0 {
 		t.Fatalf("tab switch = handled=%v tab=%q needs=%d", handled, m.swarm.tab, m.swarm.view.BoardNeedsYou)
 	}
@@ -142,7 +145,7 @@ func TestSwarmRoutingGuideCoversBoardPlanAndWatchdog(t *testing.T) {
 		"Brief contract", "Board and plan", "Watchdog and lifecycle",
 		"swarm board_post", "swarm board_read", "swarm plan_set", "workspaceMode=worktree",
 		"cleaned up automatically", "swarm rename", "4 hours by default",
-		"swarm plan_clear", "current task goal", "marked restored", "new task goal",
+		"swarm plan_clear", "live Plan", "marked restored", "new task goal",
 	} {
 		if !strings.Contains(swarmRoutingGuide, want) {
 			t.Fatalf("swarm routing guide missing %q", want)

@@ -409,9 +409,12 @@ type Advice struct {
 }
 
 type Task struct {
-	ID                 string                           `json:"id"`
-	Goal               string                           `json:"goal"`
-	Assignee           string                           `json:"assignee,omitempty"`
+	ID       string `json:"id"`
+	Goal     string `json:"goal"`
+	Assignee string `json:"assignee,omitempty"`
+	// WorkerName snapshots the display name selected for this task attempt; a
+	// reused worker can be renamed for a later task without rewriting history.
+	WorkerName         string                           `json:"workerName,omitempty"`
 	Attempt            int                              `json:"attempt"`
 	WorkerInstance     string                           `json:"workerInstance,omitempty"`
 	SessionID          string                           `json:"sessionId,omitempty"`
