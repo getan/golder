@@ -1231,9 +1231,9 @@ func (m Model) swarmWorkersSectionLines(width int) []string {
 		lines = append(lines, m.theme.System.Render("    └─ No workers yet. Ask the coordinator to delegate independent work."))
 	}
 	for _, worker := range m.swarm.view.Workers {
-		marker := "  ├─"
+		marker := "    ├─"
 		if worker.ID == m.swarm.selected {
-			marker = "› ├─"
+			marker = "  › ├─"
 		}
 		label := fmt.Sprintf("%s %s  ·  %s", marker, manager.Brief(worker.Name, 40), swarmWorkerState(worker))
 		if worker.TotalUsage.Responses > 0 {
@@ -1292,6 +1292,9 @@ func (m Model) swarmWorkersSectionLines(width int) []string {
 			{"Provider issue", worker.ProviderIssue}, {"Question", worker.Question},
 		} {
 			if item.value != "" {
+				if item.label == "Blocked" && swarmWorkerReasonDuplicates(item.value, worker) {
+					continue
+				}
 				if item.label == "Task" {
 					lines = append(lines, m.swarmTaskLines(item.value, width)...)
 					continue
