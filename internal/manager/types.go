@@ -78,8 +78,13 @@ type TaskFailure struct {
 
 // Worker is one agent pane, not a whole workspace.
 type Worker struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// NameFresh means an explicit rename was supplied for the upcoming
+	// assignment and must be kept instead of auto-derived again. NameForTask
+	// fences retries of the same task and lets a new task derive a fresh name.
+	NameFresh      bool              `json:"nameFresh,omitempty"`
+	NameForTask    string            `json:"nameForTask,omitempty"`
 	Workspace      string            `json:"workspace"`
 	PaneID         string            `json:"paneId"`
 	ConversationID string            `json:"conversationId"`

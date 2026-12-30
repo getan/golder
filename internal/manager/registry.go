@@ -52,6 +52,9 @@ func (r *Registry) Upsert(_ context.Context, worker Worker) error {
 		if worker.GWPTokenFile == "" {
 			worker.GWPTokenFile = prior.GWPTokenFile
 		}
+		if worker.Name == "" {
+			worker.Name = prior.Name
+		}
 		// A discovery scan reports what it can see (a pane exists), not what the
 		// worker is doing. A busy worker stays busy until its task settles.
 		if prior.Status == WorkerBusy && worker.Status == WorkerReady {
@@ -101,6 +104,22 @@ func (r *Registry) Get(id string) (Worker, bool) {
 	defer r.mu.RUnlock()
 	worker, ok := r.workers[id]
 	return worker, ok
+}
+
+// restore writes back a prior worker record verbatim. Dispatch rollback must
+// not go through Upsert's busy-state merge heuristic, which would otherwise
+// keep the transient busy status instead of restoring the prior snapshot.
+func (r *Registry) restore(worker Worker) error {
+	if worker.ID == "" {
+		return errors.New("manager: empty worker id")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.workers[worker.ID]; !ok {
+		return nil
+	}
+	r.workers[worker.ID] = worker
+	return r.persistLocked()
 }
 
 // A failed probe must not refresh the last successful observation.

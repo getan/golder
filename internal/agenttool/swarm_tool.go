@@ -37,7 +37,7 @@ func (*SwarmTool) Description() string {
 		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
 		"review needs taskId, attempt, instance and verdict; the coordinator inspects evidence and records ordinary task verdicts itself. Involve the user only for permission or security decisions. " +
 		"reopen needs taskId, attempt and instance; stop needs workerId and instance; rename needs workerId, instance and name, and assign may also include name to rename a reused worker before dispatch. " +
-		"Reusing a worker keeps its ID and task history; use rename when its role changes so the Workers list stays clear. " +
+		"Reusing a worker automatically gives it a fresh unique display name for each new task while its ID and task history stay stable; assign name chooses that fresh name explicitly, and rename can change it without assigning. " +
 		"Unused workers are cleaned up automatically: idle workers after the reuse window, then stopped/failed records after the retention window; active and scheduled workers are protected and task history stays available. " +
 		"board_post posts a coordination note (text, optional channel) and may mention @workerName; board_read returns posts (since optional, mentionsOnly optional); " +
 		"plan_set stores the structured overview JSON (goal, tasks, threads) with its updatedAt; plan_clear removes it; spawn and assign may also include plan to publish it after dispatch. " +

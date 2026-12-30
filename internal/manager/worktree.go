@@ -478,6 +478,11 @@ func preserveWorkerWorkspaceMetadata(dst *Worker, src Worker) {
 	if dst == nil {
 		return
 	}
+	if src.Name != "" {
+		dst.Name = src.Name
+	}
+	dst.NameFresh = src.NameFresh
+	dst.NameForTask = src.NameForTask
 	if src.WorkspaceMode == WorkspaceModeWorktree {
 		dst.WorkspaceMode = src.WorkspaceMode
 		dst.Project = src.Project

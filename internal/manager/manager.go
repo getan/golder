@@ -537,6 +537,8 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 		worker.ID = req.Name
 	}
 	worker.Name = req.Name
+	worker.NameFresh = false
+	worker.NameForTask = ""
 	if err := validateWorkerCheckout(req, workspaceInfo, worker); err != nil {
 		return Worker{}, err
 	}
@@ -608,6 +610,8 @@ func (m *Manager) RenameWorkerInstance(ctx context.Context, id, instance, name s
 	}
 	renamed := worker
 	renamed.Name = name
+	renamed.NameFresh = true
+	renamed.NameForTask = ""
 	if renamer, ok := m.backend.(interface {
 		RenameWorker(context.Context, Worker, string) error
 	}); ok {
@@ -894,9 +898,6 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 			return Task{}, err
 		}
 	}
-	recipientLock := m.boardRecipientLock(m.workerBoardName(worker))
-	recipientLock.Lock()
-	defer recipientLock.Unlock()
 	priorTask := cloneTask(task)
 	if priorTask.WriteScope.LeaseID != "" && priorTask.WorkerInstance != worker.WorkerInstance {
 		priorTask.WriteScope.LeaseID, priorTask.WriteScope.LeaseExpiresAt = "", time.Time{}
@@ -909,6 +910,18 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	if err := m.reserveLocked(&task, worker); err != nil {
 		return Task{}, err
 	}
+	namedWorker, autoRenamed, err := m.autoNameWorkerForTaskLocked(ctx, task, worker)
+	if err != nil {
+		m.leases.Release(task.WriteScope.LeaseID)
+		return Task{}, err
+	}
+	worker = namedWorker
+	if autoRenamed {
+		m.audit("worker.rename", worker.ID, task.ID, map[string]any{"name": worker.Name, "automatic": true})
+	}
+	recipientLock := m.boardRecipientLock(m.workerBoardName(worker))
+	recipientLock.Lock()
+	defer recipientLock.Unlock()
 	task.Assignee = workerID
 	task.Attempt++
 	task.WorkerCursors, task.ReplayGap, task.RunID = nil, false, ""
@@ -925,11 +938,17 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	worker.Status = WorkerBusy
 	if err := m.registry.Upsert(ctx, worker); err != nil {
 		m.leases.Release(task.WriteScope.LeaseID)
+		if autoRenamed {
+			err = errors.Join(err, m.restoreWorkerIdentityLocked(ctx, priorWorker, worker))
+		}
 		return Task{}, err
 	}
 	assigned, err := m.appendTaskLocked(EventTaskDispatching, task)
 	if err != nil {
 		m.leases.Release(task.WriteScope.LeaseID)
+		if autoRenamed {
+			err = errors.Join(err, m.restoreWorkerIdentityLocked(ctx, priorWorker, worker))
+		}
 		return Task{}, err
 	}
 	payload, _ := json.Marshal(assigned)
@@ -1441,7 +1460,10 @@ func (m *Manager) rollbackDispatchLocked(ctx context.Context, priorTask Task, pr
 	if priorTask.WriteScope.LeaseID == "" && attemptedLeaseID != "" {
 		m.leases.Release(attemptedLeaseID)
 	}
-	workerErr := m.registry.setStatus(ctx, priorWorker.ID, priorWorker.Status)
+	workerErr := error(nil)
+	if current, ok := m.registry.Get(priorWorker.ID); ok {
+		workerErr = m.restoreWorkerIdentityLocked(ctx, priorWorker, current)
+	}
 	rolledBack, taskErr := m.appendTaskLocked(EventTaskDispatchRejected, priorTask)
 	return rolledBack, errors.Join(workerErr, taskErr)
 }
