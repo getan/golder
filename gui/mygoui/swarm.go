@@ -13,15 +13,24 @@ import (
 // The bee is deliberately monochrome and has the same hit box as the hand.
 func (a *App) swarmButton(c *ui.Context) ui.Element {
 	t := c.Theme()
-	label := "Enable Swarm"
-	color := t.TextMuted
-	if a.status.SwarmEnabled {
+	action := swarmToggleAction(a.status.SwarmEnabled, a.swarmPanelOpen)
+	label, color := "Show Swarm panel", t.Text
+	switch action {
+	case swarmEnable:
+		label, color = "Enable Swarm", t.TextMuted
+	case swarmDisable:
 		label = "Disable Swarm"
+	default:
+		if !a.status.SwarmEnabled {
+			label, color = "Enable Swarm", t.TextMuted
+		}
+	}
+	if a.status.SwarmEnabled {
 		color = t.Text
 	}
 	button := ui.ButtonBase(c.Key("swarm-mode")).Size(30, 30).Radius(7).
 		Background(t.Surface).TextColor(color).Label(label).Tooltip(label).
-		Disabled(a.swarmBusy || a.status.ReadOnly || a.status.Running)
+		Disabled(a.swarmBusy || a.status.ReadOnly || (a.status.Running && action != swarmShowPanel))
 	if button.Pressed() {
 		button.Background(t.SurfacePressed)
 	} else if button.Hovered() || button.FocusVisible() {
@@ -32,11 +41,23 @@ func (a *App) swarmButton(c *ui.Context) ui.Element {
 }
 
 func (a *App) toggleSwarm() {
-	if a.ctrl == nil || a.swarmBusy || a.status.Running || a.status.ReadOnly {
+	if a.swarmBusy || a.status.ReadOnly {
+		return
+	}
+	action := swarmToggleAction(a.status.SwarmEnabled, a.swarmPanelOpen)
+	if action == swarmShowPanel {
+		a.swarmPanelOpen = true
+		if a.swarmPollCancel == nil {
+			a.startSwarmPolling()
+		}
+		a.focusComposer = true
+		return
+	}
+	if a.ctrl == nil || a.status.Running {
 		return
 	}
 	ctrl, win, session := a.ctrl, a.win, a.status.SessionID
-	enabled := !a.status.SwarmEnabled
+	enabled := action == swarmEnable
 	a.swarmBusy = true
 	go func() {
 		err := ctrl.SetSwarmEnabled(enabled)
@@ -63,6 +84,24 @@ func (a *App) toggleSwarm() {
 			a.focusComposer = true
 		})
 	}()
+}
+
+type swarmBeeAction int
+
+const (
+	swarmEnable swarmBeeAction = iota
+	swarmShowPanel
+	swarmDisable
+)
+
+func swarmToggleAction(enabled, panelOpen bool) swarmBeeAction {
+	if !enabled {
+		return swarmEnable
+	}
+	if panelOpen {
+		return swarmDisable
+	}
+	return swarmShowPanel
 }
 
 func (a *App) startSwarmPolling() {

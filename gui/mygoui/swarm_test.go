@@ -22,9 +22,15 @@ func TestSwarmBeeButtonMatchesHandDimensions(t *testing.T) {
 		t.Fatalf("hand=%+v (%v), bee=%+v (%v)", hand, handOK, bee, beeOK)
 	}
 	a.status.SwarmEnabled = true
+	a.swarmPanelOpen = true
 	tt.Frame()
 	if _, ok := tt.Find("Disable Swarm"); !ok {
 		t.Fatal("enabled bee does not expose the disable action")
+	}
+	a.swarmPanelOpen = false
+	tt.Frame()
+	if _, ok := tt.Find("Show Swarm panel"); !ok {
+		t.Fatal("hidden Swarm panel does not expose the show action")
 	}
 }
 
@@ -77,5 +83,29 @@ func TestSwarmPanelHighlightsWorkerOutput(t *testing.T) {
 	spans := swarmHighlightSnippet(snippet, true)
 	if len(spans) < 2 {
 		t.Fatalf("expected syntax-highlighted spans, got %+v", spans)
+	}
+}
+
+func TestSwarmBeeReopensHiddenPanelWithoutDisablingSwarm(t *testing.T) {
+	for state, want := range map[[2]bool]swarmBeeAction{
+		{false, false}: swarmEnable,
+		{true, false}:  swarmShowPanel,
+		{true, true}:   swarmDisable,
+		{false, true}:  swarmEnable,
+	} {
+		if got := swarmToggleAction(state[0], state[1]); got != want {
+			t.Fatalf("enabled=%v panel=%v: action=%v want=%v", state[0], state[1], got, want)
+		}
+	}
+	a := testApp()
+	a.status.SwarmEnabled = true
+	a.swarmPanelOpen = false
+	tt := ui.NewTester(a.composer, 900, 360)
+	if err := tt.Click("Show Swarm panel"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.status.SwarmEnabled || !a.swarmPanelOpen || !tt.HasText("Goal") {
+		t.Fatalf("bee did not reopen panel without disabling Swarm: enabled=%v open=%v texts=%q", a.status.SwarmEnabled, a.swarmPanelOpen, tt.Texts())
 	}
 }
