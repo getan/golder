@@ -162,9 +162,11 @@ golder workspace --shell                 # start with a shell as the first pane
 |---|---|
 | Default gateway (`opencode-go`) | `OPENCODE_API_KEY` |
 | Zen gateway (`opencode-zen`) | `OPENCODE_ZEN_API_KEY` |
-| Web search (auto order Tavily > Exa > DuckDuckGo) | `TAVILY_API_KEY` / `EXA_API_KEY` |
+| Web search (auto order Keenable > Tavily > Exa > DeepSeek > DuckDuckGo) | `KEENABLE_API_KEY` / `TAVILY_API_KEY` / `EXA_API_KEY` |
 | Other gateways | `<PROVIDER>_API_KEY`, e.g. `DEEPSEEK_API_KEY`, `XAI_API_KEY` |
 | Shared proxy address for selected routes | `GOLDER_PROXY` (or `/proxy`) |
+
+Web search uses [Keenable](https://docs.keenable.ai) when `KEENABLE_API_KEY` is set. Without that key, the existing provider order is unchanged. Set `WEB_SEARCH_PROVIDER=tavily` and `TAVILY_API_KEY` to keep using Tavily when both keys are present. Search keys saved in the desktop app take precedence over an environment-only Keenable key; Android settings are unchanged.
 
 Global config lives at `~/.golder/config.toml` (keys mirror CLI flags; see [config.toml.example](config.toml.example)):
 

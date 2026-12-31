@@ -2,6 +2,7 @@ package agenttool
 
 import (
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -32,4 +33,25 @@ func defaultSearchEnv(name string) string {
 		}
 	}
 	return os.Getenv(name)
+}
+
+// selectDefaultSearchBackend preserves search keys saved in the desktop app:
+// an environment-only Keenable key must not override those stored credentials.
+func selectDefaultSearchBackend() searchBackend {
+	searchEnvMu.RLock()
+	fn := searchEnvFn
+	searchEnvMu.RUnlock()
+	if fn != nil {
+		for _, name := range []string{"TAVILY_API_KEY", "EXA_API_KEY", "DEEPSEEK_API_KEY"} {
+			if strings.TrimSpace(fn(name)) != "" {
+				return selectSearchBackend(func(key string) string {
+					if key == "KEENABLE_API_KEY" {
+						return ""
+					}
+					return defaultSearchEnv(key)
+				})
+			}
+		}
+	}
+	return selectSearchBackend(defaultSearchEnv)
 }

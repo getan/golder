@@ -3,6 +3,7 @@
 // Claude Code's WebSearch. It is provider-agnostic and auto-detects a backend by
 // available credentials so it works out of the box:
 //
+//   - Keenable    when KEENABLE_API_KEY is set.
 //   - Tavily      when TAVILY_API_KEY is set (LLM-optimized results).
 //   - Exa         when EXA_API_KEY is set (codex's fallback backend; search
 //     with highlights enabled).
@@ -88,7 +89,7 @@ func (t *WebSearchTool) Name() string { return "websearch" }
 // Description implements AgentTool.
 func (t *WebSearchTool) Description() string {
 	return "Search the web and return the top results (title, URL, snippet). " +
-		"Auto-selects a backend by available credentials (Tavily, Exa, or a " +
+		"Auto-selects a backend by available credentials (Keenable, Tavily, Exa, or a " +
 		"keyless DuckDuckGo fallback). Use allowed_domains/blocked_domains to " +
 		"restrict results by host. Follow up with the webfetch tool to read a result. " +
 		"Never repeat the same query — reuse the previous results or refine the query. " +
@@ -149,7 +150,12 @@ func (t *WebSearchTool) Execute(ctx context.Context, id string, args json.RawMes
 		getenv = defaultSearchEnv
 	}
 
-	backend := selectSearchBackend(getenv)
+	var backend searchBackend
+	if t.getenv == nil {
+		backend = selectDefaultSearchBackend()
+	} else {
+		backend = selectSearchBackend(getenv)
+	}
 	if backend.name() != "duckduckgo" {
 		client = searchRedirectClient(client)
 	}
