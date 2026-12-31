@@ -24,6 +24,7 @@ type workerProbe struct {
 	alive     bool
 	err       error
 	refreshed *Worker
+	reason    string
 }
 
 func probeFailure(p workerProbe) string {
@@ -59,6 +60,24 @@ func (m *Manager) probeWorkers(ctx context.Context, workers []Worker) map[string
 				return
 			}
 			defer func() { <-sem }()
+			paneChecked := false
+			if checker, ok := m.backend.(WorkerPaneChecker); ok {
+				available, paneErr := checker.WorkerPaneAvailable(ctx, worker)
+				if paneErr != nil {
+					// The workspace answer is inconclusive; leave the record
+					// untouched and keep counting it conservatively.
+					return
+				}
+				paneChecked = true
+				if !available {
+					mu.Lock()
+					out[worker.ID] = workerProbe{
+						alive: false, err: errors.New("worker pane is no longer available"), reason: WorkerReasonPaneMissing,
+					}
+					mu.Unlock()
+					return
+				}
+			}
 			var refreshed *Worker
 			var err error
 			if worker.Status == WorkerUnknown {
@@ -81,8 +100,16 @@ func (m *Manager) probeWorkers(ctx context.Context, workers []Worker) map[string
 				// No answer is not the same answer as a refusal.
 				return
 			}
+			reason := ""
+			if err != nil {
+				if paneChecked {
+					reason = WorkerReasonGWPUnreachable
+				} else if worker.Status != WorkerUnknown {
+					reason = WorkerReasonProcessExited
+				}
+			}
 			mu.Lock()
-			out[worker.ID] = workerProbe{alive: err == nil, err: err, refreshed: refreshed}
+			out[worker.ID] = workerProbe{alive: err == nil, err: err, refreshed: refreshed, reason: reason}
 			mu.Unlock()
 		}(worker)
 	}

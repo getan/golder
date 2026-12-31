@@ -119,7 +119,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		row.WorkerReason, row.LastError = worker.Reason, Brief(worker.LastError, 160)
 		row.TotalUsage = usageByWorker[worker.ID]
 		row.ProviderState, row.ProviderIssue = worker.ProviderState, Brief(worker.ProviderIssue, 160)
-		if !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= 10*time.Second {
+		if !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) >= WorkerHeartbeatStaleAfter {
 			switch row.Status {
 			case WorkerStopped, WorkerFailed, WorkerDestroyed:
 				// Terminal status is authoritative; stale heartbeat must not rewrite it.
@@ -137,7 +137,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 			}
 		}
 		worker.Status = row.Status
-		row.Dispatchable = worker.Dispatchable()
+		row.Dispatchable = worker.DispatchableAt(now)
 		if task, ok := byWorker[row.ID]; ok {
 			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 4096), task.Status
 			row.Attempt = task.Attempt

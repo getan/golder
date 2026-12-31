@@ -142,6 +142,46 @@ func (b *WorkspaceBackend) ListWorkers(ctx context.Context) ([]Worker, error) {
 	return out, nil
 }
 
+// WorkerPaneAvailable verifies that the exact pane instance owned by a
+// registered worker still exists in its workspace. A missing pane or changed
+// workspace instance is positive evidence of an unavailable worker; a
+// workspace/status error is inconclusive and leaves the manager's record
+// untouched.
+func (b *WorkspaceBackend) WorkerPaneAvailable(ctx context.Context, worker Worker) (bool, error) {
+	if worker.Workspace == "" || worker.PaneID == "" || worker.WorkerInstance == "" {
+		return true, errors.New("manager: incomplete worker identity for pane check")
+	}
+	opts, err := workspacecmd.Prepare([]string{"status", "--session", worker.Workspace}, workspacecmd.Deps{})
+	if err != nil {
+		return true, err
+	}
+	status, err := b.status(ctx, opts)
+	if err != nil {
+		return true, err
+	}
+	if !status.Running {
+		return false, nil
+	}
+	if status.Instance+":"+worker.PaneID != worker.WorkerInstance {
+		return false, nil
+	}
+	var listed tuiosctl.WindowList
+	if len(status.Panes) > 0 {
+		if err := json.Unmarshal(status.Panes, &listed); err != nil {
+			return true, err
+		}
+	}
+	if listed.Total > len(listed.Windows) {
+		return true, errors.New("manager: incomplete pane listing")
+	}
+	for _, window := range listed.Windows {
+		if window.WindowID == worker.PaneID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // DefaultWorkerWorkspace names the current Golder session when launched in a
 // pane. This is only a routing hint until the daemon verifies it at creation.
 func (b *WorkspaceBackend) DefaultWorkerWorkspace(name string) string {

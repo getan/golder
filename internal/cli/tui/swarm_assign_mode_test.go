@@ -195,3 +195,37 @@ func TestSwarmAssignWorktreeReuseCapturesReviewSnapshot(t *testing.T) {
 		t.Fatalf("reused worktree task review snapshot = %+v", reviewed.WorktreeSnapshot)
 	}
 }
+
+func TestSwarmAssignPaneMissingFailsBeforeProviderBinding(t *testing.T) {
+	backend := &swarmTestBackend{}
+	c := newTestSwarm(t, backend)
+	c.updateLaunch(manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus", Permissions: "auto", Sandbox: "auto"}, nil)
+	first := spawnTestTask(t, c, "reader", "first read task", "read", "")
+	finishScheduledOrigin(t, c, first)
+	worker, ok := c.core.WorkersByID("reader")
+	if !ok {
+		t.Fatal("read worker not found")
+	}
+	c.updateLaunch(manager.WorkerLaunch{Provider: "openai", Model: "gpt-test", Permissions: "auto", Sandbox: "auto"}, nil)
+	backend.mu.Lock()
+	backend.paneMissing = true
+	backend.mu.Unlock()
+	before := len(c.core.Tasks())
+	raw, _ := json.Marshal(map[string]string{
+		"action": "assign", "workerId": worker.ID, "instance": worker.WorkerInstance, "goal": "assign closed pane",
+	})
+	_, err := c.CallSwarm(t.Context(), raw)
+	if err == nil || !strings.Contains(err.Error(), "pane is no longer available") {
+		t.Fatalf("closed-pane assign error = %v", err)
+	}
+	if strings.Contains(err.Error(), "provider or model changed") {
+		t.Fatalf("provider binding masked pane failure: %v", err)
+	}
+	if got := len(c.core.Tasks()); got != before {
+		t.Fatalf("rejected closed-pane assign created a task: %d -> %d", before, got)
+	}
+	gone, _ := c.core.WorkersByID(worker.ID)
+	if gone.Status != manager.WorkerUnknown || gone.Reason != manager.WorkerReasonPaneMissing || gone.Dispatchable() || manager.WorkerCountsTowardLimit(gone) {
+		t.Fatalf("closed-pane worker state = %+v", gone)
+	}
+}

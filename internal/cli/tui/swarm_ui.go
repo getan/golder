@@ -1125,9 +1125,9 @@ func swarmCleanupSummary() string {
 		parts = append(parts, "idle cleanup off")
 	}
 	if opts.TerminalRetention > 0 {
-		parts = append(parts, "stopped/failed records after "+cleanupWindowLabel(opts.TerminalRetention))
+		parts = append(parts, "stopped/failed/unreachable records after "+cleanupWindowLabel(opts.TerminalRetention))
 	} else {
-		parts = append(parts, "stopped/failed cleanup off")
+		parts = append(parts, "stopped/failed/unreachable cleanup off")
 	}
 	parts = append(parts, "scheduled workers kept", "task history stays")
 	return strings.Join(parts, " · ")
@@ -1141,6 +1141,14 @@ func swarmWorkerCleanupHint(worker manager.WorkerView) string {
 			return "automatic cleanup is off; remove this worker when you no longer need it"
 		}
 		return "removed automatically after " + cleanupWindowLabel(opts.TerminalRetention) + "; task history stays"
+	case manager.WorkerUnknown:
+		if worker.WorkerReason == manager.WorkerReasonProcessExited || worker.WorkerReason == manager.WorkerReasonPaneMissing {
+			if opts.TerminalRetention <= 0 {
+				return "worker pane or process exited; automatic cleanup is off; remove this worker when no longer needed"
+			}
+			return "worker pane or process exited; removed automatically after " + cleanupWindowLabel(opts.TerminalRetention) + "; task history stays"
+		}
+		return "worker liveness is unconfirmed; the slot stays reserved until status resolves"
 	case manager.WorkerReady, manager.WorkerIdle:
 		if len(worker.Schedules) > 0 {
 			return "protected while a worker schedule exists"

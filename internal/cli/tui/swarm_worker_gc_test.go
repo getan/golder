@@ -63,7 +63,7 @@ func TestSwarmCleanupHintsAndSummaryAreFriendly(t *testing.T) {
 		{ID: "stopped", Name: "stopped", Status: manager.WorkerStopped},
 	}}}
 	got := ansi.Strip(m.swarmView())
-	for _, want := range []string{"Auto-cleanup", "idle workers after 30m", "stopped/failed records after 4h",
+	for _, want := range []string{"Auto-cleanup", "idle workers after 30m", "stopped/failed/unreachable records after 4h",
 		"scheduled workers kept", "task history stays", "removed automatically after 4h"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("overview missing cleanup copy %q:\n%s", want, got)

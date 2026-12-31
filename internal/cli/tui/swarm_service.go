@@ -475,12 +475,13 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 		if args.WorkerID == "" || args.Instance == "" || goal == "" || len(goal) > 4096 {
 			return nil, errors.New("assign requires workerId, instance and a bounded goal")
 		}
-		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
+		worker, err := c.core.EnsureWorkerDispatchable(ctx, args.WorkerID, args.Instance)
+		if err != nil {
+			c.notifyRefresh()
 			return nil, err
 		}
-		worker, ok := c.core.WorkersByID(args.WorkerID)
-		if !ok {
-			return nil, manager.ErrWorkerNotFound
+		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
+			return nil, err
 		}
 		mode, err := manager.ResolveWorkerTaskMode(worker, args.Mode)
 		if err != nil {

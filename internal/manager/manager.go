@@ -411,7 +411,18 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 		}
 		if worker.Status == WorkerUnknown {
 			result, ok := probed[worker.ID]
-			if !ok || !result.alive || result.refreshed == nil || result.refreshed.WorkerInstance != worker.WorkerInstance {
+			if !ok {
+				continue
+			}
+			if !result.alive {
+				if result.reason != "" {
+					if err := m.applyProbeFailureLocked(ctx, worker, result); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if result.refreshed == nil || result.refreshed.WorkerInstance != worker.WorkerInstance {
 				continue
 			}
 			original := worker
@@ -435,9 +446,10 @@ func (m *Manager) SyncRegistry(ctx context.Context) error {
 				continue
 			}
 			if !result.alive {
-				worker.Status, worker.Reason = WorkerUnknown, WorkerReasonProcessExited
-				worker.LastError = Brief(probeFailure(result), 160)
-				if err := m.registry.Upsert(ctx, worker); err != nil {
+				if result.reason == "" {
+					result.reason = WorkerReasonProcessExited
+				}
+				if err := m.applyProbeFailureLocked(ctx, worker, result); err != nil {
 					return err
 				}
 				continue
@@ -893,6 +905,9 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
 		return Task{}, fmt.Errorf("manager: worker %s is %s (%s): %s; call workers_status, then workers_start or recreate it",
 			workerID, worker.Status, workerReasonOrNone(worker), Brief(worker.LastError, 160))
+	}
+	if worker.HeartbeatStale(time.Now()) {
+		return Task{}, fmt.Errorf("manager: worker %s heartbeat is stale; refresh status or create a new worker", workerID)
 	}
 	if !worker.Dispatchable() {
 		return Task{}, fmt.Errorf("manager: worker %s is not dispatchable (status=%s, provider=%s): %s", workerID, worker.Status, worker.ProviderState, Brief(worker.ProviderIssue, 160))
@@ -1435,6 +1450,9 @@ func (m *Manager) reopenTask(ctx context.Context, taskID string, attempt int, in
 	}
 	if worker.Status == WorkerUnknown || worker.Status == WorkerFailed {
 		return Task{}, fmt.Errorf("manager: worker %s is %s", task.Assignee, worker.Status)
+	}
+	if worker.HeartbeatStale(time.Now()) {
+		return Task{}, fmt.Errorf("manager: worker %s heartbeat is stale; refresh status or create a new worker", task.Assignee)
 	}
 	if !worker.Dispatchable() {
 		return Task{}, fmt.Errorf("manager: worker %s is not dispatchable (status=%s, provider=%s): %s", task.Assignee, worker.Status, worker.ProviderState, Brief(worker.ProviderIssue, 160))

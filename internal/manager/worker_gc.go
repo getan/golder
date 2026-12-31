@@ -72,7 +72,7 @@ func workerIsTerminal(worker Worker) bool {
 	case WorkerStopped, WorkerFailed, WorkerDestroyed:
 		return true
 	case WorkerUnknown:
-		return worker.Reason == WorkerReasonProcessExited
+		return worker.Reason == WorkerReasonProcessExited || worker.Reason == WorkerReasonPaneMissing
 	default:
 		return false
 	}

@@ -38,8 +38,14 @@ const (
 	WorkerReasonWorkspaceUnreachable = "workspace_unreachable"
 	WorkerReasonGWPUnreachable       = "gwp_unreachable"
 	WorkerReasonProcessExited        = "process_exited"
+	WorkerReasonPaneMissing          = "pane_missing"
 	WorkerReasonStaleHeartbeat       = "stale_heartbeat"
 )
+
+// WorkerHeartbeatStaleAfter is the freshness window for a reusable worker's
+// registry heartbeat. A stale reusable worker is kept for inspection but is not
+// dispatchable until a probe refreshes it.
+const WorkerHeartbeatStaleAfter = 10 * time.Second
 
 // ProviderReadiness is the last authenticated local configuration check, not a
 // network health probe. An absent value is unknown and is never dispatchable.
@@ -125,6 +131,14 @@ type Worker struct {
 func (w Worker) Dispatchable() bool {
 	return w.GWPSocket != "" && w.GWPTokenFile != "" && w.ProviderState == ProviderReady &&
 		(w.Status == WorkerReady || w.Status == WorkerIdle)
+}
+
+func (w Worker) HeartbeatStale(now time.Time) bool {
+	return !w.LastSeenAt.IsZero() && now.Sub(w.LastSeenAt) >= WorkerHeartbeatStaleAfter
+}
+
+func (w Worker) DispatchableAt(now time.Time) bool {
+	return w.Dispatchable() && !w.HeartbeatStale(now)
 }
 
 // WorkerLaunch is an ephemeral bootstrap payload. It is sent only over the

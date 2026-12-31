@@ -10,7 +10,7 @@ func WorkerCountsTowardLimit(worker Worker) bool {
 	case WorkerStopped, WorkerFailed, WorkerDestroyed:
 		return false
 	case WorkerUnknown:
-		return worker.Reason != WorkerReasonProcessExited
+		return worker.Reason != WorkerReasonProcessExited && worker.Reason != WorkerReasonPaneMissing
 	default:
 		return true
 	}

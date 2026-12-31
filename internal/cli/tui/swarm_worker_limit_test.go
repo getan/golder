@@ -39,13 +39,14 @@ func TestSwarmUnknownExitedWorkerDoesNotConsumeSlot(t *testing.T) {
 		}
 	}
 	backend.workers = kept
+	backend.paneMissing = true
 	backend.pingErr = errors.New("process exited")
 	backend.mu.Unlock()
 	if err := c.core.SyncRegistry(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	gone, ok := c.core.WorkersByID("w1")
-	if !ok || gone.Status != manager.WorkerUnknown || gone.Reason != manager.WorkerReasonProcessExited {
+	if !ok || gone.Status != manager.WorkerUnknown || gone.Reason != manager.WorkerReasonPaneMissing || gone.Dispatchable() || manager.WorkerCountsTowardLimit(gone) {
 		t.Fatalf("unreachable worker = %+v ok=%v", gone, ok)
 	}
 

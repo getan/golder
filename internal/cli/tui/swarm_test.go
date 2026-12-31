@@ -25,21 +25,27 @@ import (
 )
 
 type swarmTestBackend struct {
-	mu      sync.Mutex
-	entered chan manager.CreateWorkerRequest
-	release <-chan struct{}
-	workers []manager.Worker
-	sent    []manager.Task
-	stopped []manager.Worker
-	pingErr error
-	stopErr error
-	unready bool
+	mu          sync.Mutex
+	entered     chan manager.CreateWorkerRequest
+	release     <-chan struct{}
+	workers     []manager.Worker
+	sent        []manager.Task
+	stopped     []manager.Worker
+	pingErr     error
+	paneMissing bool
+	stopErr     error
+	unready     bool
 }
 
 func (b *swarmTestBackend) ListWorkers(context.Context) ([]manager.Worker, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]manager.Worker(nil), b.workers...), nil
+}
+func (b *swarmTestBackend) WorkerPaneAvailable(context.Context, manager.Worker) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.paneMissing, nil
 }
 func (b *swarmTestBackend) CreateWorker(ctx context.Context, req manager.CreateWorkerRequest) (manager.Worker, error) {
 	if b.entered != nil {

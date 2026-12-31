@@ -22,6 +22,7 @@ func TestWorkerCountsTowardLimit(t *testing.T) {
 		{"unknown gwp unreachable", Worker{Status: WorkerUnknown, Reason: WorkerReasonGWPUnreachable}, true},
 		{"unknown stale heartbeat", Worker{Status: WorkerUnknown, Reason: WorkerReasonStaleHeartbeat}, true},
 		{"unknown process exited", Worker{Status: WorkerUnknown, Reason: WorkerReasonProcessExited}, false},
+		{"unknown pane missing", Worker{Status: WorkerUnknown, Reason: WorkerReasonPaneMissing}, false},
 		{"stopped", Worker{Status: WorkerStopped}, false},
 		{"failed", Worker{Status: WorkerFailed}, false},
 		{"destroyed", Worker{Status: WorkerDestroyed}, false},
@@ -32,6 +33,29 @@ func TestWorkerCountsTowardLimit(t *testing.T) {
 				t.Fatalf("WorkerCountsTowardLimit = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSweepWorkersReapsPaneMissingAfterRetention(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewManager(filepath.Join(t.TempDir(), "manager"), newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	worker, err := m.CreateWorker(ctx, CreateWorkerRequest{Name: "closed-pane", Project: t.TempDir(), Template: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	worker.Status, worker.Reason = WorkerUnknown, WorkerReasonPaneMissing
+	worker.StartedAt, worker.LastSeenAt = now.Add(-5*time.Hour), now.Add(-5*time.Hour)
+	m.registry.mu.Lock()
+	m.registry.workers[worker.ID] = worker
+	m.registry.mu.Unlock()
+	res := m.SweepWorkers(ctx, now, WorkerSweepOptions{IdleAfter: time.Minute, TerminalRetention: DefaultTerminalWorkerRetention})
+	if len(res.Reaped) != 1 || res.Reaped[0] != worker.ID {
+		t.Fatalf("verified pane-missing reaped = %+v, want %s", res.Reaped, worker.ID)
 	}
 }
 
