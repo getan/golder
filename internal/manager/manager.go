@@ -536,6 +536,12 @@ func (m *Manager) CreateWorker(ctx context.Context, req CreateWorkerRequest) (Wo
 	if worker.ID == "" {
 		worker.ID = req.Name
 	}
+	if worker.Template == "" {
+		worker.Template = req.Template
+	}
+	if len(worker.Capabilities) == 0 && len(req.Capabilities) > 0 {
+		worker.Capabilities = append([]string(nil), req.Capabilities...)
+	}
 	worker.Name = req.Name
 	worker.NameFresh = false
 	worker.NameForTask = ""
@@ -859,6 +865,13 @@ func (m *Manager) assignTask(ctx context.Context, taskID, workerID, instance str
 	}
 	if instance != "" && (worker.WorkerInstance != instance || worker.Status == WorkerStopped) {
 		return Task{}, errors.New("manager: worker instance changed or stopped; request fresh confirmation")
+	}
+	taskMode := task.WriteScope.Mode
+	if taskMode == "" {
+		taskMode = "read"
+	}
+	if _, err := ResolveWorkerTaskMode(worker, taskMode); err != nil {
+		return Task{}, err
 	}
 	if worker.GWPSocket == "" || worker.GWPTokenFile == "" {
 		return Task{}, fmt.Errorf("%w: %s", ErrWorkerReadOnly, workerID)
@@ -1247,7 +1260,7 @@ func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
 // passes true — it names one task, which is the operator asking.
 func (m *Manager) dismissableLocked(task Task, includeReview bool) (bool, string) {
 	worker, alive := m.registry.Get(task.Assignee)
-	workerDead := !alive || workerIsTerminal(worker.Status) || worker.Status == WorkerDestroyed
+	workerDead := !alive || workerIsTerminal(worker)
 	switch task.Status {
 	case TaskFailed:
 		// Always dismissible: no transition accepts a failed task.

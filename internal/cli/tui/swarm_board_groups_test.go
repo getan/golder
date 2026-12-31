@@ -146,7 +146,7 @@ func TestSwarmBoardPostTargetsCurrentOrGeneral(t *testing.T) {
 	c := newTestSwarm(t, &swarmTestBackend{})
 	launch := manager.WorkerLaunch{Provider: "dashscope", Model: "qwen-plus", Permissions: "auto", Sandbox: "auto"}
 	c.updateLaunch(launch, nil)
-	worker, err := c.core.CreateWorker(ctx, manager.CreateWorkerRequest{Name: "worker", Project: c.project, Launch: &launch})
+	worker, err := c.core.CreateWorker(ctx, manager.CreateWorkerRequest{Name: "worker", Project: c.project, Template: "read-only", Launch: &launch})
 	if err != nil {
 		t.Fatal(err)
 	}

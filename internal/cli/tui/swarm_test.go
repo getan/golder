@@ -31,6 +31,7 @@ type swarmTestBackend struct {
 	workers []manager.Worker
 	sent    []manager.Task
 	stopped []manager.Worker
+	pingErr error
 	stopErr error
 	unready bool
 }
@@ -75,6 +76,12 @@ func (b *swarmTestBackend) StopOwnedWorker(_ context.Context, w manager.Worker) 
 	return b.stopErr
 }
 func (b *swarmTestBackend) Send(_ context.Context, _ manager.Worker, method string, raw json.RawMessage) error {
+	if method == "ping" {
+		b.mu.Lock()
+		err := b.pingErr
+		b.mu.Unlock()
+		return err
+	}
 	if method == "task.assign" {
 		var task manager.Task
 		if err := json.Unmarshal(raw, &task); err != nil {

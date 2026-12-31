@@ -33,12 +33,12 @@ func (*SwarmTool) Description() string {
 		"In Swarm mode use workers for delegated work, including read-only work (mode=read); do not substitute a task subagent. " +
 		"Spawn only independent work the user requested, give each worker a clear file scope and a self-contained brief, " +
 		"and review its result. Workers share the project tree and retain the normal security gates. " +
-		"spawn needs name and goal (or brief), optional mode=read|write and workspaceMode=shared|worktree; assign needs workerId, instance and goal; wait needs taskId; " +
+		"spawn needs name and goal (or brief), optional mode=read|write and workspaceMode=shared|worktree; assign needs workerId, instance and goal and inherits the worker's effective mode when mode is omitted (coding/write-capable/worktree workers use write, read-only workers use read); an explicit mode must match the worker capability or it is refused before task creation; wait needs taskId; " +
 		"send and answer need taskId, attempt, instance and message (answer also needs questionId). " +
 		"review needs taskId, attempt, instance and verdict; the coordinator inspects evidence and records ordinary task verdicts itself. Involve the user only for permission or security decisions. " +
 		"reopen needs taskId, attempt and instance; stop needs workerId and instance; rename needs workerId, instance and name, and assign may also include name to rename a reused worker before dispatch. " +
 		"Reusing a worker automatically gives it a fresh unique display name for each new task while its ID and task history stay stable; assign name chooses that fresh name explicitly, and rename can change it without assigning. " +
-		"Unused workers are cleaned up automatically: idle workers after the reuse window, then stopped/failed records after the retention window; active and scheduled workers are protected and task history stays available. " +
+		"Unused workers are cleaned up automatically: idle workers after the reuse window, then stopped/failed/unreachable records after the retention window; active and scheduled workers are protected and task history stays available. An unknown worker confirmed process_exited does not occupy a worker slot, while uncertain probes still count conservatively. " +
 		"Old failed/blocked tasks whose worker is gone or terminal are dismissed after an hour; reviews remain until an operator decides. " +
 		"board_post posts a coordination note (text, optional channel, optional taskId) and may mention @workerName; it defaults to the current task, inherits its big task automatically, and taskId=general posts to Swarm / General. board_read returns posts (since, mentionsOnly, bigTaskId, taskId and group filters optional) with big-task, task, group and goal labels; " +
 		"Overview always derives the live Goal, Plan and Threads automatically from authoritative task records; there is no manual plan to maintain and no plan parameter is accepted. " +

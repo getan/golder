@@ -1479,6 +1479,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Button != tea.MouseLeft {
 				return m, nil
 			}
+			if msg.Mod&tea.ModShift == 0 && m.swarmOverviewTaskToggleRow(m.width) == msg.Y {
+				m.swarm.overviewTasksExpanded = !m.swarm.overviewTasksExpanded
+				return m, nil
+			}
 			m.pendingCardClick, m.pendingGroupClick = nil, nil
 			click := clampSelectionPoint(msg.X, msg.Y)
 			if msg.Mod&tea.ModShift != 0 && m.sel.active && m.sel.below {

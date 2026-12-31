@@ -67,8 +67,15 @@ type workerSweepCandidate struct {
 	reason string
 }
 
-func workerIsTerminal(status WorkerStatus) bool {
-	return status == WorkerStopped || status == WorkerFailed
+func workerIsTerminal(worker Worker) bool {
+	switch worker.Status {
+	case WorkerStopped, WorkerFailed, WorkerDestroyed:
+		return true
+	case WorkerUnknown:
+		return worker.Reason == WorkerReasonProcessExited
+	default:
+		return false
+	}
 }
 
 func workerIsReusableIdle(status WorkerStatus) bool {
@@ -121,7 +128,7 @@ func (m *Manager) SweepWorkers(ctx context.Context, now time.Time, opts WorkerSw
 		if len(m.activeWorkerTasksLocked(worker.ID)) != 0 {
 			continue
 		}
-		terminal := workerIsTerminal(worker.Status)
+		terminal := workerIsTerminal(worker)
 		if !terminal && !workerIsReusableIdle(worker.Status) {
 			continue
 		}

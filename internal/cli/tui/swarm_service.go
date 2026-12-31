@@ -363,8 +363,9 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 			return nil, errors.New("session closed")
 		}
 		active := c.pending
+		tasks := c.core.Tasks()
 		for _, worker := range c.core.Workers() {
-			if worker.Status != manager.WorkerStopped && worker.Status != manager.WorkerDestroyed {
+			if manager.WorkerCountsTowardLimit(worker) || manager.WorkerHasActiveTask(tasks, worker.ID) {
 				active++
 			}
 		}
@@ -477,16 +478,15 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 		if err := c.checkWorkerBinding(args.WorkerID, args.Instance); err != nil {
 			return nil, err
 		}
-		if args.Mode == "" {
-			args.Mode = "read"
-		}
-		if args.Mode != "read" && args.Mode != "write" {
-			return nil, errors.New("mode must be read or write")
-		}
 		worker, ok := c.core.WorkersByID(args.WorkerID)
 		if !ok {
 			return nil, manager.ErrWorkerNotFound
 		}
+		mode, err := manager.ResolveWorkerTaskMode(worker, args.Mode)
+		if err != nil {
+			return nil, err
+		}
+		args.Mode = mode
 		if name := strings.TrimSpace(args.Name); name != "" && name != worker.Name {
 			renamed, err := c.core.RenameWorkerInstance(ctx, args.WorkerID, args.Instance, name)
 			if err != nil {

@@ -16,27 +16,28 @@ import (
 
 // swarmPanel is a session view, not a second conversation or manager mode.
 type swarmPanel struct {
-	open, opening      bool
-	view               manager.WorkspaceView
-	selected           string
-	lastScan           time.Time
-	issue              string
-	confirmation       *swarmReviewConfirmation
-	reviewing          bool
-	pending            map[string]manager.Event
-	notified           map[string]bool
-	scheduleID         string
-	cancelSchedule     *swarmScheduleTarget
-	tab                string
-	boardPosting       bool
-	boardSubmitting    bool
-	boardDraft         string
-	boardScroll        int
-	boardTargetGeneral bool
-	boardFilter        string
-	boardSelectedSeq   uint64
-	boardExpanded      map[uint64]bool
-	watchdogNotice     string
+	open, opening         bool
+	view                  manager.WorkspaceView
+	selected              string
+	lastScan              time.Time
+	issue                 string
+	confirmation          *swarmReviewConfirmation
+	reviewing             bool
+	pending               map[string]manager.Event
+	notified              map[string]bool
+	scheduleID            string
+	cancelSchedule        *swarmScheduleTarget
+	tab                   string
+	boardPosting          bool
+	boardSubmitting       bool
+	boardDraft            string
+	boardScroll           int
+	boardTargetGeneral    bool
+	boardFilter           string
+	boardSelectedSeq      uint64
+	boardExpanded         map[uint64]bool
+	overviewTasksExpanded bool
+	watchdogNotice        string
 }
 
 type swarmScheduleTarget struct{ workerID, scheduleID string }
@@ -997,16 +998,9 @@ func (m Model) swarmLines(width int) []string {
 		mode = " · monitor only"
 	}
 	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers%s", len(workers), mode)) + m.theme.System.Render(hint)}
-	count := min(3, len(workers))
-	if m.height > 0 && m.height < 12 {
-		count = 0
-	}
-	for _, worker := range workers[:count] {
+	for _, worker := range workers {
 		line := fmt.Sprintf("    %s · %s", manager.Brief(worker.Name, 32), swarmWorkerState(worker))
 		lines = append(lines, m.theme.System.Render(line))
-	}
-	if len(workers) > count && count != 0 {
-		lines = append(lines, m.theme.System.Render(fmt.Sprintf("    +%d more", len(workers)-count)))
 	}
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], max(1, width), "…")
@@ -1588,17 +1582,36 @@ func (m Model) swarmOverviewView(width int) string {
 	appendThreads(livePlan.Threads, "  Threads · live from tasks")
 	if len(view.Tasks) > 0 {
 		lines = append(lines, m.theme.Accent.Render(fmt.Sprintf("  Tasks · %d", len(view.Tasks))))
-		shown := 0
-		for i, task := range view.Tasks {
-			if i >= 12 || (m.height > 0 && len(lines) >= m.height-2) {
+		tasks := view.Tasks
+		maxVisible := 12
+		if m.height > 0 {
+			room := m.height - 2 - len(lines)
+			if room < 1 {
+				room = 1
+			}
+			if maxVisible > room {
+				maxVisible = room
+			}
+		}
+		showToggle := len(tasks) > maxVisible
+		if showToggle {
+			if m.swarm.overviewTasksExpanded {
+				lines = append(lines, m.theme.System.Render("    … collapse earlier task(s) · click to collapse"))
+			} else {
+				hidden := len(tasks) - maxVisible
+				lines = append(lines, m.theme.System.Render(fmt.Sprintf("    … %d more task(s) · click to view", hidden)))
+				tasks = tasks[hidden:]
+			}
+		}
+		for i, task := range tasks {
+			if !m.swarm.overviewTasksExpanded && i >= maxVisible {
+				break
+			}
+			if m.height > 0 && len(lines) >= m.height-2 {
 				break
 			}
 			line := fmt.Sprintf("    %s %s · %s · %s", swarmStatusGlyph(task.Status), manager.Brief(task.ID, 36), manager.Brief(task.Goal, 150), task.Status)
 			lines = append(lines, m.theme.System.Render(line))
-			shown++
-		}
-		if shown < len(view.Tasks) {
-			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    … %d more task(s)", len(view.Tasks)-shown)))
 		}
 	}
 	lines = append(lines, m.theme.System.Render("  Usage · "+delegatedTokenUsage(view.TotalUsage)))
@@ -1618,6 +1631,19 @@ func (m Model) swarmOverviewView(width int) string {
 		lines = lines[:m.height]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) swarmOverviewTaskToggleRow(width int) int {
+	if m.swarmTabID() != "overview" {
+		return -1
+	}
+	for i, line := range strings.Split(m.swarmOverviewView(max(1, width)), "\n") {
+		plain := ansi.Strip(line)
+		if strings.Contains(plain, "more task(s) · click to view") || strings.Contains(plain, "collapse earlier task(s) · click to collapse") {
+			return i
+		}
+	}
+	return -1
 }
 
 func boardPostMentions(post manager.BoardPost, name string) bool {
