@@ -266,7 +266,7 @@ func (e *socketEvents) Next() bool {
 	case "response.completed":
 		e.complete = true
 	case "response.incomplete":
-		e.err = errors.New("responses: incomplete WebSocket response")
+		e.err = socketIncompleteEventError(e.current)
 		return false
 	case "error":
 		var envelope struct {
@@ -278,11 +278,11 @@ func (e *socketEvents) Next() bool {
 		if e.incremental && !e.received && (e.current.Code == "previous_response_not_found" || envelope.Error.Code == "previous_response_not_found") {
 			e.err = errPreviousMissing
 		} else {
-			e.err = errors.New("responses: WebSocket request rejected")
+			e.err = socketErrorEventError(e.current, b)
 		}
 		return false
 	case "response.failed":
-		e.err = errors.New("responses: WebSocket response failed")
+		e.err = socketFailedEventError(e.current)
 		return false
 	}
 	e.received = true
@@ -290,6 +290,46 @@ func (e *socketEvents) Next() bool {
 		e.deadline = time.Now().Add(stallTimeoutFor(e.ctx))
 	}
 	return true
+}
+
+func socketIncompleteEventError(ev responses.ResponseStreamEventUnion) error {
+	if incomplete, ok := ev.AsAny().(responses.ResponseIncompleteEvent); ok {
+		return incompleteResponseError(incomplete.Response)
+	}
+	return errors.New("responses: incomplete WebSocket response")
+}
+
+func socketFailedEventError(ev responses.ResponseStreamEventUnion) error {
+	if failed, ok := ev.AsAny().(responses.ResponseFailedEvent); ok {
+		return failedResponseError(failed.Response)
+	}
+	return errors.New("responses: WebSocket response failed")
+}
+
+func socketErrorEventError(ev responses.ResponseStreamEventUnion, raw []byte) error {
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &envelope)
+	code := strings.TrimSpace(ev.Code)
+	if code == "" {
+		code = strings.TrimSpace(envelope.Error.Code)
+	}
+	message := strings.TrimSpace(ev.Message)
+	if message == "" {
+		message = strings.TrimSpace(envelope.Error.Message)
+	}
+	text := "response error"
+	if code != "" {
+		text += ": " + code
+	}
+	if message != "" {
+		text += ": " + message
+	}
+	return newUpstreamStreamError(code, text)
 }
 
 func minTime(a, b time.Time) time.Time {

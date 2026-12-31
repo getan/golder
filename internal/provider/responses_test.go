@@ -1457,6 +1457,82 @@ func TestResponsesDriverFailedEventCarriesServerError(t *testing.T) {
 	}
 }
 
+// response.incomplete is a valid Responses terminal event, but it must not
+// silently become a normal EndTurn through the partial fallback.
+func TestResponsesDriverIncompleteEventIsSurfaced(t *testing.T) {
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return sseResponse(
+			deltaFrame("partial"),
+			`{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp-inc","model":"gpt-4o","status":"incomplete","output":[],"incomplete_details":{"reason":"max_output_tokens"}}}`,
+		), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	stream, err := d.StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion should not early-error: %v", err)
+	}
+	var errEvent *StreamErrorEvent
+	for ev := range stream.Events() {
+		if se, ok := ev.(StreamErrorEvent); ok {
+			e := se
+			errEvent = &e
+		}
+	}
+	if errEvent == nil {
+		t.Fatal("expected a terminal StreamErrorEvent for response.incomplete")
+	}
+	for _, want := range []string{"response incomplete", "resp-inc", "max_output_tokens"} {
+		if !strings.Contains(errEvent.Message.ErrorMessage, want) {
+			t.Errorf("error message = %q, want to contain %q", errEvent.Message.ErrorMessage, want)
+		}
+	}
+	if isStreamCutErr(errEvent.Err) {
+		t.Errorf("error = %v, want a non-retryable incomplete response", errEvent.Err)
+	}
+}
+
+func TestResponsesDriverCancelledEventIsSurfaced(t *testing.T) {
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return sseResponse(
+			deltaFrame("partial"),
+			`{"type":"response.cancelled","sequence_number":2,"response":{"id":"resp-cancel","status":"cancelled","output":[]}}`,
+		), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	stream, err := d.StreamCompletion(context.Background(), CompletionRequest{
+		Model:   "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{userMsg("hi")}},
+		Config:  StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion should not early-error: %v", err)
+	}
+	var errEvent *StreamErrorEvent
+	for ev := range stream.Events() {
+		if se, ok := ev.(StreamErrorEvent); ok {
+			e := se
+			errEvent = &e
+		}
+	}
+	if errEvent == nil {
+		t.Fatal("expected a terminal StreamErrorEvent for response.cancelled")
+	}
+	for _, want := range []string{"response cancelled", "resp-cancel"} {
+		if !strings.Contains(errEvent.Message.ErrorMessage, want) {
+			t.Errorf("error message = %q, want to contain %q", errEvent.Message.ErrorMessage, want)
+		}
+	}
+	if isStreamCutErr(errEvent.Err) {
+		t.Errorf("error = %v, want a non-retryable cancelled response", errEvent.Err)
+	}
+}
+
 // The reported failure end to end: the first Responses attempt ends with
 // response.failed / server_error before any output, the retry completes, and
 // the caller sees only the recovered answer plus a notice naming the upstream

@@ -139,8 +139,8 @@ func StreamRequest(ctx context.Context, cfg TransportConfig) (*AssistantMessageE
 }
 
 // connect performs the initial connection with retry. It only retries when the
-// server explicitly signals a retryable condition (429/503/529); it never
-// replays a consumed stream, so retrying at connect time is always safe.
+// server signals a retryable condition (429/502/503/529); it never replays a
+// consumed stream, so retrying at connect time is always safe.
 func connect(ctx context.Context, client *http.Client, newReq func(context.Context) (*http.Request, error), maxRetries int, retryBody func(status int, body []byte) bool, encoding string) (*http.Response, error) {
 	var lastErr error
 	// retried guards the body correction below to a single re-issue per stream:
@@ -163,6 +163,7 @@ func connect(ctx context.Context, client *http.Client, newReq func(context.Conte
 			continue
 		}
 		if resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusBadGateway ||
 			resp.StatusCode == http.StatusServiceUnavailable ||
 			resp.StatusCode == statusTooManyRequestsCF {
 			wait := retryAfter(resp.Header)

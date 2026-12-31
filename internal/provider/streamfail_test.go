@@ -54,6 +54,8 @@ func TestIsStreamCutErrClassifiesUpstreamFailuresByCode(t *testing.T) {
 	}{
 		{"server_error", true},
 		{"upstream_error", true},
+		{"gateway_queue_full", true},
+		{"gateway_concurrency_limit", true},
 		{"upstream_http2_stream_error", true},
 		{"upstream_stream_read_error", true},
 		{"rate_limit_exceeded", true},

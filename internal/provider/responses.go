@@ -310,6 +310,9 @@ func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageE
 			return agentcore.AssistantMessage{}, empty(), ctx.Err()
 		}
 		event := sse.Current()
+		if event.Type == "response.cancelled" || event.Type == "response.canceled" {
+			return agentcore.AssistantMessage{}, empty(), cancelledResponseError([]byte(event.RawJSON()), responseID)
+		}
 		if trace != nil {
 			if firstFrame {
 				trace.MarkFirstSSE(time.Now())
@@ -369,6 +372,8 @@ func (d *responsesDriver) runOnce(ctx context.Context, stream *AssistantMessageE
 		case responses.ResponseCompletedEvent:
 			r := variant.Response
 			completed = &r
+		case responses.ResponseIncompleteEvent:
+			return agentcore.AssistantMessage{}, empty(), incompleteResponseError(variant.Response)
 		case responses.ResponseFailedEvent:
 			return agentcore.AssistantMessage{}, empty(), failedResponseError(variant.Response)
 		case responses.ResponseErrorEvent:
@@ -446,6 +451,47 @@ func failedResponseError(r responses.Response) error {
 		text += ": " + r.Error.Message
 	}
 	return newUpstreamStreamError(code, text)
+}
+
+// incompleteResponseError renders a response.incomplete terminal event. The
+// Responses wire allows a response to finish incomplete (for example
+// max_output_tokens or content_filter); that is not a completed answer and
+// must not silently become a normal EndTurn through the partial fallback.
+func incompleteResponseError(r responses.Response) error {
+	reason := strings.TrimSpace(r.IncompleteDetails.Reason)
+	code := reason
+	if code == "" {
+		code = "response_incomplete"
+	}
+	text := "response incomplete"
+	if r.ID != "" {
+		text += " [" + r.ID + "]"
+	}
+	if reason != "" {
+		text += ": " + reason
+	}
+	return newUpstreamStreamError(code, text)
+}
+
+// cancelledResponseError renders a terminal response.cancelled / response.canceled
+// event. It is a server-declared end of the turn, not a silently successful
+// partial completion.
+func cancelledResponseError(raw []byte, fallbackID string) error {
+	var event struct {
+		Response struct {
+			ID string `json:"id"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal(raw, &event)
+	id := strings.TrimSpace(event.Response.ID)
+	if id == "" {
+		id = strings.TrimSpace(fallbackID)
+	}
+	text := "response cancelled"
+	if id != "" {
+		text += " [" + id + "]"
+	}
+	return newUpstreamStreamError("response_cancelled", text)
 }
 
 // responseErrorEventError renders an in-band "error" event, which (unlike a

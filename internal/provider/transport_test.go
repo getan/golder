@@ -336,6 +336,37 @@ func TestTransportRetryOn503(t *testing.T) {
 	}
 }
 
+func TestTransportRetryOn502(t *testing.T) {
+	t.Setenv("GOLDER_STREAM_IDLE_TIMEOUT", "5s")
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"done\":true}\n\n"))
+	}))
+	defer srv.Close()
+
+	stream, err := StreamRequest(context.Background(), TransportConfig{
+		NewRequest: newReqFn(srv.URL),
+		Decoder:    &jsonDecoder{},
+	})
+	if err != nil {
+		t.Fatalf("retry should succeed: %v", err)
+	}
+	final, _ := stream.Result(context.Background())
+	if final.StopReason != agentcore.StopReasonEndTurn {
+		t.Errorf("final stop reason = %q, want end_turn", final.StopReason)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("expected 2 attempts (1 failed + 1 ok), got %d", got)
+	}
+}
+
 // TestTransportRetryExhausted verifies a persistently retryable status returns
 // an early error after exhausting retries.
 func TestTransportRetryExhausted(t *testing.T) {
