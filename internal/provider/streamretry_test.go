@@ -308,6 +308,42 @@ func TestStreamRetryReissuesAnUpstreamServerError(t *testing.T) {
 	}
 }
 
+// sub2api reports a transient provider-side failure as response.failed /
+// upstream_error. It is the same cut as server_error and should be re-issued
+// when nothing has been shown yet.
+func TestStreamRetryReissuesAnUpstreamErrorFromSub2API(t *testing.T) {
+	fastRetryBackoff(t)
+	upstreamErr := newUpstreamStreamError("upstream_error",
+		"response failed [resp_f3754351aeda409ab0403d937620ca5b]: upstream_error: Upstream request failed")
+	inner := &scriptedProvider{scripts: [][]AssistantMessageEvent{
+		{startEvent(), cutEvent(upstreamErr)},
+		{startEvent(), textEvent("recovered"), doneEvent("recovered")},
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events := drainEvents(t, inner, ctx)
+
+	if got := inner.attemptsRun(); got != 2 {
+		t.Errorf("attempts = %d, want 2 (the failed response and one retry)", got)
+	}
+	if got := countEvents[StreamErrorEvent](events); got != 0 {
+		t.Errorf("error events = %d (%q), want none: the retry answered", got, errorMessage(events))
+	}
+	if got := lastText(events); got != "recovered" {
+		t.Errorf("final text = %q, want the retry's answer", got)
+	}
+	notices := noticeEvents(events)
+	if len(notices) != 1 {
+		t.Fatalf("notices = %d (%+v), want exactly 1 before the retry", len(notices), notices)
+	}
+	if notices[0].Reason != StreamCutUpstream {
+		t.Errorf("notice reason = %q, want %q", notices[0].Reason, StreamCutUpstream)
+	}
+	if !strings.Contains(notices[0].Detail, "upstream_error") || !strings.Contains(notices[0].Detail, "Upstream request failed") {
+		t.Errorf("notice detail = %q, want the sub2api code and message", notices[0].Detail)
+	}
+}
+
 // A provider-declared rejection is not transient: an invalid prompt or a
 // rejected image must be surfaced unchanged, without a second request.
 func TestStreamRetryLeavesAnUpstreamRejectionAlone(t *testing.T) {

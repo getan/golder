@@ -127,7 +127,8 @@ func retryableUpstreamCode(code string) bool {
 		"rate_limit_exceeded", "rate_limit_error",
 		"service_unavailable", "temporarily_unavailable", "unavailable",
 		"timeout", "vector_store_timeout",
-		"upstream_http2_stream_error", "upstream_stream_read_error":
+		"upstream_http2_stream_error", "upstream_stream_read_error",
+		"upstream_error":
 		return true
 	}
 	return false
