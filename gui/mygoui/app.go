@@ -352,6 +352,15 @@ func (a *App) Run() error {
 			}
 		})))
 	}
+	mygo.App.OnActivate(func(bool) {
+		if a.win == nil {
+			return
+		}
+		if runtime.GOOS == "darwin" {
+			mygo.App.Show()
+		}
+		revealMainWindow(a.win)
+	})
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Golder",
@@ -421,6 +430,29 @@ func (a *App) Run() error {
 		a.startGUIUpdateMonitor()
 	})
 	return mygo.App.Run()
+}
+
+type mainWindowDisplay interface {
+	IsMinimized() bool
+	Restore()
+	IsVisible() bool
+	Show()
+	Focus()
+}
+
+// revealMainWindow brings the existing main window back after a Dock/taskbar
+// activation without a visible window (minimized, hidden, or behind others).
+func revealMainWindow(win mainWindowDisplay) {
+	if win == nil {
+		return
+	}
+	if win.IsMinimized() {
+		win.Restore()
+	}
+	if !win.IsVisible() {
+		win.Show()
+	}
+	win.Focus()
 }
 
 // pump delivers events from all live session controllers onto the main thread.
