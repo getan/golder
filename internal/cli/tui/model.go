@@ -1505,6 +1505,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.statusBar.pin = m.pinnedAfterClick(msg.X)
 				return m, nil
 			}
+			if msg.Mod&tea.ModShift == 0 && m.swarmMainWorkersToggleRow(m.width) == msg.Y {
+				m.swarm.mainWorkersExpanded = !m.swarm.mainWorkersExpanded
+				m.pendingCardClick, m.pendingGroupClick = nil, nil
+				m.relayout()
+				return m, nil
+			}
 			m.pendingCardClick = nil
 			if m.onScrollbar(msg.X, msg.Y) {
 				m.draggingScrollbar = true

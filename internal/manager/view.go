@@ -186,7 +186,7 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 // of the worker list. Their tasks still participate in attention separately.
 func workerViewRank(status WorkerStatus) int {
 	switch status {
-	case WorkerStopped, WorkerFailed, WorkerDestroyed:
+	case WorkerStopped, WorkerUnknown, WorkerFailed, WorkerDestroyed:
 		return 1
 	default:
 		return 0

@@ -32,6 +32,71 @@ func TestSwarmMainStripShowsAllWorkers(t *testing.T) {
 	}
 }
 
+func TestSwarmMainStripCollapsesInactiveWorkersAndClickExpand(t *testing.T) {
+	m := NewModel(Options{})
+	m.width, m.height = 120, 40
+	m.session = &runSession{swarm: &swarmController{}, swarmMode: true}
+	workers := []manager.WorkerView{
+		{ID: "stopped-1", Name: "stopped-1", Status: manager.WorkerStopped},
+		{ID: "active-z", Name: "active-live", Status: manager.WorkerReady},
+		{ID: "active-a", Name: "active-idle", Status: manager.WorkerIdle},
+		{ID: "unknown-1", Name: "unknown-1", Status: manager.WorkerUnknown, WorkerReason: manager.WorkerReasonPaneMissing},
+		{ID: "stopped-2", Name: "stopped-2", Status: manager.WorkerStopped},
+		{ID: "unknown-2", Name: "unknown-2", Status: manager.WorkerUnknown},
+		{ID: "stopped-3", Name: "stopped-3", Status: manager.WorkerStopped},
+	}
+	m.swarm = swarmPanel{view: manager.WorkspaceView{Workers: workers}}
+	m.relayout()
+
+	got := ansi.Strip(strings.Join(m.swarmLines(120), "\n"))
+	if strings.Index(got, "active-live") > strings.Index(got, "active-idle") ||
+		strings.Index(got, "active-idle") > strings.Index(got, "stopped-1") ||
+		strings.Index(got, "stopped-1") > strings.Index(got, "unknown-1") ||
+		strings.Index(got, "unknown-1") > strings.Index(got, "stopped-2") {
+		t.Fatalf("active/inactive worker order = %q\n%s", got, got)
+	}
+	for _, want := range []string{"active-live", "active-idle", "stopped-1", "unknown-1", "stopped-2", "2 more worker(s) · click to view"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("collapsed main strip missing %q:\n%s", want, got)
+		}
+	}
+	for _, hidden := range []string{"unknown-2", "stopped-3"} {
+		if strings.Contains(got, hidden) {
+			t.Fatalf("collapsed main strip showed %q:\n%s", hidden, got)
+		}
+	}
+
+	row := m.swarmMainWorkersToggleRow(120)
+	if row < 0 {
+		t.Fatal("main worker toggle row not found")
+	}
+	next, _ := m.Update(tea.MouseClickMsg{X: 3, Y: row, Button: tea.MouseLeft})
+	expanded, ok := next.(Model)
+	if !ok || !expanded.swarm.mainWorkersExpanded {
+		t.Fatalf("click did not expand inactive workers: %+v", next)
+	}
+	expandedGot := ansi.Strip(strings.Join(expanded.swarmLines(120), "\n"))
+	for _, want := range []string{"unknown-2", "stopped-3", "collapse inactive worker(s) · click to collapse"} {
+		if !strings.Contains(expandedGot, want) {
+			t.Fatalf("expanded main strip missing %q:\n%s", want, expandedGot)
+		}
+	}
+
+	row = expanded.swarmMainWorkersToggleRow(120)
+	if row < 0 {
+		t.Fatal("main worker collapse row not found")
+	}
+	next, _ = expanded.Update(tea.MouseClickMsg{X: 3, Y: row, Button: tea.MouseLeft})
+	collapsed, ok := next.(Model)
+	if !ok || collapsed.swarm.mainWorkersExpanded {
+		t.Fatalf("click did not collapse inactive workers")
+	}
+	collapsedGot := ansi.Strip(strings.Join(collapsed.swarmLines(120), "\n"))
+	if strings.Contains(collapsedGot, "unknown-2") || strings.Contains(collapsedGot, "stopped-3") {
+		t.Fatalf("collapsed main strip still shows hidden workers:\n%s", collapsedGot)
+	}
+}
+
 func TestSwarmOverviewTasksPrioritizeRecentAndClickExpand(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	tasks := make([]manager.Task, 15)

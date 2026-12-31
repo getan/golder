@@ -38,3 +38,20 @@ func TestProjectViewSortsStoppedAndFailedWorkersLast(t *testing.T) {
 		t.Fatalf("terminal statuses changed: %+v", view.Workers)
 	}
 }
+
+func TestProjectViewSortsUnknownWorkersLast(t *testing.T) {
+	now := time.Now()
+	view := ProjectView([]Worker{
+		{ID: "unknown", Workspace: "a", Status: WorkerUnknown, LastSeenAt: now},
+		{ID: "active", Workspace: "z", Status: WorkerBusy, LastSeenAt: now},
+		{ID: "idle", Workspace: "b", Status: WorkerIdle, LastSeenAt: now},
+	}, nil, now)
+	if got := view.Workers[len(view.Workers)-1]; got.ID != "unknown" || got.Status != WorkerUnknown {
+		t.Fatalf("unknown worker was not sorted last: %+v", view.Workers)
+	}
+	for _, row := range view.Workers[:len(view.Workers)-1] {
+		if row.ID == "unknown" {
+			t.Fatalf("unknown worker appeared before active workers: %+v", view.Workers)
+		}
+	}
+}

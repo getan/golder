@@ -37,6 +37,7 @@ type swarmPanel struct {
 	boardSelectedSeq      uint64
 	boardExpanded         map[uint64]bool
 	overviewTasksExpanded bool
+	mainWorkersExpanded   bool
 	watchdogNotice        string
 }
 
@@ -969,9 +970,16 @@ func (m Model) finishSwarmReview(msg swarmReviewedMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+const swarmInactiveWorkerPreview = 3
+
 func (m Model) swarmLines(width int) []string {
+	lines, _ := m.swarmLinesWithMoreRow(width)
+	return lines
+}
+
+func (m Model) swarmLinesWithMoreRow(width int) ([]string, int) {
 	if m.session == nil || m.session.swarm == nil || m.swarm.confirmation != nil {
-		return nil
+		return nil, -1
 	}
 	workers := m.swarm.view.Workers
 	pending := 0
@@ -998,14 +1006,68 @@ func (m Model) swarmLines(width int) []string {
 		mode = " · monitor only"
 	}
 	lines := []string{m.theme.ManagerWorker.Render(fmt.Sprintf("  ◈ Swarm · %d workers%s", len(workers), mode)) + m.theme.System.Render(hint)}
+	active := make([]manager.WorkerView, 0, len(workers))
+	inactive := make([]manager.WorkerView, 0, len(workers))
 	for _, worker := range workers {
+		if swarmWorkerInactive(worker) {
+			inactive = append(inactive, worker)
+			continue
+		}
+		active = append(active, worker)
+	}
+	for _, worker := range active {
 		line := fmt.Sprintf("    %s · %s", manager.Brief(worker.Name, 32), swarmWorkerState(worker))
 		lines = append(lines, m.theme.System.Render(line))
+	}
+	shownInactive := inactive
+	if !m.swarm.mainWorkersExpanded && len(shownInactive) > swarmInactiveWorkerPreview {
+		shownInactive = shownInactive[:swarmInactiveWorkerPreview]
+	}
+	for _, worker := range shownInactive {
+		line := fmt.Sprintf("    %s · %s", manager.Brief(worker.Name, 32), swarmWorkerState(worker))
+		lines = append(lines, m.theme.System.Render(line))
+	}
+	moreRow := -1
+	if len(inactive) > swarmInactiveWorkerPreview {
+		moreRow = len(lines)
+		if m.swarm.mainWorkersExpanded {
+			lines = append(lines, m.theme.System.Render("    … collapse inactive worker(s) · click to collapse"))
+		} else {
+			lines = append(lines, m.theme.System.Render(fmt.Sprintf("    … %d more worker(s) · click to view", len(inactive)-swarmInactiveWorkerPreview)))
+		}
 	}
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], max(1, width), "…")
 	}
-	return lines
+	return lines, moreRow
+}
+
+func swarmWorkerInactive(worker manager.WorkerView) bool {
+	switch worker.Status {
+	case manager.WorkerStopped, manager.WorkerUnknown, manager.WorkerFailed, manager.WorkerDestroyed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m Model) swarmMainWorkersToggleRow(width int) int {
+	if width <= 0 {
+		width = 80
+	}
+	_, row := m.swarmLinesWithMoreRow(width)
+	if row < 0 {
+		return -1
+	}
+	height := m.height
+	if height <= 0 {
+		height = 24
+	}
+	before := transcriptHeight(height)
+	if m.width > 0 && m.height > 0 {
+		before = m.transcript.viewportHeight()
+	}
+	return before + row
 }
 
 // Both the main strip and the tree use this projection. An old progress step
