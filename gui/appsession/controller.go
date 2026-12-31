@@ -22,6 +22,7 @@ import (
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/hooks"
 	"github.com/getan/golder/internal/judge"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/memory"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
@@ -97,6 +98,8 @@ type Options struct {
 	// ProjectFactory is required to create or resume a session in a folder other
 	// than the launch directory. CLI/TUI embedders may leave it nil.
 	ProjectFactory ProjectEnvironmentFactory
+	// NewSwarmBackend optionally overrides the session-scoped worker backend.
+	NewSwarmBackend func(string) manager.Backend
 	// GUI omits commands specific to the separate tuios frontend.
 	GUI bool
 
@@ -157,6 +160,8 @@ type Controller struct {
 	computerTool    *agenttool.ComputerTool
 	computerRequest *agenttool.ComputerRequestTool
 	guiTerminalTool agentcore.AgentTool
+	swarm           *guiSwarm
+	swarmEnabled    bool
 
 	pending      []*pendingApproval
 	nextApproval int
@@ -526,6 +531,7 @@ func (c *Controller) Close() error {
 		}
 	}
 	c.runWG.Wait()
+	swarmErr := c.closeSwarm()
 	_ = c.persist()
 	if computer != nil {
 		_ = computer.Session.Close()
@@ -540,7 +546,7 @@ func (c *Controller) Close() error {
 	if c.memory != nil {
 		_ = c.memory.Close()
 	}
-	return nil
+	return swarmErr
 }
 
 // Snapshot returns the complete current state.

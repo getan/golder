@@ -25,6 +25,9 @@ func (a *App) composer(c *ui.Context) {
 		if !a.browserPanelOpen {
 			a.browserContinuationView(c, "")
 		}
+		if a.swarmPanelOpen {
+			a.swarmPanel(c)
+		}
 		if len(a.status.QueuedMessages) > 0 {
 			ui.Column(c).Padding(6, 12).Gap(3).Radius(10).Background(t.Surface).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -172,6 +175,9 @@ func (a *App) composer(c *ui.Context) {
 				}
 				if compactIconButton(c, "approval-mode", approvalHandIcon, "Approval mode", "Approval mode · "+a.status.Permission).Clicked() {
 					a.permOpen = true
+				}
+				if a.swarmButton(c).Clicked() {
+					a.toggleSwarm()
 				}
 				ui.Spacer(c)
 				modelLabel := provider.DisplayProviderName(a.status.Provider) + " · " + a.status.Model + " · " + thinkingLabel(a.status.Thinking)

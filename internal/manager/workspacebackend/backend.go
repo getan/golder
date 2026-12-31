@@ -54,6 +54,9 @@ var _ manager.Backend = (*WorkspaceBackend)(nil)
 type WorkspaceBackend struct {
 	Version    string
 	Executable string
+	// Standalone is for graphical frontends which are not themselves the pane
+	// identified by multiplexer variables inherited from their launcher.
+	Standalone bool
 
 	mu        sync.Mutex
 	processes map[string]*exec.Cmd
@@ -66,6 +69,19 @@ type WorkspaceBackend struct {
 
 func NewWorkspaceBackend(version string) *WorkspaceBackend {
 	return &WorkspaceBackend{Version: version, processes: make(map[string]*exec.Cmd), peers: make(map[string]*workerproto.Peer), launches: make(map[string]*manager.WorkerLaunch)}
+}
+
+func (b *WorkspaceBackend) workspaceGetenv(key string) string {
+	if b.Standalone && isInheritedPaneEnv(key) {
+		return ""
+	}
+	return os.Getenv(key)
+}
+
+func isInheritedPaneEnv(key string) bool {
+	return strings.HasPrefix(key, "TUIOS_") || strings.HasPrefix(key, "HERDR_") ||
+		key == hostcompat.EnvWorkspace || key == hostcompat.EnvHostReport ||
+		key == "TMUX" || key == "STY" || key == "ZELLIJ" || key == "ZELLIJ_SESSION_NAME"
 }
 
 // SetSwarmOwner binds newly created workers to the owning TUI process. The
@@ -185,7 +201,7 @@ func (b *WorkspaceBackend) WorkerPaneAvailable(ctx context.Context, worker Worke
 // DefaultWorkerWorkspace names the current Golder session when launched in a
 // pane. This is only a routing hint until the daemon verifies it at creation.
 func (b *WorkspaceBackend) DefaultWorkerWorkspace(name string) string {
-	if hostcompat.Resolve(os.Getenv).Multiplexer == hostcompat.MuxGolder {
+	if hostcompat.Resolve(b.workspaceGetenv).Multiplexer == hostcompat.MuxGolder {
 		if session := tuiosctl.FromEnv().Session; session != "" {
 			return session
 		}
@@ -206,7 +222,7 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 	if workspace == "" {
 		workspace = b.DefaultWorkerWorkspace(req.Name)
 	}
-	statusOpts, err := workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{})
+	statusOpts, err := workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{Getenv: b.workspaceGetenv})
 	if err != nil {
 		return Worker{}, err
 	}
@@ -237,7 +253,7 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		if statusOpts.Host != hostcompat.MuxNone {
 			return Worker{}, errors.New("manager: no running target workspace; start it from a plain terminal instead of nesting a daemon")
 		}
-		opts, err = workspacecmd.Prepare([]string{"new", "--session", workspace, "--headless", "-C", req.Project}, workspacecmd.Deps{})
+		opts, err = workspacecmd.Prepare([]string{"new", "--session", workspace, "--headless", "-C", req.Project}, workspacecmd.Deps{Getenv: b.workspaceGetenv})
 		if err != nil {
 			return Worker{}, err
 		}
@@ -282,7 +298,7 @@ func (b *WorkspaceBackend) CreateWorker(ctx context.Context, req CreateWorkerReq
 		if err := b.startWorkspaceProcess(ctx, opts, agentArgs); err != nil {
 			return Worker{}, err
 		}
-		statusOpts, err = workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{})
+		statusOpts, err = workspacecmd.Prepare([]string{"status", "--session", workspace}, workspacecmd.Deps{Getenv: b.workspaceGetenv})
 		if err != nil {
 			return Worker{}, err
 		}
@@ -1092,6 +1108,14 @@ func (b *WorkspaceBackend) startWorkspaceProcess(ctx context.Context, opts works
 		args = append(args, agentArgs...)
 	}
 	cmd := exec.Command(b.executable(), args...)
+	if b.Standalone {
+		for _, entry := range os.Environ() {
+			key, _, _ := strings.Cut(entry, "=")
+			if !isInheritedPaneEnv(key) {
+				cmd.Env = append(cmd.Env, entry)
+			}
+		}
+	}
 	b.mu.Lock()
 	owner := b.owner
 	b.mu.Unlock()

@@ -49,6 +49,9 @@ type swarmController struct {
 	schedules  *workerSchedules
 	watchdog   manager.WatchdogState
 	boardLimit int
+	// standalone is set only by non-TUI frontends whose window is not the
+	// inherited terminal pane, even if they inherited multiplexer variables.
+	standalone bool
 }
 
 func newSwarmController(sessionID, project string, backend manager.Backend) (*swarmController, error) {
@@ -417,7 +420,7 @@ func (c *swarmController) CallSwarm(ctx context.Context, raw json.RawMessage) (v
 			template = "coding"
 		}
 		createReq := manager.CreateWorkerRequest{Name: args.Name, Project: c.project, Template: template, Launch: &launch, WorkspaceMode: workspaceMode}
-		if hostcompat.Resolve(os.Getenv).Multiplexer != hostcompat.MuxGolder {
+		if c.standalone || hostcompat.Resolve(os.Getenv).Multiplexer != hostcompat.MuxGolder {
 			digest := sha256.Sum256([]byte(c.sessionID + "\x00" + args.Name))
 			createReq.Workspace = fmt.Sprintf("sw-%x", digest[:10])
 			createReq.RequireNewWorkspace = true

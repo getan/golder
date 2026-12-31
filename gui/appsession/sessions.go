@@ -164,6 +164,9 @@ func (c *Controller) Resume(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := c.closeSwarm(); err != nil {
+		return fmt.Errorf("close current session swarm: %w", err)
+	}
 	c.StopComputer()
 	if strings.TrimSpace(h.Cwd) != "" {
 		target, targetErr := canonicalProjectPath(h.Cwd)
@@ -218,6 +221,9 @@ func (c *Controller) NewSessionInProject(ctx context.Context, path string) error
 	c.StopComputer()
 	if err := c.persist(); err != nil {
 		return fmt.Errorf("save current session: %w", err)
+	}
+	if err := c.closeSwarm(); err != nil {
+		return fmt.Errorf("close current session swarm: %w", err)
 	}
 	c.mu.Lock()
 	currentProject := c.cwd

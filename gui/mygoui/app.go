@@ -23,6 +23,7 @@ import (
 	"github.com/getan/golder/internal/computeruse"
 	"github.com/getan/golder/internal/extensions"
 	"github.com/getan/golder/internal/hostdeps"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/remotecontrol"
 )
 
@@ -76,6 +77,12 @@ type App struct {
 	snapshotSeq         uint64
 
 	status            appsession.Status
+	swarmView         manager.WorkspaceView
+	swarmPanelOpen    bool
+	swarmBusy         bool
+	swarmWakeBusy     bool
+	swarmPollCancel   context.CancelFunc
+	swarmPollSeq      uint64
 	project           string
 	selectedProject   string
 	projects          []appsession.ProjectFolder
@@ -486,6 +493,7 @@ func (a *App) applySnapshot(snap appsession.Snapshot) {
 		a.approvalOpen = map[string]bool{}
 		a.exploreCache = map[string]explorePresentationCache{}
 		a.transcriptStart, a.transcriptHistoryPinned = 0, false
+		a.resetSwarmPanel()
 	}
 	var tail appsession.Item
 	if previousSession != "" && previousSession == snap.SessionID {
@@ -497,6 +505,10 @@ func (a *App) applySnapshot(snap appsession.Snapshot) {
 		a.rememberGitView(previousSession)
 	}
 	a.status = snap.Status
+	if previousSession != snap.SessionID && a.status.SwarmEnabled {
+		a.swarmPanelOpen = true
+		a.startSwarmPolling()
+	}
 	a.project = snap.Project
 	a.snapshotSeq = snap.Seq
 	if previousSession != "" && previousSession != snap.SessionID {
@@ -582,6 +594,7 @@ func (a *App) applyEvent(ev appsession.Event) {
 				a.stopComputer()
 				a.resetBrowserSession()
 				a.resetTerminalDialogs()
+				a.resetSwarmPanel()
 			}
 			a.status = *ev.Status
 			if a.browserSession == nil {

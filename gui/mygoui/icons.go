@@ -9,6 +9,16 @@ const approvalHandSVG = `
 
 var approvalHandIcon = ui.MustParseSVG([]byte(approvalHandSVG))
 
+// A monochrome bee keeps the Swarm affordance consistent with composer icons.
+const swarmBeeSVG = `
+<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+  <path d="M9 9C5 8 4 5 6 4c2-1 4 1 5 4m4 1c4-1 5-4 3-5-2-1-4 1-5 4M8 17l-2 2m10-2 2 2M12 20v2M9 4 8 2m7 2 1-2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="12" cy="13.5" rx="5" ry="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+  <path d="M7.5 11h9M7.5 15h9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+</svg>`
+
+var swarmBeeIcon = ui.MustParseSVG([]byte(swarmBeeSVG))
+
 var browserMonochromeIcon = ui.MustParseSVG([]byte(`
 <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
   <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>

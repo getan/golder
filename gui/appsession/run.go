@@ -18,11 +18,13 @@ import (
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/browsercontinuation"
 	"github.com/getan/golder/internal/cli/run"
+	"github.com/getan/golder/internal/cli/tui"
 	cliui "github.com/getan/golder/internal/cli/ui"
 	"github.com/getan/golder/internal/compaction"
 	"github.com/getan/golder/internal/compactionlog"
 	"github.com/getan/golder/internal/computeruse"
 	"github.com/getan/golder/internal/judge"
+	"github.com/getan/golder/internal/manager"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/runsummary"
@@ -233,6 +235,7 @@ func (c *Controller) submitPrepared(ctx context.Context, prompt queuedPrompt, ex
 		cancel()
 		return errors.New("input belongs to a different or closed session")
 	}
+	runCtx = manager.WithCoordinatorRun(runCtx, manager.CoordinatorRunToken(c.header.ID))
 	agentCtx.Messages = append(agentCtx.Messages, agentcore.UserMessage{
 		RoleField: agentcore.RoleUser,
 		Content:   prompt.content,
@@ -364,6 +367,10 @@ func (c *Controller) buildConfig() runtime.RunConfig {
 	prompt := c.prompt
 	creds := c.creds
 	gui, guiTerminal := c.opt.GUI, c.guiTerminalTool
+	swarm, swarmEnabled := c.swarm, c.swarmEnabled
+	if swarm != nil && swarm.session == c.header.ID {
+		swarm.service.UpdateLaunch(c.swarmLaunchLocked(), c.creds)
+	}
 	model, providerName := live.Model, live.ProviderName
 	thinking, prov := live.ThinkingLevel, live.Provider
 	window := live.ContextWindow
@@ -405,6 +412,9 @@ func (c *Controller) buildConfig() runtime.RunConfig {
 		ExtraRoots: run.ReadableExtraRoots(),
 	})
 	gates.Install(&cfg, dispatcher, deps)
+	if swarmEnabled && swarm != nil {
+		tui.InstallFrontendSwarmRouting(&cfg)
+	}
 	if schedule != nil {
 		cfg.GetFollowUpMessages = schedule.FollowUpMessages
 	}
@@ -802,6 +812,7 @@ func (c *Controller) finishRun(ctx context.Context, final *agentcore.AssistantMe
 	if !c.closed && !c.steerHandoff && !handoff {
 		if next, ok := c.popSteerLocked(); ok {
 			nextCtx, cancel := context.WithCancel(context.Background())
+			nextCtx = manager.WithCoordinatorRun(nextCtx, manager.CoordinatorRunToken(c.header.ID))
 			nextID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 			c.running = true
 			c.cancel, c.runID = cancel, nextID

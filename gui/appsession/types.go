@@ -158,6 +158,7 @@ type Status struct {
 	ContextLimit int
 	ReadOnly     bool
 	Writer       SessionWriterView
+	SwarmEnabled bool
 	// QueuedMessages are operator inputs waiting for the running turn to accept
 	// them. They are session-local and leave this list when actually delivered.
 	QueuedMessages []string
