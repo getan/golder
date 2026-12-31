@@ -42,9 +42,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "swarm-worker" {
 		os.Exit(managerworker.Run(context.Background(), os.Args[2:], os.Stderr))
 	}
-	if len(os.Args) > 1 && os.Args[1] == "workspace" {
-		os.Exit(runSwarmWorkspace(os.Args[2:]))
-	}
 	if len(os.Args) > 1 && os.Args[1] == browserpool.HelperFlag {
 		if err := browserpool.RunHelper(context.Background(), os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -13,7 +13,7 @@ import (
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/cli/tui"
 	"github.com/getan/golder/internal/manager"
-	"github.com/getan/golder/internal/manager/workspacebackend"
+	"github.com/getan/golder/internal/manager/localbackend"
 	"github.com/getan/golder/internal/provider"
 	"github.com/getan/golder/internal/seatbelt"
 	"github.com/getan/golder/internal/swarmrouting"
@@ -73,10 +73,7 @@ func (c *Controller) SetSwarmEnabled(enabled bool) error {
 		if c.opt.NewSwarmBackend != nil {
 			backend = c.opt.NewSwarmBackend(c.opt.Version)
 		} else {
-			backend = workspacebackend.NewWorkspaceBackend(c.opt.Version)
-		}
-		if workspace, ok := backend.(*workspacebackend.WorkspaceBackend); ok {
-			workspace.Standalone = true
+			backend = localbackend.New(c.opt.Version)
 		}
 		service, err := tui.NewFrontendSwarm(c.header.ID, c.cwd, backend, c.swarmLaunchLocked(), c.creds, c.perms)
 		if err != nil {

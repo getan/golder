@@ -12,7 +12,7 @@ import (
 	"github.com/getan/golder/internal/agentcore"
 	"github.com/getan/golder/internal/agenttool"
 	"github.com/getan/golder/internal/manager"
-	"github.com/getan/golder/internal/manager/workspacebackend"
+	"github.com/getan/golder/internal/manager/localbackend"
 	"github.com/getan/golder/internal/permissions"
 	"github.com/getan/golder/internal/session"
 )
@@ -45,7 +45,7 @@ func TestGUISwarmRealWorkerBootstrap(t *testing.T) {
 	c := New(Options{GUI: true, Model: "gpt-4.1", ProviderName: "openai", Cwd: t.TempDir(), Store: store,
 		Tools: []agentcore.AgentTool{tool}, Permissions: permissions.New(permissions.Auto),
 		NewSwarmBackend: func(version string) manager.Backend {
-			b := workspacebackend.NewWorkspaceBackend(version)
+			b := localbackend.New(version)
 			b.Executable = wrapper
 			return b
 		}})
