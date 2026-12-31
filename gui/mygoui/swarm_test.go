@@ -38,19 +38,44 @@ func TestSwarmBeeIsNextToHandInsideComposer(t *testing.T) {
 	}
 }
 
-func TestSwarmPanelShowsEmbeddedActivity(t *testing.T) {
+func TestSwarmPanelShowsGoalAndHorizontalWorkers(t *testing.T) {
 	a := testApp()
 	a.swarmView = manager.WorkspaceView{
 		PlanStatus: manager.PlanStatus{CurrentGoal: "inspect renderer"},
-		Workers: []manager.WorkerView{{Name: "bee-worker", Status: manager.WorkerBusy,
-			Step: "reading source", OutputTail: "completed read"}},
-		Board: []manager.BoardPost{{Seq: 1, Author: "bee-worker", Text: "found issue"}},
+		Workers: []manager.WorkerView{
+			{ID: "w1", Name: "worker-alpha", Status: manager.WorkerIdle, TaskStatus: manager.TaskDone,
+				Step: "Streaming", OutputTail: "package main\n\nfunc main() {}"},
+			{ID: "w2", Name: "worker-beta", Status: manager.WorkerBusy, TaskStatus: manager.TaskRunning,
+				Step: "Running bash", OutputTail: "echo hello"},
+		},
+		Board: []manager.BoardPost{{Seq: 1, Author: "worker-alpha", Text: "board should be gone"}},
 	}
-	tt := ui.NewTester(a.swarmPanel, 500, 350)
+	tt := ui.NewTester(a.swarmPanel, 900, 360)
 	text := strings.Join(tt.Texts(), " ")
-	for _, want := range []string{"inspect renderer", "bee-worker", "reading source", "completed read", "Board", "found issue"} {
+	for _, want := range []string{"Goal", "inspect renderer", "worker-alpha", "worker-beta", "done", "Running bash"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("embedded swarm panel missing %q: %s", want, text)
 		}
+	}
+	for _, unwanted := range []string{"Streaming", "board should be gone", "Board"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("simplified swarm panel still shows %q: %s", unwanted, text)
+		}
+	}
+	alpha, alphaOK := tt.Find("worker-alpha")
+	beta, betaOK := tt.Find("worker-beta")
+	if !alphaOK || !betaOK || alpha.Y != beta.Y || beta.X < alpha.X+alpha.W {
+		t.Fatalf("workers are not laid out horizontally: alpha=%+v (%v) beta=%+v (%v)", alpha, alphaOK, beta, betaOK)
+	}
+}
+
+func TestSwarmPanelHighlightsWorkerOutput(t *testing.T) {
+	snippet := swarmWorkerSnippet("package main\n\nfunc main() {}\n")
+	if !strings.Contains(snippet, "func main()") {
+		t.Fatalf("snippet = %q", snippet)
+	}
+	spans := swarmHighlightSnippet(snippet, true)
+	if len(spans) < 2 {
+		t.Fatalf("expected syntax-highlighted spans, got %+v", spans)
 	}
 }

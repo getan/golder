@@ -141,19 +141,22 @@ func ProjectView(workers []Worker, tasks []Task, now time.Time) WorkspaceView {
 		if task, ok := byWorker[row.ID]; ok {
 			row.TaskID, row.Goal, row.TaskStatus = task.ID, Brief(task.Goal, 4096), task.Status
 			row.Attempt = task.Attempt
-			row.Step, row.LastTool, row.Tests = Brief(task.Progress.Step, 80), Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
+			row.LastTool, row.Tests = Brief(task.Progress.LastTool, 48), Brief(task.Progress.Tests, 80)
 			row.OutputTail = BriefMultiline(task.Progress.OutputTail, 2000)
 			row.Files, row.Tokens = len(task.Progress.FilesChanged), task.Progress.Tokens
 			row.Usage = task.Progress.Usage
 			row.LastProgressAt = task.Progress.LastProgressAt
-			row.ActiveTool = Brief(firstNonEmpty(task.Progress.ActiveTool, primaryActiveToolName(task.Progress)), 48)
-			row.ActiveToolID = Brief(task.Progress.ActiveToolID, 48)
-			row.ToolStartedAt = task.Progress.ToolStartedAt
-			if name, elapsed := TaskActiveToolElapsed(task, now); name != "" {
-				if row.ActiveTool == "" {
-					row.ActiveTool = Brief(name, 48)
+			if task.Status == TaskDispatching || task.Status == TaskRunning {
+				row.Step = Brief(task.Progress.Step, 80)
+				row.ActiveTool = Brief(firstNonEmpty(task.Progress.ActiveTool, primaryActiveToolName(task.Progress)), 48)
+				row.ActiveToolID = Brief(task.Progress.ActiveToolID, 48)
+				row.ToolStartedAt = task.Progress.ToolStartedAt
+				if name, elapsed := TaskActiveToolElapsed(task, now); name != "" {
+					if row.ActiveTool == "" {
+						row.ActiveTool = Brief(name, 48)
+					}
+					row.ToolElapsed = elapsed
 				}
-				row.ToolElapsed = elapsed
 			}
 			if stalled, elapsed, reason := TaskStallInfo(task, now); stalled {
 				row.Stalled, row.StallFor, row.StallReason = true, elapsed, Brief(reason, 200)

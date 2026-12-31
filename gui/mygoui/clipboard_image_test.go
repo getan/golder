@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/getan/golder/internal/manager"
 )
 
 func clipboardTestPNG(t *testing.T) []byte {
@@ -69,6 +70,35 @@ func TestComposerTextPasteRemainsNormal(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyZ)
 	if a.draft != "before " {
 		t.Fatalf("text paste is not undoable: %q", a.draft)
+	}
+}
+
+func TestComposerTextPasteSurvivesSwarmPanelOpening(t *testing.T) {
+	a := testApp()
+	a.clipboardImage = func() []byte { return nil }
+	tt := ui.NewTester(a.composer, 900, 420)
+	if err := tt.Click("Message input"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("before ")
+	a.status.SwarmEnabled = true
+	a.swarmPanelOpen = true
+	a.swarmView = manager.WorkspaceView{PlanStatus: manager.PlanStatus{CurrentGoal: "inspect renderer"}}
+	tt.Frame()
+	if !tt.Focused("Message input") {
+		t.Fatal("opening the Swarm panel dropped composer focus")
+	}
+	tt.SetClipboard("pasted text")
+	tt.Key(ui.Cmd, ui.KeyV)
+	if a.draft != "before pasted text" || len(a.attachments) != 0 {
+		t.Fatalf("paste after opening Swarm panel: draft=%q attachments=%+v", a.draft, a.attachments)
+	}
+	if err := tt.Click("Hide Swarm panel"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.swarmPanelOpen || !tt.Focused("Message input") {
+		t.Fatalf("hiding the Swarm panel lost focus: open=%v focused=%v", a.swarmPanelOpen, tt.Focused("Message input"))
 	}
 }
 

@@ -74,6 +74,7 @@ type App struct {
 	historyCaretPending bool
 	queueEditID         string
 	queueEditText       string
+	focusComposer       bool
 	snapshotSeq         uint64
 
 	status            appsession.Status

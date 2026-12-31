@@ -294,6 +294,7 @@ func (m *Manager) BlockTask(ctx context.Context, taskID string, attempt int, ins
 		return Task{}, fmt.Errorf("manager: cannot block a %s task", task.Status)
 	}
 	task.Status, task.BlockedReason = TaskBlocked, Brief(reason, 160)
+	settleTaskProgress(&task, settledTaskStep(task.Status))
 	return m.appendWorkerTaskLocked(ctx, EventTaskBlocked, task)
 }
 
@@ -309,6 +310,7 @@ func (m *Manager) FailTask(ctx context.Context, taskID string, attempt int, inst
 		return Task{}, fmt.Errorf("manager: cannot fail a %s task", task.Status)
 	}
 	task.Status, task.BlockedReason = TaskFailed, Brief(reason, 160)
+	settleTaskProgress(&task, settledTaskStep(task.Status))
 	code, retryable := ClassifyFailure(reason)
 	task.Failure = &TaskFailure{Code: code, Message: Brief(reason, 300), Source: "worker",
 		Retryable: retryable, Attempt: task.Attempt, CreatedAt: time.Now().UTC()}
@@ -1109,6 +1111,7 @@ func (m *Manager) SubmitReview(ctx context.Context, taskID string, attempt int, 
 	// review would leave a finished worker with a task stuck in running; mark
 	// the review and keep the question open for the manager to see.
 	task.Status, task.BlockedReason = TaskReview, ""
+	settleTaskProgress(&task, settledTaskStep(task.Status))
 	// Worker publishes settlement only after its attempt has stopped.
 	m.setWorkerIdleLocked(task.Assignee)
 	return m.appendWorkerTaskLocked(ctx, EventTaskReview, task)
@@ -1210,6 +1213,7 @@ func (m *Manager) ReviewTask(ctx context.Context, taskID string, req ReviewReque
 	switch req.Verdict {
 	case "approve":
 		task.Status = TaskDone
+		settleTaskProgress(&task, settledTaskStep(task.Status))
 		m.leases.Release(task.WriteScope.LeaseID)
 		task.WriteScope.LeaseID = ""
 		m.setWorkerIdleLocked(task.Assignee)
@@ -1217,15 +1221,18 @@ func (m *Manager) ReviewTask(ctx context.Context, taskID string, req ReviewReque
 	case "needs_changes":
 		if task.Review.Round > task.Review.MaxRounds {
 			task.Status, task.BlockedReason = TaskBlocked, "review_limit"
+			settleTaskProgress(&task, "Review limit reached")
 			m.leases.Release(task.WriteScope.LeaseID)
 			task.WriteScope.LeaseID = ""
 			m.setWorkerIdleLocked(task.Assignee)
 			return m.appendTaskLocked(EventTaskBlocked, task)
 		}
 		task.Status = TaskChangesRequested
+		settleTaskProgress(&task, settledTaskStep(task.Status))
 		return m.appendTaskLocked(EventTaskChangesRequested, task)
 	case "reject":
 		task.Status, task.BlockedReason = TaskFailed, "rejected"
+		settleTaskProgress(&task, "Rejected")
 		m.leases.Release(task.WriteScope.LeaseID)
 		task.WriteScope.LeaseID = ""
 		m.setWorkerIdleLocked(task.Assignee)
@@ -1262,6 +1269,7 @@ func (m *Manager) DismissTask(_ context.Context, taskID string) (Task, error) {
 	m.leases.Release(task.WriteScope.LeaseID)
 	task.WriteScope.LeaseID, task.WriteScope.LeaseExpiresAt = "", time.Time{}
 	task.Status, task.BlockedReason = TaskDismissed, ""
+	settleTaskProgress(&task, settledTaskStep(task.Status))
 	return m.appendTaskLocked(EventTaskDismissed, task)
 }
 
@@ -1813,6 +1821,7 @@ func (m *Manager) blockWorkerTasksLocked(workerID, reason string, kind EventKind
 	for _, task := range m.activeWorkerTasksLocked(workerID) {
 		leaseID := task.WriteScope.LeaseID
 		task.Status, task.BlockedReason = status, reason
+		settleTaskProgress(&task, settledTaskStep(task.Status))
 		task.WriteScope.LeaseID = ""
 		task.WriteScope.LeaseExpiresAt = time.Time{}
 		if _, err := m.appendTaskLocked(kind, task); err != nil {
@@ -1848,6 +1857,7 @@ func (m *Manager) blockUnsettledWorkerTasksLocked(workerID, instance, reason str
 			}
 			task.Status, task.BlockedReason = TaskBlocked, reason
 		}
+		settleTaskProgress(&task, settledTaskStep(task.Status))
 		task.WriteScope.LeaseID = ""
 		task.WriteScope.LeaseExpiresAt = time.Time{}
 		if _, err := m.appendTaskLocked(kind, task); err != nil {
@@ -1866,6 +1876,35 @@ func (m *Manager) setWorkerIdleLocked(workerID string) {
 		worker.Status = WorkerIdle
 		_ = m.registry.Upsert(context.Background(), worker)
 	}
+}
+
+func settledTaskStep(status TaskStatus) string {
+	switch status {
+	case TaskReview:
+		return "Awaiting review"
+	case TaskDone:
+		return "Done"
+	case TaskFailed:
+		return "Failed"
+	case TaskBlocked:
+		return "Blocked"
+	case TaskChangesRequested:
+		return "Changes requested"
+	case TaskDismissed:
+		return "Dismissed"
+	default:
+		return ""
+	}
+}
+
+// settleTaskProgress replaces live activity with a stable terminal step so
+// settled work never keeps advertising a streaming response or a running tool.
+func settleTaskProgress(task *Task, step string) {
+	task.Progress.Step = step
+	task.Progress.ActiveTool, task.Progress.ActiveToolID = "", ""
+	task.Progress.ToolStartedAt = time.Time{}
+	task.Progress.ActiveTools = nil
+	task.Progress.ActiveToolsSet = true
 }
 
 func (m *Manager) unblockQuestionLocked(task *Task) {

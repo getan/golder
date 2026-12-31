@@ -20,7 +20,7 @@ import (
 // send right.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(10, 24, 12, 24).Gap(5).
+	ui.Column(c.Key("composer-shell")).Padding(10, 24, 12, 24).Gap(5).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if !a.browserPanelOpen {
 			a.browserContinuationView(c, "")
@@ -80,14 +80,18 @@ func (a *App) composer(c *ui.Context) {
 				})
 			})
 		}
-		ui.Column(c).MinHeight(84).Radius(18).Background(t.Surface).Border(1, t.Border).Clip().Children(func() {
+		ui.Column(c.Key("composer-input-box")).MinHeight(84).Radius(18).Background(t.Surface).Border(1, t.Border).Clip().Children(func() {
 			placeholder := "Message Golder — Enter sends, Shift+Enter adds a line"
 			if a.status.ReadOnly {
 				placeholder = "Read-only session — start a new chat to send messages"
 			}
-			input := ui.TextAreaBase(c, &a.draft).Lines(1, 8).Grow(1).
+			input := ui.TextAreaBase(c.Key("composer-input"), &a.draft).Lines(1, 8).Grow(1).
 				Padding(12, 14, 8, 14).
 				Placeholder(placeholder).Label("Message input").Disabled(a.status.ReadOnly)
+			if a.focusComposer {
+				a.focusComposer = false
+				input.Focus()
+			}
 			input.OnPaste(func(string) bool { return a.pasteClipboardImage() })
 			if a.historyCaretPending {
 				if a.draft == a.historyCaretText {

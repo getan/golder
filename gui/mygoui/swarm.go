@@ -2,10 +2,10 @@ package mygoui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/egoist/mygo/ui"
 	"github.com/getan/golder/internal/manager"
 )
@@ -41,6 +41,7 @@ func (a *App) toggleSwarm() {
 	go func() {
 		err := ctrl.SetSwarmEnabled(enabled)
 		if win == nil {
+			a.swarmBusy = false
 			return
 		}
 		win.Update(func() {
@@ -53,8 +54,13 @@ func (a *App) toggleSwarm() {
 				return
 			}
 			a.status = ctrl.StatusSnapshot()
-			a.swarmPanelOpen = true
-			a.startSwarmPolling()
+			if enabled {
+				a.swarmPanelOpen = true
+				a.startSwarmPolling()
+			} else {
+				a.resetSwarmPanel()
+			}
+			a.focusComposer = true
 		})
 	}()
 }
@@ -130,48 +136,181 @@ func (a *App) resetSwarmPanel() {
 	a.swarmPanelOpen, a.swarmBusy, a.swarmWakeBusy = false, false, false
 }
 
+// swarmPanel is the compact embedded view: the current goal and a horizontal
+// row of worker cards. Detailed transcripts and Board history belong to the
+// conversation, not to this strip.
 func (a *App) swarmPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Padding(6, 10).Gap(3).Radius(8).Background(t.Surface).Children(func() {
+	ui.Column(c.Key("swarm-panel")).Padding(8, 10).Gap(6).Radius(8).Background(t.Surface).Children(func() {
+		goal := a.swarmView.PlanStatus.CurrentGoal
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			state := "off"
-			if a.status.SwarmEnabled {
-				state = "on"
+			ui.Text(c, "Goal").FontSize(10.5).FontWeight(600).TextColor(t.TextMuted)
+			if goal == "" {
+				ui.Text(c, "No active goal").FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
+			} else {
+				ui.Text(c, manager.Brief(goal, 300)).FontSize(11.5).TextColor(t.Text).Grow(1).SingleLine().Ellipsis("…").Tooltip(goal)
 			}
-			ui.Text(c, fmt.Sprintf("Swarm · %s · %d workers", state, len(a.swarmView.Workers))).FontSize(11).TextColor(t.Text).Grow(1)
 			if subtleButton(c, "×").Label("Hide Swarm panel").Clicked() {
 				a.swarmPanelOpen = false
+				a.focusComposer = true
 			}
 		})
-		ui.Scroll(c).MaxHeight(180).Children(func() {
-			ui.Column(c).Gap(3).Children(func() {
-				if goal := a.swarmView.PlanStatus.CurrentGoal; goal != "" {
-					ui.Text(c, "Goal · "+manager.Brief(goal, 300)).FontSize(11).TextColor(t.Text).Wrap()
-				}
-				if len(a.swarmView.Workers) == 0 {
-					ui.Text(c, "No workers yet. Workers are created only for authorized delegated work.").FontSize(11).TextColor(t.TextMuted).Wrap()
-				}
+		if len(a.swarmView.Workers) == 0 {
+			ui.Text(c, "No workers yet. Workers are created only for authorized delegated work.").FontSize(11).TextColor(t.TextMuted).Wrap()
+			return
+		}
+		ui.ScrollHorizontal(c).AlignSelf(ui.Stretch).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
 				for _, worker := range a.swarmView.Workers {
-					label := fmt.Sprintf("%s · %s", worker.Name, worker.Status)
-					if worker.WorkerReason != "" {
-						label += " (" + worker.WorkerReason + ")"
-					}
-					if worker.Step != "" {
-						label += " · " + manager.Brief(worker.Step, 100)
-					}
-					ui.Text(c, label).FontSize(11).TextColor(t.Text).Wrap()
-					if worker.OutputTail != "" {
-						ui.Text(c, manager.BriefMultiline(worker.OutputTail, 600)).FontSize(10).TextColor(t.TextMuted).Wrap()
-					}
-				}
-				if len(a.swarmView.Board) > 0 {
-					ui.Text(c, "Board").FontSize(11).TextColor(t.Text)
-					start := max(0, len(a.swarmView.Board)-5)
-					for _, post := range a.swarmView.Board[start:] {
-						ui.Text(c, manager.BoardPostLine(post, 300)).FontSize(10).TextColor(t.TextMuted).Wrap()
-					}
+					a.swarmWorkerCard(c, worker)
 				}
 			})
 		})
 	})
+}
+
+func (a *App) swarmWorkerCard(c *ui.Context, worker manager.WorkerView) {
+	t := c.Theme()
+	label, glyph, color := swarmWorkerBadge(t, worker)
+	detail := swarmWorkerDetail(worker)
+	snippet := swarmWorkerSnippet(worker.OutputTail)
+	ui.Column(c.Key("swarm-worker:"+worker.ID)).Width(232).Shrink(0).Padding(8, 10).Gap(4).Radius(8).
+		Background(t.Background).Border(1, t.Border).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+			ui.Text(c, glyph).FontSize(11).TextColor(color)
+			ui.Text(c, worker.Name).FontSize(11.5).FontWeight(600).TextColor(t.Text).Grow(1).SingleLine().Ellipsis("…").Tooltip(worker.Name)
+			ui.Text(c, label).FontSize(10.5).TextColor(color).SingleLine()
+		})
+		if detail != "" {
+			ui.Text(c, detail).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Tooltip(detail)
+		}
+		if snippet != "" {
+			ui.RichText(c, swarmHighlightSnippet(snippet, t.Dark)...).Font("monospace").FontSize(10.5).TextColor(t.TextMuted).Wrap()
+		}
+	})
+}
+
+func swarmWorkerBadge(t *ui.Theme, worker manager.WorkerView) (label, glyph string, color ui.Color) {
+	if worker.Stalled {
+		return "stalled", "!", t.Warning
+	}
+	switch worker.Status {
+	case manager.WorkerUnknown:
+		return "unknown", "!", t.Warning
+	case manager.WorkerStopped, manager.WorkerDestroyed:
+		return string(worker.Status), "–", t.TextMuted
+	case manager.WorkerFailed:
+		return "failed", "✗", t.Danger
+	case manager.WorkerStopping:
+		return "stopping", "●", t.Warning
+	}
+	if worker.TaskStatus != "" {
+		switch worker.TaskStatus {
+		case manager.TaskDispatching, manager.TaskRunning:
+			return swarmTaskLabel(worker.TaskStatus), "●", t.Accent
+		case manager.TaskDone:
+			return "done", "✓", t.Success
+		case manager.TaskReview, manager.TaskBlocked, manager.TaskChangesRequested:
+			return swarmTaskLabel(worker.TaskStatus), "◇", t.Warning
+		case manager.TaskFailed:
+			return "failed", "✗", t.Danger
+		default:
+			return swarmTaskLabel(worker.TaskStatus), "○", t.TextMuted
+		}
+	}
+	switch worker.Status {
+	case manager.WorkerBusy, manager.WorkerStarting:
+		return string(worker.Status), "●", t.Accent
+	default:
+		return string(worker.Status), "○", t.TextMuted
+	}
+}
+
+func swarmTaskLabel(status manager.TaskStatus) string {
+	switch status {
+	case manager.TaskDispatching:
+		return "dispatching"
+	case manager.TaskRunning:
+		return "running"
+	case manager.TaskReview:
+		return "review"
+	case manager.TaskBlocked:
+		return "blocked"
+	case manager.TaskChangesRequested:
+		return "changes requested"
+	case manager.TaskDone:
+		return "done"
+	case manager.TaskFailed:
+		return "failed"
+	case manager.TaskDismissed:
+		return "dismissed"
+	case manager.TaskQueued:
+		return "queued"
+	default:
+		return string(status)
+	}
+}
+
+func swarmWorkerDetail(worker manager.WorkerView) string {
+	if worker.Stalled && worker.StallReason != "" {
+		return manager.Brief(worker.StallReason, 90)
+	}
+	if worker.TaskStatus == manager.TaskRunning || worker.TaskStatus == manager.TaskDispatching {
+		step := worker.Step
+		if step == "" && worker.ActiveTool != "" {
+			step = "Running " + worker.ActiveTool
+		}
+		if step != "" {
+			if worker.ToolElapsed >= time.Second {
+				step += " · " + worker.ToolElapsed.Truncate(time.Second).String()
+			}
+			return manager.Brief(step, 90)
+		}
+	}
+	if worker.ProviderState == manager.ProviderNotReady {
+		if worker.ProviderIssue != "" {
+			return manager.Brief(worker.ProviderIssue, 90)
+		}
+		return "provider not ready"
+	}
+	if reason := strings.TrimSpace(worker.Reason); reason != "" {
+		return manager.Brief(reason, 90)
+	}
+	if reason := strings.TrimSpace(worker.WorkerReason); reason != "" {
+		return manager.Brief(reason, 90)
+	}
+	if worker.LastError != "" {
+		return manager.Brief(worker.LastError, 90)
+	}
+	return ""
+}
+
+func swarmWorkerSnippet(output string) string {
+	output = strings.TrimSpace(manager.BriefMultiline(output, 1200))
+	if output == "" {
+		return ""
+	}
+	lines := strings.Split(output, "\n")
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
+	}
+	for i, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		runes := []rune(line)
+		if len(runes) > 72 {
+			line = string(runes[:72]) + "…"
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func swarmHighlightSnippet(text string, dark bool) []ui.Span {
+	if text == "" {
+		return nil
+	}
+	if lexer := lexers.Analyse(text); lexer != nil {
+		return syntaxTokens(lexer.Config().Name, text, dark)
+	}
+	return []ui.Span{{Text: text}}
 }
