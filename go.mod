@@ -26,7 +26,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.11.1
 	github.com/getan/kitty-browse v0.2.24
-	github.com/getan/tuios-mini v0.10.62
+	github.com/getan/tuios-mini v0.10.64
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/google/uuid v1.6.0
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
@@ -80,7 +80,7 @@ require (
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/epilande/go-devicons v0.0.0-20250505162540-0661cab71a28 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
-	github.com/getan/tuios-mini/vt v0.0.0-20261230094100-0e2b92c2875f // indirect
+	github.com/getan/tuios-mini/vt v0.2.1-0.20270101133455-bbd12821ece6 // indirect
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
 	github.com/go-git/go-billy/v5 v5.9.2 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
@@ -126,7 +126,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	go.mitchellh.com/libghostty v0.0.0-20260920220152-31b65cdc24cf // indirect
+	go.mitchellh.com/libghostty v0.0.0-20261107144202-b13f277ddcb2 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
