@@ -997,6 +997,11 @@ func messageContent(m agentcore.Message) agentcore.ContentList {
 		return msg.Content
 	case agentcore.ToolResultMessage:
 		return msg.Content
+	case agentcore.CompactionMessage:
+		// A compaction checkpoint stands in for compacted history as user text,
+		// matching the Chat and Anthropic encoders. Dropping it can leave a
+		// compacted request with only tool items and no user message.
+		return msg.AsUserMessage().Content
 	}
 	return nil
 }

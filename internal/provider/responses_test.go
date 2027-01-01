@@ -804,6 +804,76 @@ func TestResponsesDriverBackfillsToolResult(t *testing.T) {
 	}
 }
 
+// A compaction checkpoint stands in for the compacted history as user text.
+// The Responses driver must replay it as a user message: dropping it can leave
+// a compacted request with only function calls and outputs and no user message,
+// which Responses gateways reject with a 400.
+func TestResponsesDriverReplaysCompactionCheckpointAsUserMessage(t *testing.T) {
+	var gotBody string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			gotBody = string(b)
+		}
+		return sseResponse(completedFrame("done", "resp_compact", "gpt-4o", 8, 3)), nil
+	})
+	d := newResponsesTestDriver("https://api.openai.test/v1", rt)
+
+	checkpoint := agentcore.CompactionMessage{
+		RoleField: agentcore.RoleCompaction,
+		Summary:   "compact checkpoint summary",
+		KeptCount: 1,
+	}
+	assistant := agentcore.AssistantMessage{
+		RoleField: agentcore.RoleAssistant,
+		Content: agentcore.ContentList{
+			agentcore.NewToolCallContent("call_abc", "read_file", json.RawMessage(`{"path":"a.go"}`)),
+		},
+	}
+	result := agentcore.ToolResultMessage{
+		RoleField:  agentcore.RoleToolResult,
+		ToolCallID: "call_abc",
+		ToolName:   "read_file",
+		Content:    agentcore.ContentList{agentcore.NewTextContent("package main")},
+	}
+	stream, err := d.StreamCompletion(context.Background(), CompletionRequest{
+		Model: "gpt-4o",
+		Context: LlmContext{Messages: agentcore.MessageList{
+			checkpoint, assistant, result,
+		}},
+		Config: StreamConfig{APIKey: "sk-test"},
+	})
+	if err != nil {
+		t.Fatalf("StreamCompletion returned early error: %v", err)
+	}
+	drain(t, stream)
+
+	var payload struct {
+		Input []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(gotBody), &payload); err != nil {
+		t.Fatalf("request body not valid JSON: %v", err)
+	}
+	userIndex := -1
+	for i, item := range payload.Input {
+		if item["role"] != "user" {
+			continue
+		}
+		userIndex = i
+		content, _ := item["content"].(string)
+		if !strings.Contains(content, "compact checkpoint summary") {
+			t.Errorf("compaction user content = %v, want the checkpoint summary", item["content"])
+		}
+		break
+	}
+	if userIndex < 0 {
+		t.Fatalf("wire input has no user message; compaction checkpoint was dropped: %s", gotBody)
+	}
+	if userIndex != 0 {
+		t.Errorf("compaction user message index = %d, want 0 (before replayed tool history)", userIndex)
+	}
+}
+
 // completedReasoningFrame is a response.completed frame whose output carries a
 // reasoning item (summary text) followed by the assistant message text.
 func completedReasoningFrame(id, model, summary, text string) string {
