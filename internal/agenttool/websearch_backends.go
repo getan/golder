@@ -1,4 +1,4 @@
-// This file implements the websearch backends: Tavily, Exa and DeepSeek
+// This file implements the websearch backends: Keenable, Tavily, Exa and DeepSeek
 // (credentialed JSON APIs) plus a keyless DuckDuckGo HTML fallback.
 // selectSearchBackend picks the first backend whose credential is present,
 // defaulting to DuckDuckGo.
@@ -27,8 +27,16 @@ type searchBackend interface {
 
 // selectSearchBackend returns the first backend whose credential env var is set,
 // falling back to the keyless DuckDuckGo backend. The order is the user-visible
-// priority: Tavily, Exa, DeepSeek, then the keyless fallback.
+// priority: Keenable, Tavily, Exa, DeepSeek, then the keyless fallback.
+// WEB_SEARCH_PROVIDER=tavily selects Tavily when its key is available.
 func selectSearchBackend(getenv func(string) string) searchBackend {
+	if strings.EqualFold(strings.TrimSpace(getenv("WEB_SEARCH_PROVIDER")), "tavily") {
+		if k := strings.TrimSpace(getenv("TAVILY_API_KEY")); k != "" {
+			return tavilyBackend{apiKey: k}
+		}
+	} else if k := strings.TrimSpace(getenv("KEENABLE_API_KEY")); k != "" {
+		return keenableBackend{apiKey: k}
+	}
 	if k := strings.TrimSpace(getenv("TAVILY_API_KEY")); k != "" {
 		return tavilyBackend{apiKey: k}
 	}

@@ -162,9 +162,11 @@ golder workspace --shell                 # 启动时首个 pane 改为 shell
 |---|---|
 | 默认网关（`opencode-go`） | `OPENCODE_API_KEY` |
 | Zen 网关（`opencode-zen`） | `OPENCODE_ZEN_API_KEY` |
-| 联网搜索（自动顺序 Tavily > Exa > DuckDuckGo） | `TAVILY_API_KEY` / `EXA_API_KEY` |
+| 联网搜索（自动顺序 Keenable > Tavily > Exa > DeepSeek > DuckDuckGo） | `KEENABLE_API_KEY` / `TAVILY_API_KEY` / `EXA_API_KEY` |
 | 其他网关 | `<PROVIDER>_API_KEY`，如 `DEEPSEEK_API_KEY`、`XAI_API_KEY` |
 | 各选中路由共用的代理地址 | `GOLDER_PROXY`（或 `/proxy`） |
+
+设置 `KEENABLE_API_KEY` 后，联网搜索将使用 [Keenable](https://docs.keenable.ai)。未设置该密钥时，保持原有的搜索服务顺序。同时设置两个密钥时，可设置 `WEB_SEARCH_PROVIDER=tavily` 继续使用 Tavily。桌面应用中保存的搜索密钥优先于仅通过环境变量设置的 Keenable 密钥；Android 设置保持不变。
 
 全局配置在 `~/.golder/config.toml`（键名与 CLI flag 对应，示例见 [config.toml.example](config.toml.example)）：
 
